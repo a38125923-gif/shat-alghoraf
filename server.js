@@ -1510,6 +1510,34 @@ function buildPublicPresenceDoc(entry) {
   };
 }
 
+function flushEntryStaffPresence(entry, nowMs = Date.now()) {
+  if (!entry || entry.isGuest) return;
+  const prevMs = Number(entry.staffTrackedAtMs) || nowMs;
+  const delta = nowMs - prevMs;
+  if (!entry.staffTrackedAtMs) {
+    entry.staffTrackedAtMs = nowMs;
+    return;
+  }
+  if (delta >= 5000) {
+    entry.staffTrackedAtMs = nowMs;
+    db.recordStaffPresenceDelta(entry, Math.min(delta, 180000));
+  }
+}
+
+function isStaffPmExempt(entry) {
+  if (!entry) return false;
+  if (entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email)) return true;
+  if (entry.isGuest) return false;
+  return (
+    canDo(entry.role, 'access_panel') ||
+    canDo(entry.role, 'mute') ||
+    canDo(entry.role, 'kick') ||
+    canDo(entry.role, 'ban') ||
+    canDo(entry.role, 'manage_rooms') ||
+    canDo(entry.role, 'set_rank')
+  );
+}
+
 function upsertOnlinePresence(authUser, telemetry = {}, roomId = null, extra = {}) {
   if (!authUser || !authUser.key) return null;
   const existing = onlinePresenceMap.get(authUser.key) || {};
@@ -1534,6 +1562,7 @@ function upsertOnlinePresence(authUser, telemetry = {}, roomId = null, extra = {
     isFrozen: authUser.isGuest ? guestFrozenKeys.has(authUser.key) : Boolean(authUser.isFrozen),
     lastSeenMs: Date.now(),
     lastHeartbeat: Date.now(),
+    staffTrackedAtMs: existing.staffTrackedAtMs || Date.now(),
     ...extra
   };
   onlinePresenceMap.set(authUser.key, entry);
@@ -1552,6 +1581,7 @@ function removeOnlinePresence(targetKey) {
   const key = String(targetKey || '').trim();
   if (!key) return;
   const existing = onlinePresenceMap.get(key);
+  if (existing) flushEntryStaffPresence(existing, Date.now());
   onlinePresenceMap.delete(key);
   recentRoomPresence.delete(key);
   db.removeOnlinePresenceDoc(key);
@@ -5586,6 +5616,7 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       allow_guests: settings.allow_guests === 0 ? 0 : 1,
       allow_register: settings.allow_register === 0 ? 0 : 1,
       global_chat_mute: Number(settings.global_chat_mute) === 1 ? 1 : 0,
+      pm_locked_all: Number(settings.pm_locked_all) === 1 ? 1 : 0,
       lock_guest_images: Number(settings.lock_guest_images) || 0,
       block_vpn: Number(settings.block_vpn) || 0,
       banned_words: Array.isArray(settings.banned_words) ? settings.banned_words : [],
@@ -5640,11 +5671,102 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       rank_price_premium: Number(settings.rank_price_premium ?? 1500),
       frame_price_overrides: settings.frame_price_overrides || {}
     },
+    staffActivity: db.getStaffActivityReport(onlinePresenceMap),
+    scheduledMessages: db.getScheduledMessages(),
     storageStatus: db.getStorageStatus(),
     framesCatalog: getEffectiveFramesCatalog(),
     ranks: db.getAllRanks(),
     adUnits: Array.isArray(settings.ad_units) ? settings.ad_units : []
   });
+});
+
+app.get('/api/owner/staff-activity', requireOwner, (_req, res) => {
+  for (const entry of onlinePresenceMap.values()) {
+    flushEntryStaffPresence(entry, Date.now());
+  }
+  return res.json({
+    ok: true,
+    staffActivity: db.getStaffActivityReport(onlinePresenceMap)
+  });
+});
+
+app.get('/api/owner/scheduled-messages', requireOwner, (_req, res) => {
+  return res.json({
+    ok: true,
+    items: db.getScheduledMessages()
+  });
+});
+
+app.post('/api/owner/scheduled-messages', requireOwner, async (req, res) => {
+  const actor = req.authUser;
+  const result = db.upsertScheduledMessage(req.body || {}, actor);
+  if (result?.error) return res.status(400).json({ error: result.error });
+  db.addAdminLog({
+    actorKey: actor.key,
+    actorName: actor.name,
+    actorRole: actor.role,
+    action: 'إضافة رسالة مجدولة',
+    targetKey: result.item.targetRoomId,
+    details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
+  });
+  await db.flushWrites();
+  emitAdminSyncEvent('scheduled_messages_updated');
+  return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
+});
+
+app.put('/api/owner/scheduled-messages/:id', requireOwner, async (req, res) => {
+  const actor = req.authUser;
+  const id = String(req.params.id || '').trim();
+  if (!id) return res.status(400).json({ error: 'معرف الرسالة المجدولة مفقود.' });
+  const existing = db.getScheduledMessageById(id);
+  if (!existing) return res.status(404).json({ error: 'الرسالة المجدولة غير موجودة.' });
+
+  if (req.body && req.body.toggleOnly === true) {
+    const toggled = db.toggleScheduledMessage(id, req.body.isActive !== undefined ? Boolean(req.body.isActive) : !existing.isActive);
+    if (toggled?.error) return res.status(400).json({ error: toggled.error });
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: toggled.item.isActive ? 'تشغيل رسالة مجدولة' : 'إيقاف رسالة مجدولة مؤقتاً',
+      targetKey: id,
+      details: toggled.item.title || toggled.item.content.slice(0, 50)
+    });
+    await db.flushWrites();
+    emitAdminSyncEvent('scheduled_messages_updated');
+    return res.json({ ok: true, item: toggled.item, items: db.getScheduledMessages() });
+  }
+
+  const result = db.upsertScheduledMessage({ ...(req.body || {}), id }, actor);
+  if (result?.error) return res.status(400).json({ error: result.error });
+  db.addAdminLog({
+    actorKey: actor.key,
+    actorName: actor.name,
+    actorRole: actor.role,
+    action: 'تعديل رسالة مجدولة',
+    targetKey: id,
+    details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
+  });
+  await db.flushWrites();
+  emitAdminSyncEvent('scheduled_messages_updated');
+  return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
+});
+
+app.delete('/api/owner/scheduled-messages/:id', requireOwner, async (req, res) => {
+  const actor = req.authUser;
+  const id = String(req.params.id || '').trim();
+  const result = db.deleteScheduledMessage(id);
+  if (result?.error) return res.status(404).json({ error: result.error });
+  db.addAdminLog({
+    actorKey: actor.key,
+    actorName: actor.name,
+    actorRole: actor.role,
+    action: 'حذف رسالة مجدولة',
+    targetKey: id
+  });
+  await db.flushWrites();
+  emitAdminSyncEvent('scheduled_messages_updated');
+  return res.json({ ok: true, items: db.getScheduledMessages() });
 });
 
 app.put('/api/owner/ads', requireAdsAccess, async (req, res) => {
@@ -6006,9 +6128,28 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const clean = String(content || '').trim().slice(0, 500);
     if (!clean) return res.status(400).json({ error: 'أدخل نص الإعلان العام.' });
     const cleanTitle = String(title || '📢 إعلان إداري عاجل').trim().slice(0, 80);
-    db.updateSiteSettings({
-      last_global_broadcast: { title: cleanTitle, content: clean, byName: actor.name, ts: Date.now() }
-    });
+    const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
+    const rawStyle = String(req.body?.cardStyle || 'breaking_glow').trim();
+    const cleanCardStyle = allowedStyles.has(rawStyle) ? rawStyle : 'breaking_glow';
+    const rawColor = String(req.body?.textColor || '').trim();
+    const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#fef3c7';
+    const rawFont = String(req.body?.fontFamily || 'Cairo, sans-serif').trim().slice(0, 60);
+    const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'Cairo, sans-serif';
+    const broadcastObj = {
+      title: cleanTitle,
+      content: clean,
+      byName: actor.name,
+      textColor: cleanTextColor,
+      fontFamily: cleanFontFamily,
+      cardStyle: cleanCardStyle,
+      ts: Date.now()
+    };
+    db.updateSiteSettings({ last_global_broadcast: broadcastObj });
+    const pubSettings = db.getPublicSiteSettings();
+    if (io) {
+      io.emit('settings', pubSettings);
+      io.emit('global_broadcast', broadcastObj);
+    }
     for (const r of db.getAllRooms()) {
       db.addMessage({
         roomId: r.id,
@@ -6016,18 +6157,21 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
         senderName: actor.name,
         senderRole: 'site_owner',
         nameColor: '#fbbf24',
-        textColor: '#7f1d1d',
+        textColor: cleanTextColor,
+        fontFamily: cleanFontFamily,
         nameBgColor: '#18181b',
         avatarUrl: actor.avatarUrl,
         avatarFrame: actor.avatarFrame,
         isAdminNotice: true,
+        broadcastStyle: cleanCardStyle,
+        broadcastTitle: cleanTitle,
         msgType: 'text',
         content: `📢 ${cleanTitle}: ${clean}`
       });
     }
-    db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إعلان عام لكل الغرف', details: clean.slice(0, 80) });
+    db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إعلان عام لكل الغرف', details: `${cleanTitle}: ${clean.slice(0, 60)}` });
     await db.flushWrites();
-    return res.json({ ok: true });
+    return res.json({ ok: true, broadcast: broadcastObj });
   }
 
   if (action === 'golden_rain') {
@@ -6227,7 +6371,8 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const keyMap = {
       allow_guests: 'قفل/فتح دخول الزوار',
       allow_register: 'قفل/فتح تسجيل الحسابات',
-      global_chat_mute: 'الكتم الشامل للدردشة العامة'
+      global_chat_mute: 'الكتم الشامل للدردشة العامة',
+      pm_locked_all: 'قفل/فتح الرسائل الخاصة للجميع'
     };
     const field = String(req.body?.field || '').trim();
     if (!keyMap[field]) {
@@ -6245,6 +6390,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       details: val ? 'مفعل (1)' : 'معطل (0)'
     });
     await db.flushWrites();
+    emitAdminSyncEvent('settings_updated');
     return res.json({ ok: true, settings: pubSettings });
   }
 
@@ -6379,6 +6525,7 @@ function resolveOnlineSessionFromRequest(req, roomIdHint = null) {
           : db.getAllRooms()[0]?.id || 'general';
     entry = upsertOnlinePresence(req.authUser, telemetry, fallbackRoom);
   } else {
+    flushEntryStaffPresence(entry, Date.now());
     Object.assign(entry, req.authUser, {
       ipAddress: telemetry.ip || entry.ipAddress || '',
       deviceId: telemetry.deviceId || entry.deviceId || '',
@@ -6493,10 +6640,17 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
       royalEntrance = {
         roomId: targetRoomId,
         name: entry.name,
+        email: entry.email || '',
+        role: entry.role,
         avatarUrl: entry.avatarUrl || '',
         rankLabel: rank.label,
-        joinMessage: ownerJoinText
+        joinMessage: ownerJoinText,
+        fireGlow: true,
+        ts: Date.now()
       };
+      if (io) {
+        io.to(targetRoomId).emit('royal_entrance', royalEntrance);
+      }
     }
     const noticeText = isOwnerJoin ? ownerJoinText : `✓ انضم "${entry.name}" إلى الغرفة`;
     joinNotice = {
@@ -6554,12 +6708,84 @@ function startPresenceSweeper() {
         const lastSeen = Number(entry.lastSeenMs || entry.lastHeartbeat || 0);
         if (lastSeen && now - lastSeen > PRESENCE_GRACE_MS) {
           removeOnlinePresence(key);
+        } else {
+          flushEntryStaffPresence(entry, now);
         }
       }
     } catch (err) {
       console.error('[PresenceSweeper Error]', err?.message || err);
     }
   }, 30000);
+}
+
+let scheduledMessagesTimer = null;
+let scheduledMessagesTickBusy = false;
+async function runScheduledMessagesTick() {
+  if (scheduledMessagesTickBusy) return;
+  scheduledMessagesTickBusy = true;
+  try {
+    const items = db.getScheduledMessages();
+    if (!items.length) return;
+    const now = Date.now();
+    const rooms = db.getAllRooms();
+    for (const item of items) {
+      if (!item || !item.isActive) continue;
+      const intervalMs = Math.max(1, Number(item.intervalMinutes) || 15) * 60000;
+      const lastSentAt = Number(item.lastSentAt) || 0;
+      if (lastSentAt > 0 && now - lastSentAt < intervalMs) continue;
+      const claim = await db.tryClaimScheduledMessageSend(item.id, now);
+      if (!claim || !claim.claimed) continue;
+      const msgItem = claim.item || item;
+      const targetRooms = msgItem.targetRoomId === 'all'
+        ? rooms
+        : rooms.filter((r) => r.id === msgItem.targetRoomId);
+      const effectiveRooms = targetRooms.length ? targetRooms : [];
+      if (!effectiveRooms.length) continue;
+      const cleanTitle = String(msgItem.title || '🔔 تنبيه دوري').trim().slice(0, 80);
+      const bodyText = msgItem.title ? `🔔 ${cleanTitle}: ${msgItem.content}` : `🔔 ${msgItem.content}`;
+      for (const r of effectiveRooms) {
+        db.addMessage({
+          roomId: r.id,
+          senderKey: 'system:scheduled',
+          senderName: cleanTitle,
+          senderRole: 'site_owner',
+          nameColor: '#fbbf24',
+          textColor: msgItem.textColor || '#fef3c7',
+          fontFamily: msgItem.fontFamily || 'Cairo, sans-serif',
+          nameBgColor: '#18181b',
+          avatarUrl: '',
+          avatarFrame: 'none',
+          isAdminNotice: true,
+          broadcastStyle: msgItem.cardStyle || 'gold_3d',
+          broadcastTitle: cleanTitle,
+          msgType: 'text',
+          content: bodyText
+        });
+        if (io) {
+          io.to(r.id).emit('scheduled_broadcast', {
+            id: msgItem.id,
+            title: cleanTitle,
+            content: msgItem.content,
+            textColor: msgItem.textColor || '#fef3c7',
+            fontFamily: msgItem.fontFamily || 'Cairo, sans-serif',
+            cardStyle: msgItem.cardStyle || 'gold_3d',
+            roomId: r.id,
+            ts: now
+          });
+        }
+      }
+      await db.flushWrites();
+    }
+  } catch (err) {
+    console.error('[ScheduledMessages Error]', err?.message || err);
+  } finally {
+    scheduledMessagesTickBusy = false;
+  }
+}
+
+function startScheduledMessagesLoop() {
+  if (scheduledMessagesTimer) clearInterval(scheduledMessagesTimer);
+  scheduledMessagesTimer = setInterval(runScheduledMessagesTick, 15000);
 }
 
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
@@ -7460,6 +7686,9 @@ app.post('/api/pm/send', requireAuth, async (req, res) => {
   }
   if (Number(settings.feat_pm) === 0 && entry.role !== 'site_owner') {
     return res.status(403).json({ error: 'الرسائل الخاصة متوقفة مؤقتاً من قبل المالك.' });
+  }
+  if (Number(settings.pm_locked_all) === 1 && !isStaffPmExempt(entry)) {
+    return res.status(403).json({ error: 'الرسائل الخاصة مقفلة مؤقتاً للجميع من قبل المالك (متاحة للإدارة فقط).' });
   }
   if (entry.role !== 'site_owner' && !canDo(entry.role, 'pm')) {
     return res.status(403).json({ error: 'إرسال الرسائل الخاصة غير متاح لرتبتك الحالية.' });
@@ -8407,6 +8636,7 @@ async function start() {
   startVirtualMembersLoop();
   startMuteExpiryMonitor();
   startPresenceSweeper();
+  startScheduledMessagesLoop();
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Arabic CodyChat Server (Socket.io + Firebase Real-Time) listening on http://0.0.0.0:${PORT}`);

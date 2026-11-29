@@ -10,7 +10,8 @@ const {
   setDoc,
   deleteDoc,
   writeBatch,
-  onSnapshot
+  onSnapshot,
+  runTransaction
 } = require('firebase/firestore');
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0018513004';
@@ -614,6 +615,7 @@ const DEFAULT_SITE_SETTINGS = {
   allow_guests: 1,
   allow_register: 1,
   global_chat_mute: 0,
+  pm_locked_all: 0,
   min_rank_pm: 'member',
   min_rank_chat_media: 'member',
   min_rank_mic: 'guest',
@@ -845,6 +847,14 @@ function buildOrganizedJsonBuckets() {
       updatedAt: nowIso(),
       items: Array.from(store.profileMediaById.values())
     },
+    'scheduled_messages.json': {
+      updatedAt: nowIso(),
+      items: Array.from(store.scheduledMessagesById.values())
+    },
+    'staff_activity.json': {
+      updatedAt: nowIso(),
+      items: Array.from(store.staffActivityByKey.values())
+    },
     'counters.json': {
       updatedAt: nowIso(),
       counters: { ...store.counters }
@@ -1074,6 +1084,26 @@ function hydrateMissingStoreFromOrganizedJson({ hasSiteSettings = false } = {}) 
     for (const m of mediaJson.items) {
       if (m?.id && m?.dataBase64 && !store.profileMediaById.has(String(m.id))) {
         store.profileMediaById.set(String(m.id), m);
+      }
+    }
+  }
+
+  const schedJson = readJsonFileSafe('scheduled_messages.json');
+  if (Array.isArray(schedJson?.items)) {
+    for (const raw of schedJson.items) {
+      const item = normalizeScheduledMessageDoc(raw?.id, raw);
+      if (item.id && !store.scheduledMessagesById.has(item.id)) {
+        store.scheduledMessagesById.set(item.id, item);
+      }
+    }
+  }
+
+  const staffActJson = readJsonFileSafe('staff_activity.json');
+  if (Array.isArray(staffActJson?.items)) {
+    for (const raw of staffActJson.items) {
+      const act = normalizeStaffActivityDoc(raw?.user_key || raw?.key, raw);
+      if (act.user_key && !store.staffActivityByKey.has(act.user_key)) {
+        store.staffActivityByKey.set(act.user_key, act);
       }
     }
   }
@@ -1375,6 +1405,8 @@ const store = {
   notificationsById: new Map(),
   profileMediaById: new Map(),
   sessionsById: new Map(),
+  scheduledMessagesById: new Map(),
+  staffActivityByKey: new Map(),
   counters: {
     users: 0,
     messages: 0,
@@ -1579,6 +1611,10 @@ function normalizeMessageDoc(docId, data) {
     name_anim_speed: String(data.name_anim_speed || 'normal'),
     vip_wings: data.vip_wings ? 1 : 0,
     is_admin_notice: Boolean(data.is_admin_notice),
+    broadcast_style: ['gold_3d', 'breaking_glow', 'laser_lightning'].includes(String(data.broadcast_style || ''))
+      ? String(data.broadcast_style)
+      : '',
+    broadcast_title: String(data.broadcast_title || '').slice(0, 100),
     quiz_style: String(data.quiz_style || ''),
     is_welcome_bot: Boolean(data.is_welcome_bot),
     bot_color: String(data.bot_color || ''),
@@ -2126,6 +2162,36 @@ function attachRealtimeListeners() {
       }
     })
   );
+
+  unsubscribers.push(
+    fsListen('scheduled_messages', (changes) => {
+      for (const ch of changes) {
+        if (!ch.id) continue;
+        if (ch.type === 'removed') {
+          store.scheduledMessagesById.delete(String(ch.id));
+        } else {
+          const item = normalizeScheduledMessageDoc(ch.id, ch.data || {});
+          if (item.id) store.scheduledMessagesById.set(item.id, item);
+        }
+      }
+    })
+  );
+
+  unsubscribers.push(
+    fsListen('staff_activity', (changes) => {
+      for (const ch of changes) {
+        if (!ch.id) continue;
+        const d = ch.data || {};
+        const key = String(d.user_key || ch.id);
+        if (ch.type === 'removed') {
+          store.staffActivityByKey.delete(key);
+        } else if (key) {
+          const act = normalizeStaffActivityDoc(key, d);
+          store.staffActivityByKey.set(act.user_key, act);
+        }
+      }
+    })
+  );
 }
 
 async function init(eventHooks = {}) {
@@ -2163,7 +2229,9 @@ async function init(eventHooks = {}) {
         fsGetAll('notifications'),
         fsGetAll('counters'),
         fsGetAll('user_sessions'),
-        fsGetAll('admin_secrets')
+        fsGetAll('admin_secrets'),
+        fsGetAll('scheduled_messages'),
+        fsGetAll('staff_activity')
       ]);
 
     let loadedCollections;
@@ -2201,7 +2269,9 @@ async function init(eventHooks = {}) {
       notifDocs,
       counterDocs,
       sessionsDocs,
-      adminSecretsDocs
+      adminSecretsDocs,
+      scheduledMsgDocs,
+      staffActivityDocs
     ] = loadedCollections;
 
     for (const c of counterDocs) {
@@ -2425,6 +2495,15 @@ async function init(eventHooks = {}) {
     }
     if (sessionCleanupIds.length > 0) {
       enqueueBatchDelete('user_sessions', sessionCleanupIds);
+    }
+
+    for (const d of scheduledMsgDocs || []) {
+      const item = normalizeScheduledMessageDoc(d.id, d.data || {});
+      if (item.id) store.scheduledMessagesById.set(item.id, item);
+    }
+    for (const d of staffActivityDocs || []) {
+      const act = normalizeStaffActivityDoc(d.data?.user_key || d.id, d.data || {});
+      if (act.user_key) store.staffActivityByKey.set(act.user_key, act);
     }
 
     ensureSupremeOwnersInStore();
@@ -3398,6 +3477,8 @@ function updateSiteSettings(patch = {}) {
       patch.allow_register !== undefined ? (patch.allow_register ? 1 : 0) : cur.allow_register !== 0 ? 1 : 0,
     global_chat_mute:
       patch.global_chat_mute !== undefined ? (patch.global_chat_mute ? 1 : 0) : cur.global_chat_mute ? 1 : 0,
+    pm_locked_all:
+      patch.pm_locked_all !== undefined ? (patch.pm_locked_all ? 1 : 0) : cur.pm_locked_all ? 1 : 0,
     min_rank_pm:
       patch.min_rank_pm !== undefined ? String(patch.min_rank_pm || 'member').slice(0, 36) : cur.min_rank_pm || 'member',
     min_rank_chat_media:
@@ -5175,6 +5256,8 @@ function addMessage({
   nameAnimSpeed,
   vipWings,
   isAdminNotice,
+  broadcastStyle,
+  broadcastTitle,
   quizStyle,
   isWelcomeBot,
   botColor,
@@ -5208,6 +5291,9 @@ function addMessage({
         content: sanitizePlainText(replyTo.content || '', 160)
       }
     : null;
+  const cleanBroadcastStyle = ['gold_3d', 'breaking_glow', 'laser_lightning'].includes(String(broadcastStyle || ''))
+    ? String(broadcastStyle)
+    : '';
   const msg = {
     id,
     doc_id: String(id),
@@ -5235,6 +5321,8 @@ function addMessage({
     name_anim_speed: nameAnimSpeed || 'normal',
     vip_wings: vipWings ? 1 : 0,
     is_admin_notice: Boolean(isAdminNotice),
+    broadcast_style: cleanBroadcastStyle,
+    broadcast_title: broadcastTitle ? sanitizePlainText(broadcastTitle, 100) : '',
     quiz_style: quizStyle ? String(quizStyle).slice(0, 32) : '',
     is_welcome_bot: Boolean(isWelcomeBot),
     bot_color: botColor ? String(botColor).slice(0, 32) : '',
@@ -6338,6 +6426,340 @@ function revokeAllSessionsForUser(userKey) {
   return count;
 }
 
+// ==========================================
+// SCHEDULED MESSAGES (FIRESTORE TRANSACTIONS) & STAFF ACTIVITY
+// ==========================================
+const ALLOWED_BROADCAST_STYLES = ['gold_3d', 'breaking_glow', 'laser_lightning'];
+const ALLOWED_BROADCAST_FONTS = [
+  'Cairo',
+  'Tajawal',
+  'Amiri',
+  'Almarai',
+  'Changa',
+  'Lemonada',
+  'Aref Ruqaa',
+  'Reem Kufi',
+  'Lalezar',
+  'Marhey',
+  'Rakkas'
+];
+
+function sanitizeBroadcastFont(raw) {
+  const f = sanitizePlainText(String(raw || 'Cairo'), 40);
+  return ALLOWED_BROADCAST_FONTS.includes(f) ? f : 'Cairo';
+}
+
+function sanitizeBroadcastStyle(raw) {
+  const s = String(raw || 'gold_3d').trim();
+  return ALLOWED_BROADCAST_STYLES.includes(s) ? s : 'gold_3d';
+}
+
+function normalizeScheduledMessageDoc(docId, data = {}) {
+  const id = String(data.id || docId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return {
+    id,
+    title: sanitizePlainText(data.title || '📌 تنبيه إداري دوري', 90) || '📌 تنبيه إداري دوري',
+    content: sanitizePlainText(data.content || '', 600),
+    intervalMinutes: Math.max(1, Math.min(10080, Number(data.intervalMinutes) || 30)),
+    targetRoomId: String(data.targetRoomId || 'all').trim().slice(0, 64) || 'all',
+    isActive: data.isActive !== false && Number(data.isActive) !== 0,
+    textColor: sanitizeHexColor(data.textColor, '#ffffff'),
+    fontFamily: sanitizeBroadcastFont(data.fontFamily),
+    cardStyle: sanitizeBroadcastStyle(data.cardStyle),
+    lastSentAt: Math.max(0, Number(data.lastSentAt) || 0),
+    lastSentIso: String(data.lastSentIso || ''),
+    sentCount: Math.max(0, Number(data.sentCount) || 0),
+    createdBy: sanitizePlainText(data.createdBy || '', 60),
+    createdAt: String(data.createdAt || nowIso()),
+    updatedAt: String(data.updatedAt || nowIso())
+  };
+}
+
+function getScheduledMessages() {
+  return [...store.scheduledMessagesById.values()]
+    .map((x) => ({ ...x }))
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+}
+
+function getScheduledMessageById(id) {
+  const cleanId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) return null;
+  const item = store.scheduledMessagesById.get(cleanId);
+  return item ? { ...item } : null;
+}
+
+async function upsertScheduledMessage(payload = {}, actor = null) {
+  const rawId = String(payload.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const existing = rawId ? store.scheduledMessagesById.get(rawId) : null;
+  const id = existing ? existing.id : (rawId || `sch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+  const content = sanitizePlainText(payload.content ?? existing?.content ?? '', 600);
+  if (!content) return { error: 'أدخل نص الرسالة المجدولة.' };
+  const targetRoomId = String(payload.targetRoomId || existing?.targetRoomId || 'all').trim().slice(0, 64) || 'all';
+  if (targetRoomId !== 'all' && !store.roomsById.has(targetRoomId)) {
+    return { error: 'الغرفة المستهدفة غير موجودة.' };
+  }
+  const item = normalizeScheduledMessageDoc(id, {
+    ...(existing || {}),
+    id,
+    title: payload.title !== undefined ? payload.title : (existing?.title || '📌 تنبيه إداري دوري'),
+    content,
+    intervalMinutes: payload.intervalMinutes !== undefined ? payload.intervalMinutes : (existing?.intervalMinutes || 30),
+    targetRoomId,
+    isActive: payload.isActive !== undefined ? Boolean(payload.isActive) : (existing ? existing.isActive : true),
+    textColor: payload.textColor !== undefined ? payload.textColor : (existing?.textColor || '#ffffff'),
+    fontFamily: payload.fontFamily !== undefined ? payload.fontFamily : (existing?.fontFamily || 'Cairo'),
+    cardStyle: payload.cardStyle !== undefined ? payload.cardStyle : (existing?.cardStyle || 'gold_3d'),
+    lastSentAt: existing?.lastSentAt || 0,
+    lastSentIso: existing?.lastSentIso || '',
+    sentCount: existing?.sentCount || 0,
+    createdBy: existing?.createdBy || actor?.name || 'المالك',
+    createdAt: existing?.createdAt || nowIso(),
+    updatedAt: nowIso()
+  });
+  store.scheduledMessagesById.set(id, item);
+  await enqueueSet('scheduled_messages', id, item, false);
+  return { item: { ...item } };
+}
+
+async function toggleScheduledMessage(id, nextActive) {
+  const cleanId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const existing = store.scheduledMessagesById.get(cleanId);
+  if (!existing) return { error: 'الرسالة المجدولة غير موجودة.' };
+  const updated = {
+    ...existing,
+    isActive: Boolean(nextActive),
+    updatedAt: nowIso()
+  };
+  store.scheduledMessagesById.set(cleanId, updated);
+  await enqueueSet('scheduled_messages', cleanId, { isActive: updated.isActive, updatedAt: updated.updatedAt }, true);
+  return { item: { ...updated } };
+}
+
+async function deleteScheduledMessage(id) {
+  const cleanId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!cleanId || !store.scheduledMessagesById.has(cleanId)) {
+    return { error: 'الرسالة المجدولة غير موجودة.' };
+  }
+  store.scheduledMessagesById.delete(cleanId);
+  await enqueueDelete('scheduled_messages', cleanId);
+  return { ok: true };
+}
+
+const scheduledClaimLocks = new Map();
+
+async function tryClaimScheduledMessageSend(id, nowMs = Date.now()) {
+  const cleanId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!cleanId) return { claimed: false };
+
+  const prevPromise = scheduledClaimLocks.get(cleanId) || Promise.resolve();
+  let resolveLock;
+  const currentLock = new Promise((r) => { resolveLock = r; });
+  scheduledClaimLocks.set(cleanId, prevPromise.then(() => currentLock).catch(() => {}));
+
+  try {
+    await prevPromise;
+    const localItem = store.scheduledMessagesById.get(cleanId);
+    if (!localItem || !localItem.isActive) return { claimed: false };
+    const intervalMs = Math.max(1, Number(localItem.intervalMinutes) || 30) * 60 * 1000;
+    if (nowMs - (Number(localItem.lastSentAt) || 0) < intervalMs) {
+      return { claimed: false };
+    }
+
+    if (fsMode === 'admin' && fsAdminDb) {
+      const ref = fsAdminDb.collection('scheduled_messages').doc(cleanId);
+      const txRes = await fsAdminDb.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { claimed: false };
+        const data = normalizeScheduledMessageDoc(cleanId, snap.data() || {});
+        if (!data.isActive) return { claimed: false };
+        const docIntervalMs = Math.max(1, Number(data.intervalMinutes) || 30) * 60 * 1000;
+        if (nowMs - (Number(data.lastSentAt) || 0) < docIntervalMs) {
+          store.scheduledMessagesById.set(cleanId, data);
+          return { claimed: false };
+        }
+        const nextDoc = {
+          ...data,
+          lastSentAt: nowMs,
+          lastSentIso: new Date(nowMs).toISOString(),
+          sentCount: (Number(data.sentCount) || 0) + 1,
+          updatedAt: nowIso()
+        };
+        tx.set(ref, nextDoc, { merge: true });
+        return { claimed: true, item: nextDoc };
+      });
+      if (txRes?.claimed && txRes.item) {
+        store.scheduledMessagesById.set(cleanId, txRes.item);
+        scheduleJsonSnapshot();
+      }
+      return txRes || { claimed: false };
+    }
+
+    if (fsMode === 'client' && fsClientDb) {
+      const ref = doc(collection(fsClientDb, 'scheduled_messages'), cleanId);
+      const txRes = await runTransaction(fsClientDb, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return { claimed: false };
+        const data = normalizeScheduledMessageDoc(cleanId, snap.data() || {});
+        if (!data.isActive) return { claimed: false };
+        const docIntervalMs = Math.max(1, Number(data.intervalMinutes) || 30) * 60 * 1000;
+        if (nowMs - (Number(data.lastSentAt) || 0) < docIntervalMs) {
+          store.scheduledMessagesById.set(cleanId, data);
+          return { claimed: false };
+        }
+        const nextDoc = {
+          ...data,
+          lastSentAt: nowMs,
+          lastSentIso: new Date(nowMs).toISOString(),
+          sentCount: (Number(data.sentCount) || 0) + 1,
+          updatedAt: nowIso()
+        };
+        tx.set(ref, nextDoc, { merge: true });
+        return { claimed: true, item: nextDoc };
+      });
+      if (txRes?.claimed && txRes.item) {
+        store.scheduledMessagesById.set(cleanId, txRes.item);
+        scheduleJsonSnapshot();
+      }
+      return txRes || { claimed: false };
+    }
+
+    // Local SQLite/memory fallback atomic check
+    const cur = store.scheduledMessagesById.get(cleanId);
+    if (!cur || !cur.isActive) return { claimed: false };
+    const curIntervalMs = Math.max(1, Number(cur.intervalMinutes) || 30) * 60 * 1000;
+    if (nowMs - (Number(cur.lastSentAt) || 0) < curIntervalMs) return { claimed: false };
+    const updated = {
+      ...cur,
+      lastSentAt: nowMs,
+      lastSentIso: new Date(nowMs).toISOString(),
+      sentCount: (Number(cur.sentCount) || 0) + 1,
+      updatedAt: nowIso()
+    };
+    store.scheduledMessagesById.set(cleanId, updated);
+    await enqueueSet('scheduled_messages', cleanId, updated, true);
+    return { claimed: true, item: { ...updated } };
+  } catch (err) {
+    console.error(`[ScheduledMessage Transaction Error] ${cleanId}:`, err?.message || err);
+    return { claimed: false };
+  } finally {
+    resolveLock();
+  }
+}
+
+function normalizeStaffActivityDoc(userKey, data = {}) {
+  const key = String(data.user_key || userKey || '').trim();
+  return {
+    user_key: key,
+    user_id: data.user_id ? Number(data.user_id) : null,
+    name: sanitizePlainText(data.name || '', 50),
+    role: String(data.role || 'member'),
+    total_online_ms: Math.max(0, Number(data.total_online_ms) || 0),
+    last_active_ms: Math.max(0, Number(data.last_active_ms) || 0),
+    last_active_at: String(data.last_active_at || ''),
+    updated_at: String(data.updated_at || nowIso())
+  };
+}
+
+function isStaffTrackedRank(roleKey) {
+  const rk = String(roleKey || '').trim();
+  if (!rk || rk === 'guest' || rk === 'member') return false;
+  if (rk === 'site_owner') return true;
+  const r = getRankByKey(rk);
+  const power = Number(r?.power || 0);
+  if (power >= 6) return true;
+  const p = r?.permissions || {};
+  return Boolean(
+    p.mute || p.kick || p.ban || p.delete_msg || p.manage_rooms ||
+    p.set_rank || p.clear_room || p.access_panel || p.room_owner || p.manage_ads || p.manage_bot
+  );
+}
+
+function recordStaffPresenceDelta(userOrEntry, deltaMs) {
+  if (!userOrEntry || userOrEntry.isGuest || !userOrEntry.key || !String(userOrEntry.key).startsWith('user:')) return;
+  const cleanDelta = Math.max(0, Math.min(180000, Number(deltaMs) || 0));
+  if (cleanDelta < 1000) return;
+  if (!isStaffTrackedRank(userOrEntry.role)) return;
+  const prev = store.staffActivityByKey.get(userOrEntry.key) || normalizeStaffActivityDoc(userOrEntry.key, {
+    user_key: userOrEntry.key,
+    user_id: userOrEntry.userId || Number(String(userOrEntry.key).replace('user:', '')) || null,
+    name: userOrEntry.name || '',
+    role: userOrEntry.role || 'member',
+    total_online_ms: 0
+  });
+  const next = {
+    ...prev,
+    user_id: userOrEntry.userId || prev.user_id || null,
+    name: sanitizePlainText(userOrEntry.name || prev.name || '', 50),
+    role: String(userOrEntry.role || prev.role || 'member'),
+    total_online_ms: Math.max(0, Number(prev.total_online_ms || 0) + cleanDelta),
+    last_active_ms: Date.now(),
+    last_active_at: nowIso(),
+    updated_at: nowIso()
+  };
+  store.staffActivityByKey.set(userOrEntry.key, next);
+  enqueueSet('staff_activity', safeDocId(userOrEntry.key), next, true);
+}
+
+function getStaffActivityReport(liveOnlineMap = null) {
+  const now = Date.now();
+  const actionsCountByActor = new Map();
+  const lastActionByActor = new Map();
+  for (const log of store.adminLogsById.values()) {
+    const ak = String(log.actor_key || '');
+    if (!ak || !ak.startsWith('user:')) continue;
+    actionsCountByActor.set(ak, (actionsCountByActor.get(ak) || 0) + 1);
+    const prevLast = lastActionByActor.get(ak);
+    if (!prevLast || Number(log.id) > Number(prevLast.id || 0)) {
+      lastActionByActor.set(ak, log);
+    }
+  }
+
+  const rows = [];
+  for (const u of store.usersById.values()) {
+    const key = `user:${u.id}`;
+    const hasModActions = (actionsCountByActor.get(key) || 0) > 0;
+    const isStaff = isStaffTrackedRank(u.role) || hasModActions;
+    if (!isStaff || u.role === 'site_owner' || isSupremeOwnerEmail(u.email)) continue;
+
+    const stored = store.staffActivityByKey.get(key);
+    const live = liveOnlineMap && typeof liveOnlineMap.get === 'function' ? liveOnlineMap.get(key) : null;
+    const livePendingMs = live && Number(live.staffTrackedAtMs) > 0
+      ? Math.max(0, Math.min(180000, now - Number(live.staffTrackedAtMs)))
+      : 0;
+    const totalMs = Math.max(0, Number(stored?.total_online_ms || 0) + livePendingMs);
+    const rk = getRankByKey(u.role);
+    const lastLog = lastActionByActor.get(key);
+
+    rows.push({
+      userId: u.id,
+      key,
+      name: getEffectiveName(u),
+      username: u.username,
+      avatarUrl: sanitizeSafeUrl(u.avatar_url || '', { maxLen: 500 }),
+      role: u.role,
+      rankLabel: rk?.label || u.role,
+      rankPower: Number(rk?.power) || 1,
+      isOnline: Boolean(live),
+      isStealth: Boolean(live && (live.isStealth || u.is_stealth)),
+      totalOnlineMs: totalMs,
+      totalHours: Number((totalMs / 3600000).toFixed(2)),
+      totalMinutes: Math.floor(totalMs / 60000),
+      actionsCount: actionsCountByActor.get(key) || 0,
+      lastActionLabel: lastLog?.action || '',
+      lastActionAt: lastLog?.created_at || '',
+      lastSeenAt: live ? nowIso() : (stored?.last_active_at || u.last_seen_at || u.created_at || '')
+    });
+  }
+
+  rows.sort(
+    (a, b) =>
+      Number(b.rankPower || 0) - Number(a.rankPower || 0) ||
+      Number(b.totalOnlineMs || 0) - Number(a.totalOnlineMs || 0) ||
+      Number(b.actionsCount || 0) - Number(a.actionsCount || 0)
+  );
+  return rows;
+}
+
 module.exports = {
   init,
   flushWrites,
@@ -6349,6 +6771,14 @@ module.exports = {
   touchUserSession,
   revokeUserSession,
   revokeAllSessionsForUser,
+  getScheduledMessages,
+  getScheduledMessageById,
+  upsertScheduledMessage,
+  toggleScheduledMessage,
+  deleteScheduledMessage,
+  tryClaimScheduledMessageSend,
+  recordStaffPresenceDelta,
+  getStaffActivityReport,
   SUPREME_OWNER_EMAIL,
   GIFT_CATALOG,
   isSupremeOwnerEmail,
@@ -6680,7 +7110,9 @@ module.exports = {
       roomBans: Array.from(store.roomBansByKey.values()),
       notifications: Array.from(store.notificationsById.values()),
       sessions: Array.from(store.sessionsById.values()),
-      profileMedia: Array.from(store.profileMediaById.values())
+      profileMedia: Array.from(store.profileMediaById.values()),
+      scheduledMessages: Array.from(store.scheduledMessagesById.values()),
+      staffActivity: Array.from(store.staffActivityByKey.values())
     };
   },
   async restoreFullBackup(rawBackup, { preserveSessionId = '' } = {}) {
@@ -6927,6 +7359,22 @@ module.exports = {
       }
     }
 
+    if (Array.isArray(b.scheduledMessages)) {
+      store.scheduledMessagesById.clear();
+      for (const raw of b.scheduledMessages) {
+        const item = normalizeScheduledMessageDoc(raw?.id, raw);
+        if (item.id) store.scheduledMessagesById.set(item.id, item);
+      }
+    }
+
+    if (Array.isArray(b.staffActivity)) {
+      store.staffActivityByKey.clear();
+      for (const raw of b.staffActivity) {
+        const act = normalizeStaffActivityDoc(raw?.user_key || raw?.key, raw);
+        if (act.user_key) store.staffActivityByKey.set(act.user_key, act);
+      }
+    }
+
     // Persist everything back to Firebase Firestore & organized JSON files on disk
     try {
       await Promise.all([
@@ -6955,6 +7403,8 @@ module.exports = {
         fsBatchSet('notifications', Array.from(store.notificationsById.values()).map((nt) => ({ docId: String(nt.id), data: nt, merge: false }))),
         fsBatchSet('user_sessions', Array.from(store.sessionsById.values()).map((s) => ({ docId: String(s.id), data: s, merge: false }))),
         fsBatchSet('profile_media', Array.from(store.profileMediaById.values()).map((m) => ({ docId: String(m.id), data: m, merge: false }))),
+        fsBatchSet('scheduled_messages', Array.from(store.scheduledMessagesById.values()).map((sm) => ({ docId: String(sm.id), data: sm, merge: false }))),
+        fsBatchSet('staff_activity', Array.from(store.staffActivityByKey.values()).map((sa) => ({ docId: safeDocId(sa.user_key), data: sa, merge: false }))),
         fsSetDoc('settings', 'site', getPublicSiteSettingsForFirestore(store.siteSettings), false),
         fsSetDoc('admin_secrets', 'bots', {
           welcome_bot_gemini_key: String(store.siteSettings.welcome_bot_gemini_key || ''),

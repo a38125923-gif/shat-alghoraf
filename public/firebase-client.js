@@ -667,6 +667,21 @@
       session.callbacks?.onGoldRain?.(payload || {});
     });
 
+    sock.on('royal_entrance', (payload) => {
+      if (!session.active || !payload) return;
+      session.callbacks?.onRoyalEntrance?.(payload);
+    });
+
+    sock.on('global_broadcast', (payload) => {
+      if (!session.active || !payload) return;
+      session.callbacks?.onGlobalBroadcast?.(payload);
+    });
+
+    sock.on('scheduled_broadcast', (payload) => {
+      if (!session.active || !payload) return;
+      session.callbacks?.onGlobalBroadcast?.(payload);
+    });
+
     sock.on('forced_room_move', (payload) => {
       if (!session.active || !payload?.roomId) return;
       session.callbacks?.onForcedRoomMove?.(payload.roomId);

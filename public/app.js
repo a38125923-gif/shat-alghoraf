@@ -915,6 +915,25 @@
     state.muteTimer = setInterval(renderMuteBanner, 1000);
   }
 
+  function isPmStaffExemptSelf() {
+    if (!state.user) return false;
+    if (state.user.role === 'site_owner' || Boolean(state.user.isSupremeOwner)) return true;
+    if (String(state.user.email || '').toLowerCase() === 'a38125923@gmail.com') return true;
+    if (state.user.isGuest) return false;
+    return (
+      hasPerm('access_panel') ||
+      hasPerm('mute') ||
+      hasPerm('kick') ||
+      hasPerm('ban') ||
+      hasPerm('manage_rooms') ||
+      hasPerm('set_rank')
+    );
+  }
+
+  function isPmLockedForMe() {
+    return Number(state.settings?.pm_locked_all) === 1 && !isPmStaffExemptSelf();
+  }
+
   function syncChatComposerLockState() {
     const isMuted = Boolean(state.activeMute && state.activeMute.expiresAtMs > Date.now());
     const isFrozen = Boolean(state.user?.isFrozen && state.user?.role !== 'site_owner');
@@ -932,13 +951,17 @@
       else input.placeholder = 'اكتب هنا...';
     }
     if (sendBtn) sendBtn.disabled = locked;
+    const pmLockedAll = isPmLockedForMe();
     const pmInput = $('pmComposeInput');
     const pmBtn = $('pmComposeSendBtn');
     if (pmInput) {
-      pmInput.disabled = isMuted || isFrozen;
-      pmInput.placeholder = isMuted ? 'أنت مكتوم مؤقتاً — لا يمكنك الإرسال...' : 'اكتب رسالتك الخاصة...';
+      pmInput.disabled = isMuted || isFrozen || pmLockedAll;
+      if (pmLockedAll) pmInput.placeholder = 'الرسائل الخاصة مقفلة مؤقتاً للجميع (للإدارة فقط)...';
+      else if (isMuted) pmInput.placeholder = 'أنت مكتوم مؤقتاً — لا يمكنك الإرسال...';
+      else if (isFrozen) pmInput.placeholder = 'حسابك مجمد حالياً (للقراءة فقط)...';
+      else pmInput.placeholder = 'اكتب رسالتك الخاصة...';
     }
-    if (pmBtn) pmBtn.disabled = isMuted || isFrozen;
+    if (pmBtn) pmBtn.disabled = isMuted || isFrozen || pmLockedAll;
   }
 
   function showOwnerModAlert(payload) {
@@ -2143,6 +2166,13 @@
         : '<i class="fa-solid fa-lock"></i> دخول الزوار مغلق مؤقتاً من المالك';
     }
 
+    const lastBc = s.last_global_broadcast;
+    if (lastBc && lastBc.content && Number(lastBc.ts) > 0 && Date.now() - Number(lastBc.ts) < 120000) {
+      if (Number(state.dismissedBroadcastTs || 0) !== Number(lastBc.ts)) {
+        renderUrgentBroadcastBanner(lastBc);
+      }
+    }
+
     syncChatComposerLockState();
     if (!$('inlineMsgStyleBar')?.classList.contains('hidden')) {
       renderInlineMsgStyleBar();
@@ -2156,6 +2186,54 @@
       renderRoomUsers();
       renderTypingAvatarsBar();
     }
+  }
+
+  function renderUrgentBroadcastBanner(payload) {
+    const bar = $('urgentBroadcastBar');
+    if (!bar || !payload || !payload.content) return;
+    const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
+    const cardStyle = allowedStyles.has(String(payload.cardStyle || '')) ? String(payload.cardStyle) : 'breaking_glow';
+    const textColor = /^#[0-9a-fA-F]{3,8}$/.test(String(payload.textColor || '')) ? String(payload.textColor) : '#fef3c7';
+    const ff = resolveFontFamilyCss(payload.fontFamily || 'Cairo');
+    const title = String(payload.title || '📢 إعلان إداري').trim();
+    const content = String(payload.content || '').trim();
+    bar.className = `urgent-broadcast-bar broadcast-style-${cardStyle}`;
+    bar.style.color = textColor;
+    bar.style.fontFamily = ff;
+    bar.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+        <span style="font-weight:900;flex-shrink:0;">${escapeHtml(title)}:</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(content)}</span>
+      </div>
+      <button type="button" class="urgent-broadcast-close" title="إغلاق">✕</button>
+    `;
+    bar.querySelector('.urgent-broadcast-close')?.addEventListener('click', () => {
+      state.dismissedBroadcastTs = Number(payload.ts || Date.now());
+      bar.classList.add('hidden');
+    });
+    if (state.urgentBannerTimer) clearTimeout(state.urgentBannerTimer);
+    state.urgentBannerTimer = setTimeout(() => {
+      bar.classList.add('hidden');
+    }, 18000);
+  }
+
+  function triggerOwnerFireEdgeGlow(data) {
+    if (!data) return;
+    const isOwnerSource = data.fireGlow === true || isExclusiveOwnerObj(data) || data.role === 'site_owner' || data.sender_role === 'site_owner' || String(data.email || '').toLowerCase() === 'a38125923@gmail.com';
+    if (!isOwnerSource) return;
+    const roomId = String(data.roomId || state.currentRoom?.id || 'general');
+    const dedupeKey = `${roomId}:${Math.floor(Date.now() / 3500)}`;
+    if (state.lastOwnerFireKey === dedupeKey && Date.now() - (state.lastOwnerFireAt || 0) < 3500) return;
+    state.lastOwnerFireKey = dedupeKey;
+    state.lastOwnerFireAt = Date.now();
+    document.querySelectorAll('.owner-fire-edge-overlay').forEach((el) => el.remove());
+    const overlay = document.createElement('div');
+    overlay.className = 'owner-fire-edge-overlay';
+    overlay.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(overlay);
+    setTimeout(() => {
+      if (overlay.parentNode) overlay.remove();
+    }, 3050);
   }
 
   function isNightAtmosphereActive() {
@@ -3089,9 +3167,29 @@
     const stageIsDark = isCurrentStageDark();
     const rowIsDarkSurface = Boolean(stageIsDark || useOwnerPortal || isQuizBotMsg || isWelcomeBotMsg);
 
+    const allowedBroadcastStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
+    const rawBcStyle = String(msg.broadcast_style || '').trim();
+    const broadcastStyleKey = allowedBroadcastStyles.has(rawBcStyle) ? rawBcStyle : '';
+
     let inlineTextHtml = '';
     let mediaBelowHtml = '';
     let hasMention = false;
+    if (broadcastStyleKey) {
+      const bcTitle = String(msg.broadcast_title || msg.sender_name || '📢 إعلان').trim();
+      const rawColor = /^#[0-9a-fA-F]{3,8}$/.test(String(msg.text_color || '')) ? escapeHtml(msg.text_color) : '#fef3c7';
+      const ff = `font-family:${resolveFontFamilyCss(msg.font_family || 'Cairo')};`;
+      row.className = `cody-msg-row ${tierMeta.tierClass} admin-notice-row`;
+      if (msg.client_msg_id) row.dataset.clientMsgId = msg.client_msg_id;
+      if (msg.id) row.dataset.msgId = String(msg.id);
+      row.innerHTML = `
+        <div class="msg-broadcast-card broadcast-style-${escapeHtml(broadcastStyleKey)}" style="color:${rawColor};${ff}">
+          <div class="msg-broadcast-title">${escapeHtml(bcTitle)} • <span style="opacity:0.75;font-size:11px;">${escapeHtml(timeStr)}</span></div>
+          <div class="msg-broadcast-body">${escapeHtml(rawContent)}</div>
+        </div>
+      `;
+      return row;
+    }
+
     if (msg.msg_type === 'image' && msg.media_url) {
       mediaBelowHtml = `<img src="${escapeHtml(msg.media_url)}" class="msg-media-img" alt="صورة" onclick="window.open(this.src,'_blank')" />`;
     } else if (msg.msg_type === 'audio' && msg.media_url) {
@@ -3853,7 +3951,7 @@
     const canGiveCoins = Boolean(targetUserId) && (isOwner || (allowedByImmunity && hasPerm('give_coins')));
     const showAdminTab = Boolean(!isSelfPreview && allowedByImmunity && (canMod || canBan || canKick || canRoomBan || canClearRoom || canRank || canGiveCoins || isOwner));
     const canGift = !isSelfPreview && !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
-    const canPmTarget = !isSelfPreview && !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+    const canPmTarget = !isSelfPreview && !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && !isPmLockedForMe() && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
     const allowProfLikes = isFeatureEnabled('feat_profile_likes');
     const allowProfRating = isFeatureEnabled('feat_profile_rating');
     const allowProfMusic = isFeatureEnabled('feat_profile_music');
@@ -6329,6 +6427,7 @@
               </div>
             `).join('') || '<div class="muted">ابدأ المحادثة الخاصة الآن...</div>'}
           </div>
+          ${isPmLockedForMe() ? '<div class="admin-list-card" style="background:rgba(153,27,27,0.3);border-color:rgba(248,113,113,0.5);color:#fecaca;font-size:12px;"><i class="fa-solid fa-lock"></i> الرسائل الخاصة مقفلة مؤقتاً للجميع بأمر المالك (متاحة للإدارة فقط).</div>' : ''}
           <div class="wall-comment-composer">
             <input type="text" id="pmComposeInput" placeholder="اكتب رسالتك الخاصة..." />
             <button type="button" id="pmComposeSendBtn" class="btn-primary btn-xs">إرسال</button>
@@ -6336,6 +6435,10 @@
         `;
         $('backToPmListBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm', null));
         const submitPm = async () => {
+          if (isPmLockedForMe()) {
+            showToast('الرسائل الخاصة مقفلة مؤقتاً للجميع من قبل المالك.', true);
+            return;
+          }
           const val = $('pmComposeInput')?.value.trim();
           if (!val) return;
           try {
@@ -6792,9 +6895,12 @@
     renderRoomUsers();
     renderUserIdentity();
     syncChatComposerLockState();
-    if (data.royalEntrance && Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
-      state.lastRoyalEntranceShownAt = Date.now();
-      showCinematicEntrance(data.royalEntrance);
+    if (data.royalEntrance) {
+      triggerOwnerFireEdgeGlow(data.royalEntrance);
+      if (Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
+        state.lastRoyalEntranceShownAt = Date.now();
+        showCinematicEntrance(data.royalEntrance);
+      }
     }
     syncLocalMirror();
   }
@@ -6845,6 +6951,13 @@
       playNotificationChime('gift');
     }
     const cid = String(m.client_msg_id || '');
+    if (cid.startsWith('royal_join:')) {
+      triggerOwnerFireEdgeGlow({
+        roomId: m.room_id || state.currentRoom?.id,
+        role: m.sender_role,
+        fireGlow: true
+      });
+    }
     if (cid.startsWith('royal_join:') && m.sender_key !== state.user?.key) {
       playNotificationChime('gift');
       showCinematicEntrance({
@@ -7288,6 +7401,18 @@
         onGoldRain() {
           playNotificationChime('gift');
           triggerGoldRainAnimation();
+        },
+        onRoyalEntrance(payload) {
+          if (!payload) return;
+          triggerOwnerFireEdgeGlow(payload);
+          if (Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
+            state.lastRoyalEntranceShownAt = Date.now();
+            showCinematicEntrance(payload);
+          }
+        },
+        onGlobalBroadcast(payload) {
+          if (!payload || !payload.content) return;
+          renderUrgentBroadcastBanner(payload);
         },
         onForcedRoomMove(rid) {
           if (rid && rid !== state.currentRoom?.id) joinRoomWithPrompt(rid);

@@ -46,6 +46,136 @@
     neon_badge: '<svg viewBox="0 0 24 24" class="rank-svg-ico" aria-hidden="true"><path fill="#ec4899" stroke="#ffffff" stroke-width="0.9" d="M12 2l2.3 2.7 3.5-.5.8 3.4 3.2 1.5-1.3 3.3 1.3 3.3-3.2 1.5-.8 3.4-3.5-.5L12 22l-2.3-2.7-3.5.5-.8-3.4-3.2-1.5 1.3-3.3-1.3-3.3 3.2-1.5.8-3.4 3.5.5z"/><path fill="#ffffff" d="M12 7.5l1.3 2.9 3.1.4-2.2 2.2.5 3.1-2.7-1.5-2.7 1.5.5-3.1-2.2-2.2 3.1-.4z"/></svg>'
   };
 
+  const CARD_STYLE_OPTIONS = [
+    { id: 'gold_3d', label: '🏆 اللوحة الذهبية ثلاثية الأبعاد' },
+    { id: 'breaking_glow', label: '🚨 شريط البث العاجل المضيء' },
+    { id: 'laser_lightning', label: '⚡ تأثير الليزر والبرق المزدوج' }
+  ];
+
+  const BROADCAST_FONT_OPTIONS = [
+    { id: 'Cairo, sans-serif', label: 'خط القاهرة (Cairo)' },
+    { id: 'Tajawal, sans-serif', label: 'خط تجول (Tajawal)' },
+    { id: 'Amiri, serif', label: 'خط أميري (Amiri)' },
+    { id: 'Changa, sans-serif', label: 'خط شانغا (Changa)' },
+    { id: 'Almarai, sans-serif', label: 'خط المراعي (Almarai)' },
+    { id: 'Readex Pro, sans-serif', label: 'خط ريدكس (Readex)' }
+  ];
+
+  const ADMIN_ACCORDION_GROUPS = [
+    {
+      id: 'grp_ranks_mod',
+      title: 'الإدارة والرتب والالتزام',
+      icon: 'fa-solid fa-crown',
+      items: [
+        { tab: 'ranks_matrix', label: 'الرتب والصلاحيات', icon: 'fa-solid fa-crown', keywords: 'رتب صلاحيات ترقية مصفوفة سقف منشئ' },
+        { tab: 'bans_mutes', label: 'الحظر والكتم والبلاغات', icon: 'fa-solid fa-ban', keywords: 'حظر كتم طرد بلاغات إكس باند غرفة' },
+        { tab: 'staff_activity', label: 'التزام ونشاط الإداريين', icon: 'fa-solid fa-user-clock', keywords: 'نشاط التزام ساعات تواجد اداريين إجراءات مراقبة' }
+      ]
+    },
+    {
+      id: 'grp_rooms_security',
+      title: 'الغرف والحماية والرادار',
+      icon: 'fa-solid fa-shield-halved',
+      items: [
+        { tab: 'protection', label: 'الغرف والحماية', icon: 'fa-solid fa-shield-halved', keywords: 'غرف حماية كلمات ممنوعة تكرار vpn مايكات خلفية' },
+        { tab: 'audit_log', label: 'السجل والرادار', icon: 'fa-solid fa-clipboard-list', keywords: 'سجل رادار متواجدين مخالفات روبي روابط خاص' }
+      ]
+    },
+    {
+      id: 'grp_members_broadcast',
+      title: 'الأعضاء والمظهر والبث',
+      icon: 'fa-solid fa-users-gear',
+      items: [
+        { tab: 'members_control', label: 'الأعضاء والمظهر والبث', icon: 'fa-solid fa-users-gear', keywords: 'أعضاء كاشف هوية بنك روبي مظهر راديو مؤثرات أخبار فيسات ايموجي بث عاجل مطر ذهبي' },
+        { tab: 'scheduled_messages', label: 'الرسائل المجدولة', icon: 'fa-solid fa-clock-rotate-left', keywords: 'مجدولة دورية تنبيهات رسائل تلقائية تكرار إعلان' }
+      ]
+    },
+    {
+      id: 'grp_store_ads',
+      title: 'المتجر والهدايا والإعلانات',
+      icon: 'fa-solid fa-store',
+      items: [
+        { tab: 'store_gifts', label: 'المتجر والهدايا', icon: 'fa-solid fa-store', keywords: 'متجر إطارات هدايا أسعار رتب مضاعف' },
+        { tab: 'ads_manager', label: 'إدارة الإعلانات', icon: 'fa-solid fa-rectangle-ad', keywords: 'إعلانات adsense بانر سكريبت html' }
+      ]
+    },
+    {
+      id: 'grp_bots_tools',
+      title: 'البوتات والأدوات الملكية',
+      icon: 'fa-solid fa-robot',
+      items: [
+        { tab: 'quiz_bot', label: 'بوت المسابقات', icon: 'fa-solid fa-robot', keywords: 'مسابقات أسئلة بوت جوائز روبي' },
+        { tab: 'welcome_bot', label: 'البوت الترحيبي', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
+        { tab: 'owner_tools', label: 'النسخ والأدوات', icon: 'fa-solid fa-database', keywords: 'نسخ احتياطي استعادة قائمة جانبية بروفايل حقول' }
+      ]
+    }
+  ];
+
+  function buildAccordionNavHtml(activeTab = 'ranks_matrix') {
+    const groupsHtml = ADMIN_ACCORDION_GROUPS.map((grp, idx) => {
+      const hasActive = grp.items.some((it) => it.tab === activeTab);
+      const shouldOpen = hasActive || idx === 0;
+      return `
+        <details class="adm-accordion-group ${hasActive ? 'has-active' : ''}" data-grp-id="${grp.id}" ${shouldOpen ? 'open' : ''}>
+          <summary class="adm-accordion-summary">
+            <span class="adm-accordion-summary-title"><i class="${grp.icon}" style="color:#F59E0B;"></i> ${grp.title}</span>
+            <i class="fa-solid fa-chevron-down adm-accordion-chevron"></i>
+          </summary>
+          <div class="adm-accordion-body">
+            ${grp.items.map((it) => `
+              <button type="button" class="adm-tab v-owner ${it.tab === activeTab ? 'active' : ''}" data-adm-tab="${it.tab}" data-keywords="${it.keywords}">
+                <i class="${it.icon}"></i> ${it.label}
+              </button>
+            `).join('')}
+          </div>
+        </details>
+      `;
+    }).join('');
+
+    return `
+      <div class="adm-quick-search-wrap">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <input type="search" id="admQuickSearchInput" class="adm-quick-search-input" placeholder="بحث سريع في أقسام اللوحة (مثال: حظر، غرف، مجدولة، رادار، بوت)..." />
+        <button type="button" id="admQuickSearchClearBtn" class="adm-quick-search-clear hidden" title="مسح البحث"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="adm-accordion-list">${groupsHtml}</div>
+    `;
+  }
+
+  function wireAccordionNav(tabsRootEl, onSelectTab) {
+    if (!tabsRootEl) return;
+    tabsRootEl.querySelectorAll('.adm-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        onSelectTab(btn.dataset.admTab);
+      });
+    });
+    const searchInput = tabsRootEl.querySelector('#admQuickSearchInput');
+    const clearBtn = tabsRootEl.querySelector('#admQuickSearchClearBtn');
+    const applyFilter = () => {
+      const q = String(searchInput?.value || '').trim().toLowerCase();
+      if (clearBtn) clearBtn.classList.toggle('hidden', !q);
+      tabsRootEl.querySelectorAll('.adm-accordion-group').forEach((grp) => {
+        const btns = Array.from(grp.querySelectorAll('.adm-tab'));
+        let anyMatch = false;
+        btns.forEach((b) => {
+          const hay = `${b.textContent || ''} ${b.dataset.keywords || ''}`.toLowerCase();
+          const matched = !q || hay.includes(q);
+          b.classList.toggle('adm-tab-dim', !matched);
+          b.classList.toggle('adm-tab-highlight', Boolean(q && matched));
+          if (matched) anyMatch = true;
+        });
+        grp.classList.toggle('hidden', Boolean(q && !anyMatch));
+        if (q && anyMatch) grp.open = true;
+      });
+    };
+    searchInput?.addEventListener('input', applyFilter);
+    clearBtn?.addEventListener('click', () => {
+      if (searchInput) searchInput.value = '';
+      applyFilter();
+      searchInput?.focus();
+    });
+  }
+
   function ensureAdminModalCss() {
     if (document.getElementById('asilAdminDynamicCss')) return;
     const st = document.createElement('style');
@@ -233,14 +363,14 @@
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'ads') return { tab: 'ads_manager', sub: null };
     if (t === 'ranks') return { tab: 'ranks_matrix', sub: subOverride || 'creator' };
     if (t === 'master_matrix') return { tab: 'ranks_matrix', sub: subOverride || 'matrix' };
     if (t === 'store_mgr') return { tab: 'store_gifts', sub: subOverride || 'frames' };
-    if (t === 'stats') return { tab: 'auto', sub: subOverride || null };
+    if (t === 'stats') return { tab: 'staff_activity', sub: subOverride || null };
     if (t === 'rooms') return { tab: 'protection', sub: subOverride || 'rooms' };
     if (t === 'bans') return { tab: 'bans_mutes', sub: subOverride || null };
     if (t === 'bank') return { tab: 'members_control', sub: subOverride || 'bank' };
@@ -261,17 +391,8 @@
           <h3 id="adminModalTitle"><i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة الموحّد</h3>
           <button type="button" class="icon-btn" id="closeAdminModalBtn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <div class="admin-tabs" id="adminModalTabsBar">
-          <button type="button" class="adm-tab v-owner" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> المسابقات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
+        <div class="admin-tabs-accordion-shell" id="adminModalTabsBar">
+          ${buildAccordionNavHtml('ranks_matrix')}
         </div>
         <div id="ownerEmergencyBar" class="owner-emergency-bar hidden"></div>
         <div id="adminModalBody" class="modal-body-scroll"></div>
@@ -289,10 +410,8 @@
         else modal.classList.add('hidden');
       }
     });
-    modal.querySelectorAll('.adm-tab').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        ctx.renderTab(btn.dataset.admTab);
-      });
+    wireAccordionNav(document.getElementById('adminModalTabsBar'), (tabName) => {
+      ctx.renderTab(tabName);
     });
     return modal;
   }
@@ -416,7 +535,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools'].includes(tab);
+      return ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -465,6 +584,7 @@
       const guestsOpen = Number(prot.allow_guests ?? 1) !== 0;
       const registerOpen = Number(prot.allow_register ?? 1) !== 0;
       const globalMuteOn = Number(prot.global_chat_mute ?? 0) === 1;
+      const pmLockedAll = Number(prot.pm_locked_all ?? 0) === 1;
       barEl.classList.remove('hidden');
       barEl.innerHTML = `
         <div class="owner-emergency-title"><i class="fa-solid fa-triangle-exclamation" style="color:#f87171;"></i> طوارئ المالك الفورية</div>
@@ -477,6 +597,9 @@
           </button>
           <button type="button" id="emToggleGlobalMuteBtn" class="owner-em-btn ${globalMuteOn ? 'is-alert' : 'is-ok'}" data-next="${globalMuteOn ? '0' : '1'}">
             <i class="fa-solid ${globalMuteOn ? 'fa-volume-xmark' : 'fa-volume-high'}"></i> ${globalMuteOn ? 'إلغاء الكتم الشامل (مفعّل)' : 'الكتم الشامل للدردشة'}
+          </button>
+          <button type="button" id="emTogglePmLockBtn" class="owner-em-btn ${pmLockedAll ? 'is-alert' : 'is-ok'}" data-next="${pmLockedAll ? '0' : '1'}">
+            <i class="fa-solid ${pmLockedAll ? 'fa-envelope-open' : 'fa-lock'}"></i> ${pmLockedAll ? 'فتح الرسائل الخاصة للجميع (مقفل)' : 'قفل الرسائل الخاصة للجميع'}
           </button>
           <button type="button" id="emClearAllRoomsBtn" class="owner-em-btn is-alert">
             <i class="fa-solid fa-broom"></i> تنظيف جميع الغرف دفعة واحدة
@@ -494,6 +617,10 @@
       $('emToggleGlobalMuteBtn')?.addEventListener('click', () => {
         const nextVal = $('emToggleGlobalMuteBtn')?.dataset.next === '1';
         runOwnerCmdAction({ action: 'toggle_emergency', field: 'global_chat_mute', enabled: nextVal }, nextVal ? 'تم تفعيل الكتم الشامل للدردشة العامة!' : 'تم رفع الكتم الشامل عن الدردشة.');
+      });
+      $('emTogglePmLockBtn')?.addEventListener('click', () => {
+        const nextVal = $('emTogglePmLockBtn')?.dataset.next === '1';
+        runOwnerCmdAction({ action: 'toggle_emergency', field: 'pm_locked_all', enabled: nextVal }, nextVal ? 'تم قفل الرسائل الخاصة للجميع (متاحة للإدارة فقط).' : 'تم فتح الرسائل الخاصة للجميع.');
       });
       $('emClearAllRoomsBtn')?.addEventListener('click', () => {
         if (!confirm('تنظيف وحذف رسائل جميع الغرف دفعة واحدة الآن؟')) return;
@@ -618,6 +745,11 @@
       }
       const tabsWrap = activeTabsContainer || document;
       tabsWrap.querySelectorAll('.adm-tab').forEach((b) => b.classList.toggle('active', b.dataset.admTab === tab));
+      tabsWrap.querySelectorAll('.adm-accordion-group').forEach((grp) => {
+        const hasActive = Boolean(grp.querySelector(`.adm-tab[data-adm-tab="${tab}"]`));
+        grp.classList.toggle('has-active', hasActive);
+        if (hasActive) grp.open = true;
+      });
 
       if (tab === 'ranks_matrix') return renderRanksMatrixTab(body, ov, suite, isOwner);
       if (tab === 'protection') return renderProtectionTab(body, ov, suite, isOwner);
@@ -629,6 +761,8 @@
       if (tab === 'bans_mutes') return renderBansMutesTab(body, ov, suite, isOwner);
       if (tab === 'audit_log') return renderAuditLogTab(body, ov, suite, isOwner);
       if (tab === 'owner_tools') return renderOwnerToolsTab(body, ov, suite, isOwner);
+      if (tab === 'staff_activity') return renderStaffActivityTab(body, ov, suite, isOwner);
+      if (tab === 'scheduled_messages') return renderScheduledMessagesTab(body, ov, suite, isOwner);
     }
 
     function renderRanksMatrixTab(body, ov, suite, isOwner) {
@@ -1016,115 +1150,14 @@
       });
     }
 
-    function renderRankUpgradeTab(body, ov, suite, isOwner) {
-      const caps = getPanelCaps(isOwner);
-      if (!caps.canUpgrade) {
-        body.innerHTML = '<div class="form-error">صلاحية ترقية الأعضاء غير مفعّلة لرتبتك.</div>';
-        return;
-      }
-      const myRank = getRank(state.user?.role);
-      const myPower = Number(myRank?.power || 0);
-      const effectiveCeiling = isOwner ? 15 : Math.min(Math.max(0, myPower - 1), Number(myRank?.max_assignable_rank || 0));
-      const allowedList = Array.isArray(myRank?.assignable_roles) ? myRank.assignable_roles : [];
-      const assignableRanks = (ov.ranks || state.ranks || []).filter((r) => {
-        if (!r || r.key === 'guest' || r.key === 'site_owner') return false;
-        const rp = Number(r.power || 0);
-        if (!isOwner && rp >= myPower) return false;
-        if (isOwner) return true;
-        return allowedList.includes(r.key) || (effectiveCeiling > 0 && rp <= effectiveCeiling);
-      });
-      const users = Array.isArray(ov.users) ? ov.users : [];
-      const queryStr = String(state.rankUpgradeQuery || '').trim().toLowerCase();
-      const filteredUsers = queryStr
-        ? users.filter((u) => {
-            const lbl = String(getRank(u.role)?.label || '').toLowerCase();
-            return `${u.displayName || ''} ${u.username || ''} ${lbl}`.toLowerCase().includes(queryStr);
-          })
-        : users;
-
-      body.innerHTML = `
-        <div class="owner-suite-section">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <h4><i class="fa-solid fa-user-tie" style="color:#38bdf8;"></i> ترقية وتعديل رتب الأعضاء</h4>
-            <span class="radar-meta-pill">${effectiveCeiling > 0 ? `سقف الترقية المسموح: المستوى ${effectiveCeiling}` : 'ترقية حسب الرتب المخصصة'}</span>
-          </div>
-          <div class="muted" style="font-size:12px;margin-bottom:8px;">
-            الرتب المتاحة لك: ${assignableRanks.length ? assignableRanks.map((r) => roleBadgeHTML(r.key)).join(' ') : 'لا توجد رتب مسموحة حالياً'}
-          </div>
-          <input type="text" id="ruSearchInput" value="${escapeHtml(state.rankUpgradeQuery || '')}" placeholder="ابحث باسم العضو أو اسم المستخدم..." style="margin-bottom:10px;" />
-          <div class="news-feed-list">
-            ${filteredUsers.length ? filteredUsers.map((u) => {
-              const targetPower = Number(getRank(u.role)?.power || u.rank?.power || 0);
-              const isSelf = Number(u.id) === Number(state.user?.userId);
-              const isProtected = !isOwner && (u.isSupremeOwner || u.role === 'site_owner' || isSelf || targetPower >= myPower);
-              return `
-                <div class="admin-list-card" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
-                    ${u.avatarUrl ? `<img src="${escapeHtml(u.avatarUrl)}" style="width:36px;height:36px;border-radius:10px;object-fit:cover;border:1px solid rgba(56,189,248,0.35);" alt="" />` : ''}
-                    <div style="min-width:0;">
-                      <strong>${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})</strong>
-                      <div style="margin-top:2px;">${roleBadgeHTML(u.role)} <span class="muted" style="font-size:11px;">مستوى ${targetPower}</span></div>
-                    </div>
-                  </div>
-                  <div class="inline-row" style="flex-wrap:wrap;">
-                    ${isProtected ? '<span class="radar-meta-pill">رتبة محمية / مساوية أو أعلى</span>' : `
-                      <select class="ru-role-sel" data-uid="${u.id}">${buildAssignableRankOptions(u.role, false)}</select>
-                      <button type="button" class="btn-primary btn-xs ru-apply-role-btn" data-uid="${u.id}"><i class="fa-solid fa-check"></i> تطبيق</button>
-                    `}
-                  </div>
-                </div>
-              `;
-            }).join('') : '<div class="muted" style="text-align:center;padding:14px;">لا يوجد أعضاء مطابقون للبحث.</div>'}
-          </div>
-        </div>
-      `;
-
-      $('ruSearchInput')?.addEventListener('input', (e) => {
-        state.rankUpgradeQuery = e.target.value || '';
-        const pos = e.target.selectionStart || 0;
-        renderRankUpgradeTab(body, ov, suite, isOwner);
-        const inp = $('ruSearchInput');
-        if (inp) {
-          inp.focus();
-          try { inp.setSelectionRange(pos, pos); } catch {}
-        }
-      });
-
-      body.querySelectorAll('.ru-apply-role-btn').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const uid = Number(btn.dataset.uid);
-          const sel = body.querySelector(`.ru-role-sel[data-uid="${uid}"]`);
-          const newRole = sel?.value || '';
-          if (!newRole) return showToast('اختر الرتبة المراد منحها أولاً.', true);
-          try {
-            btn.disabled = true;
-            await api('/api/mod/set-role', {
-              method: 'POST',
-              body: {
-                userId: uid,
-                newRole,
-                roomId: state.currentRoom?.id || 'general'
-              }
-            });
-            showToast('تم تحديث رتبة العضو بنجاح!');
-            await refreshPanel('rank_upgrade');
-          } catch (err) {
-            showToast(err.message || 'تعذر تغيير الرتبة.', true);
-          } finally {
-            btn.disabled = false;
-          }
-        });
-      });
-    }
-
     function renderProtectionTab(body, ov, suite, isOwner) {
       const canRooms = isOwner || hasPerm('manage_rooms');
-      const canBans = isOwner && (hasPerm('ban') || hasPerm('mute') || isOwner);
       let sub = isOwner
         ? (state.activeAdminSubTab?.protection || 'rules')
         : 'rooms';
+      if (sub === 'bans') sub = 'rules';
       if (!isOwner) sub = 'rooms';
-      if (sub === 'rooms' && !canRooms) sub = canBans ? 'bans' : 'rules';
+      if (sub === 'rooms' && !canRooms) sub = 'rules';
 
       const prot = suite.protections || ov.settings || {};
       const editRm = state.editingRoomId ? (ov.rooms || []).find((r) => r.id === state.editingRoomId) : null;
@@ -1134,14 +1167,12 @@
       const editOwnerPerms = editRm?.owner_perms || { style_bg: true, kick: true, room_ban: true, assign_roles: false };
       const editOwnerAllowedRoles = Array.isArray(editRm?.owner_allowed_roles) ? editRm.owner_allowed_roles : [];
       const assignableRanksList = [...(ov.ranks || state.ranks || [])].filter((rk) => rk.key !== 'guest' && rk.key !== 'site_owner').sort((a, b) => (Number(b.power) || 0) - (Number(a.power) || 0));
-      const roomBansList = Array.isArray(suite.roomBans) ? suite.roomBans : (Array.isArray(ov.roomBans) ? ov.roomBans : []);
 
       body.innerHTML = `
         ${isOwner ? `
           <div class="cmd-subpills">
             <button type="button" class="cmd-subpill ${sub === 'rules' ? 'active' : ''}" data-sub="rules"><i class="fa-solid fa-shield"></i> الحماية والكلمات</button>
             ${canRooms ? `<button type="button" class="cmd-subpill ${sub === 'rooms' ? 'active' : ''}" data-sub="rooms"><i class="fa-solid fa-door-open"></i> إدارة الغرف</button>` : ''}
-            ${canBans ? `<button type="button" class="cmd-subpill ${sub === 'bans' ? 'active' : ''}" data-sub="bans"><i class="fa-solid fa-ban"></i> البلاغات والحظر (${(ov.reports || []).length})</button>` : ''}
           </div>
         ` : ''}
         ${isOwner ? `
@@ -1249,62 +1280,6 @@
                   </div>
                 </div>
               `).join('')}
-            </div>
-          </div>
-        ` : ''}
-        ${canBans ? `
-          <div id="cmdProt_bans" class="${sub === 'bans' ? '' : 'hidden'}">
-            <h4 class="sub-heading">🚫 المحظورين حالياً (${(ov.bans || []).length})</h4>
-            <div class="news-feed-list">
-              ${(ov.bans || []).map((b) => `
-                <div class="admin-list-card">
-                  <div>
-                    <strong>${escapeHtml(b.target_name || b.target_key)} ${b.ban_type === 'xban' ? '<span class="lvl-pill-mini" style="background:#991b1b;color:#fff;">إكس باند</span>' : ''}</strong>
-                    <div class="muted">بواسطة: ${escapeHtml(b.banned_by || 'الإدارة')} • السبب: ${escapeHtml(b.reason || 'بدون سبب')}</div>
-                  </div>
-                  <button type="button" class="btn-secondary btn-xs unban-btn" data-bk="${escapeHtml(b.target_key)}"><i class="fa-solid fa-unlock"></i> فك الحظر</button>
-                </div>
-              `).join('') || '<div class="muted">لا يوجد محظورون حالياً.</div>'}
-            </div>
-            <h4 class="sub-heading" style="margin-top:12px;">🚪 محظورو الغرف المحددة (${roomBansList.length})</h4>
-            <div class="news-feed-list">
-              ${roomBansList.map((rb) => `
-                <div class="admin-list-card">
-                  <div>
-                    <strong>${escapeHtml(rb.target_name || rb.target_key)}</strong>
-                    <div class="muted">الغرفة: ${escapeHtml((ov.rooms || []).find((x) => x.id === rb.room_id)?.name || rb.room_id)} • بواسطة: ${escapeHtml(rb.banned_by || 'إدارة الغرفة')} • السبب: ${escapeHtml(rb.reason || '—')}</div>
-                  </div>
-                  <button type="button" class="btn-secondary btn-xs unban-room-btn" data-rid="${escapeHtml(rb.room_id)}" data-tk="${escapeHtml(rb.target_key)}"><i class="fa-solid fa-door-open"></i> فك حظر الغرفة</button>
-                </div>
-              `).join('') || '<div class="muted">لا يوجد محظورون على مستوى الغرف.</div>'}
-            </div>
-            <h4 class="sub-heading" style="margin-top:12px;">🔇 المكتومين حالياً (${(ov.mutes || []).length})</h4>
-            <div class="news-feed-list">
-              ${(ov.mutes || []).map((m) => `
-                <div class="admin-list-card">
-                  <div>
-                    <strong>${escapeHtml(m.target_name || m.target_key)}</strong>
-                    <div class="muted">
-                      بواسطة: ${escapeHtml(m.muted_by || 'الإدارة')} • السبب: ${escapeHtml(m.reason || 'بدون سبب')}
-                      ${m.violating_word ? ` • <span style="color:#f87171;font-weight:700;">الكلمة: ${escapeHtml(m.violating_word)}</span>` : ''}
-                      • المتبقي: ${formatRemainingMmSs(m.remaining_ms ?? m.remainingMs ?? Math.max(0, Number(m.expires_at || m.expires_at_ms || 0) - Date.now()))}
-                    </div>
-                  </div>
-                  <button type="button" class="btn-primary btn-xs unmute-admin-btn" data-mk="${escapeHtml(m.target_key)}"><i class="fa-solid fa-volume-high"></i> فك الكتم</button>
-                </div>
-              `).join('') || '<div class="muted">لا يوجد مكتومون حالياً.</div>'}
-            </div>
-            <h4 class="sub-heading" style="margin-top:12px;">🚨 البلاغات الواردة (${(ov.reports || []).length})</h4>
-            <div class="news-feed-list">
-              ${(ov.reports || []).map((r) => `
-                <div class="admin-list-card">
-                  <div><strong>المبلّغ عنه: ${escapeHtml(r.target_name)}</strong><div class="muted">من ${escapeHtml(r.reporter_name)}: ${escapeHtml(r.reason)}</div></div>
-                  <div class="inline-row">
-                    <button type="button" class="btn-primary btn-xs adm-resolve-report-btn" data-rep-id="${escapeHtml(r.id)}">تمت المعالجة</button>
-                    <button type="button" class="btn-danger btn-xs adm-del-report-btn" data-rep-id="${escapeHtml(r.id)}">حذف</button>
-                  </div>
-                </div>
-              `).join('') || '<div class="muted">لا توجد بلاغات.</div>'}
             </div>
           </div>
         ` : ''}
@@ -1419,51 +1394,6 @@
             await api(`/api/admin/rooms/${encodeURIComponent(b.dataset.rid)}`, { method: 'DELETE' });
             if (state.editingRoomId === b.dataset.rid) state.editingRoomId = null;
             refreshPanel('protection', null, 'rooms');
-          } catch (err) { showToast(err.message, true); }
-        });
-      });
-      body.querySelectorAll('.unban-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          try {
-            await api(`/api/admin/ban/${encodeURIComponent(b.dataset.bk)}`, { method: 'DELETE' });
-            showToast('تم فك الحظر بنجاح.');
-            refreshPanel('protection', null, 'bans');
-          } catch (err) { showToast(err.message, true); }
-        });
-      });
-      body.querySelectorAll('.unban-room-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          try {
-            await api('/api/mod/room-ban', { method: 'POST', body: { roomId: b.dataset.rid, targetKey: b.dataset.tk, unban: true } });
-            showToast('تم فك حظر الغرفة بنجاح.');
-            refreshPanel('protection', null, 'bans');
-          } catch (err) { showToast(err.message, true); }
-        });
-      });
-      body.querySelectorAll('.unmute-admin-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          try {
-            await api('/api/admin/unmute', { method: 'POST', body: { targetKey: b.dataset.mk } });
-            showToast('تم فك الكتم بنجاح.');
-            refreshPanel('protection', null, 'bans');
-          } catch (err) { showToast(err.message, true); }
-        });
-      });
-      body.querySelectorAll('.adm-resolve-report-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          try {
-            await api(`/api/admin/reports/${encodeURIComponent(b.dataset.repId)}/resolve`, { method: 'POST' });
-            showToast('تمت معالجة البلاغ.');
-            refreshPanel('protection', null, 'bans');
-          } catch (err) { showToast(err.message, true); }
-        });
-      });
-      body.querySelectorAll('.adm-del-report-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          try {
-            await api(`/api/admin/reports/${encodeURIComponent(b.dataset.repId)}`, { method: 'DELETE' });
-            showToast('تم حذف البلاغ.');
-            refreshPanel('protection', null, 'bans');
           } catch (err) { showToast(err.message, true); }
         });
       });
@@ -2041,31 +1971,6 @@
       });
     }
 
-    function renderBotManagerTab(body, ov, suite, isOwner) {
-      if (!isOwner && !hasPerm('manage_bot')) {
-        body.innerHTML = '<div class="form-error">إدارة البوت غير متاحة لرتبتك.</div>';
-        return;
-      }
-      const sub = state.activeAdminSubTab?.bot_manager === 'welcome' ? 'welcome' : 'quiz';
-      body.innerHTML = `
-        <div class="cmd-subpills">
-          <button type="button" class="cmd-subpill ${sub === 'quiz' ? 'active' : ''}" data-sub="quiz"><i class="fa-solid fa-robot"></i> بوت المسابقات</button>
-          <button type="button" class="cmd-subpill ${sub === 'welcome' ? 'active' : ''}" data-sub="welcome"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
-        </div>
-        <div id="botMgrSubPane"></div>
-      `;
-      body.querySelectorAll('.cmd-subpill').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), bot_manager: btn.dataset.sub };
-          renderBotManagerTab(body, ov, suite, isOwner);
-        });
-      });
-      const subPane = document.getElementById('botMgrSubPane');
-      if (!subPane) return;
-      if (sub === 'welcome') return renderWelcomeBotTab(subPane, ov, suite, isOwner, 'bot_manager');
-      return renderQuizBotTab(subPane, ov, suite, isOwner, 'bot_manager');
-    }
-
     function renderMembersControlTab(body, ov, suite, isOwner) {
       const canBank = isOwner || state.user?.role === 'co_owner' || Number(getRank(state.user?.role)?.power || 0) >= 14;
       const canPub = isOwner || hasPerm('publish_news');
@@ -2334,6 +2239,34 @@
               <h4><i class="fa-solid fa-bullhorn"></i> إعلان إداري عاجل وتثبيت ملكي</h4>
               <input type="text" id="ownerBroadcastTitle" value="📢 إعلان إداري عاجل" placeholder="عنوان الإعلان" />
               <textarea id="ownerBroadcastMsg" rows="2" placeholder="اكتب نص الإعلان العاجل..."></textarea>
+              <div class="form-grid-2">
+                <div>
+                  <label class="muted">لون النص</label>
+                  <input type="color" id="ownerBroadcastColor" value="#fef3c7" />
+                </div>
+                <div>
+                  <label class="muted">نوع الخط</label>
+                  <select id="ownerBroadcastFont">
+                    ${BROADCAST_FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.label)}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label class="muted">تصميم إطار البث العاجل:</label>
+                <div class="broadcast-style-grid" id="ownerBroadcastStyleGrid">
+                  ${CARD_STYLE_OPTIONS.map((st, i) => `
+                    <button type="button" class="broadcast-style-chip ${i === 1 ? 'active' : ''}" data-bc-style="${st.id}">${escapeHtml(st.label)}</button>
+                  `).join('')}
+                </div>
+                <input type="hidden" id="ownerBroadcastStyle" value="breaking_glow" />
+              </div>
+              <div>
+                <label class="muted">معاينة البث الفوري:</label>
+                <div id="ownerBroadcastPreview" class="broadcast-preview-box broadcast-style-breaking_glow" style="color:#fef3c7;font-family:Cairo, sans-serif;">
+                  <div class="msg-broadcast-title">📢 إعلان إداري عاجل</div>
+                  <div class="msg-broadcast-body">معاينة نص الإعلان العاجل قبل الإرسال</div>
+                </div>
+              </div>
               <button type="button" id="ownerBroadcastBtn" class="btn-primary btn-sm"><i class="fa-solid fa-rocket"></i> بث عاجل للجميع</button>
               <hr style="border:none;border-top:1px solid rgba(148,163,184,0.22);" />
               <select id="ownerPinRoomSel">${roomOpts}</select>
@@ -2839,7 +2772,39 @@
       $('ownerFreezeUserOnBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'freeze_user', targetKey: $('ownerModTargetSel').value, enabled: true }, 'تم تجميد العضو.', 'members_control', 'engagement'));
       $('ownerFreezeUserOffBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'freeze_user', targetKey: $('ownerModTargetSel').value, enabled: false }, 'تم فك تجميد العضو.', 'members_control', 'engagement'));
       $('ownerMoveUserBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'move_user', targetKey: $('ownerModTargetSel').value, toRoomId: $('ownerMoveDestRoomSel').value }, 'تم نقل العضو للغرفة المحددة.', 'members_control', 'engagement'));
-      $('ownerBroadcastBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'global_broadcast', title: $('ownerBroadcastTitle').value, content: $('ownerBroadcastMsg').value }, 'تم إرسال الإعلان العاجل لكل الغرف!', 'members_control', 'engagement'));
+      const updateBroadcastPreview = () => {
+        const pv = $('ownerBroadcastPreview');
+        if (!pv) return;
+        const stKey = $('ownerBroadcastStyle')?.value || 'breaking_glow';
+        const txtCol = $('ownerBroadcastColor')?.value || '#fef3c7';
+        const ff = $('ownerBroadcastFont')?.value || 'Cairo, sans-serif';
+        const titleTxt = ($('ownerBroadcastTitle')?.value || '📢 إعلان إداري عاجل').trim();
+        const msgTxt = ($('ownerBroadcastMsg')?.value || 'معاينة نص الإعلان العاجل قبل الإرسال').trim();
+        pv.className = `broadcast-preview-box broadcast-style-${stKey}`;
+        pv.style.color = txtCol;
+        pv.style.fontFamily = ff;
+        pv.innerHTML = `<div class="msg-broadcast-title">${escapeHtml(titleTxt)}</div><div class="msg-broadcast-body">${escapeHtml(msgTxt)}</div>`;
+      };
+      body.querySelectorAll('#ownerBroadcastStyleGrid .broadcast-style-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          body.querySelectorAll('#ownerBroadcastStyleGrid .broadcast-style-chip').forEach((c) => c.classList.remove('active'));
+          chip.classList.add('active');
+          if ($('ownerBroadcastStyle')) $('ownerBroadcastStyle').value = chip.dataset.bcStyle || 'breaking_glow';
+          updateBroadcastPreview();
+        });
+      });
+      $('ownerBroadcastTitle')?.addEventListener('input', updateBroadcastPreview);
+      $('ownerBroadcastMsg')?.addEventListener('input', updateBroadcastPreview);
+      $('ownerBroadcastColor')?.addEventListener('input', updateBroadcastPreview);
+      $('ownerBroadcastFont')?.addEventListener('change', updateBroadcastPreview);
+      $('ownerBroadcastBtn')?.addEventListener('click', () => runOwnerCmdAction({
+        action: 'global_broadcast',
+        title: $('ownerBroadcastTitle').value,
+        content: $('ownerBroadcastMsg').value,
+        textColor: $('ownerBroadcastColor')?.value || '#fef3c7',
+        fontFamily: $('ownerBroadcastFont')?.value || 'Cairo, sans-serif',
+        cardStyle: $('ownerBroadcastStyle')?.value || 'breaking_glow'
+      }, 'تم إرسال الإعلان العاجل لكل الغرف!', 'members_control', 'engagement'));
       $('ownerPinBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'pin_message', roomId: $('ownerPinRoomSel').value, message: $('ownerPinText').value }, 'تم تحديث التثبيت الملكي.', 'members_control', 'engagement'));
       $('ownerSendAsBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'send_as', roomId: $('ownerSendAsRoom').value, asMode: $('ownerSendAsMode').value, targetUserKey: $('ownerSendAsTarget').value, content: $('ownerSendAsText').value }, 'تم إرسال الرسالة!', 'members_control', 'engagement'));
       $('ownerRainBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'golden_rain', roomId: $('ownerRainRoomSel').value, amountPerUser: Number($('ownerRainAmount').value) || 100 }, 'تم إطلاق المطر الذهبي!', 'members_control', 'engagement'));
@@ -2863,6 +2828,7 @@
         return;
       }
       const bans = canBan ? (Array.isArray(suite.bans) ? suite.bans : (Array.isArray(ov.bans) ? ov.bans : [])) : [];
+      const roomBansList = canBan ? (Array.isArray(suite.roomBans) ? suite.roomBans : (Array.isArray(ov.roomBans) ? ov.roomBans : [])) : [];
       const mutes = canMute ? (Array.isArray(suite.mutes) ? suite.mutes : (Array.isArray(ov.mutes) ? ov.mutes : [])) : [];
       const reports = Array.isArray(ov.reports) ? ov.reports : [];
       const myPower = Number(getRank(state.user?.role)?.power || 0);
@@ -2928,6 +2894,21 @@
                   <button type="button" class="btn-secondary btn-xs owner-unban-tab-btn" data-bk="${escapeHtml(b.target_key)}"><i class="fa-solid fa-unlock"></i> فك الحظر</button>
                 </div>
               `).join('') : '<div class="muted">لا يوجد محظورون حالياً.</div>'}
+            </div>
+          </div>
+
+          <div class="owner-suite-section" style="margin-top:12px;">
+            <h4><i class="fa-solid fa-door-closed" style="color:#fb923c;"></i> محظورو الغرف المحددة (${roomBansList.length})</h4>
+            <div class="news-feed-list">
+              ${roomBansList.length ? roomBansList.map((rb) => `
+                <div class="admin-list-card">
+                  <div style="min-width:0;flex:1;">
+                    <strong>${escapeHtml(rb.target_name || rb.target_key)}</strong>
+                    <div class="muted">الغرفة: ${escapeHtml((ov.rooms || []).find((x) => x.id === rb.room_id)?.name || rb.room_id)} • بواسطة: ${escapeHtml(rb.banned_by || 'إدارة الغرفة')} • السبب: ${escapeHtml(rb.reason || '—')}</div>
+                  </div>
+                  <button type="button" class="btn-secondary btn-xs owner-unban-room-btn" data-rid="${escapeHtml(rb.room_id)}" data-tk="${escapeHtml(rb.target_key)}"><i class="fa-solid fa-door-open"></i> فك حظر الغرفة</button>
+                </div>
+              `).join('') : '<div class="muted">لا يوجد محظورون على مستوى الغرف.</div>'}
             </div>
           </div>
         ` : ''}
@@ -2996,6 +2977,15 @@
           try {
             await api(`/api/admin/ban/${encodeURIComponent(btn.dataset.bk)}`, { method: 'DELETE' });
             showToast('تم فك الحظر بنجاح!');
+            refreshPanel('bans_mutes');
+          } catch (err) { showToast(err.message, true); }
+        });
+      });
+      body.querySelectorAll('.owner-unban-room-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api('/api/mod/room-ban', { method: 'POST', body: { roomId: btn.dataset.rid, targetKey: btn.dataset.tk, unban: true } });
+            showToast('تم فك حظر الغرفة بنجاح!');
             refreshPanel('bans_mutes');
           } catch (err) { showToast(err.message, true); }
         });
@@ -3523,6 +3513,286 @@
       });
     }
 
+    function renderStaffActivityTab(body, ov, suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">سجل التزام ونشاط الإداريين مخصص للمالك فقط.</div>';
+        return;
+      }
+      const rows = Array.isArray(suite?.staffActivity) ? suite.staffActivity : [];
+      const onlineCount = rows.filter((r) => r.isOnline).length;
+      const totalHours = rows.reduce((sum, r) => sum + Number(r.totalOnlineHours || 0), 0);
+      const totalActions = rows.reduce((sum, r) => sum + Number(r.actionsCount || 0), 0);
+
+      body.innerHTML = `
+        <div class="owner-suite-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <h4><i class="fa-solid fa-user-clock" style="color:#F59E0B;"></i> سجل التزام ونشاط الإداريين</h4>
+            <button type="button" id="staffActivityRefreshBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> تحديث مباشر</button>
+          </div>
+          <div class="stats-grid-4" style="margin:10px 0;">
+            <div class="stat-mini"><span>إجمالي الطاقم</span><strong>${rows.length}</strong></div>
+            <div class="stat-mini"><span>متواجدون الآن</span><strong style="color:#6ee7b7;">${onlineCount}</strong></div>
+            <div class="stat-mini"><span>إجمالي الساعات</span><strong>${totalHours.toFixed(1)} س</strong></div>
+            <div class="stat-mini"><span>إجمالي الإجراءات</span><strong>${totalActions}</strong></div>
+          </div>
+          <div class="adm-staff-table-wrap">
+            <table class="adm-staff-table">
+              <thead>
+                <tr>
+                  <th>الإداري</th>
+                  <th>الرتبة</th>
+                  <th>الحالة</th>
+                  <th>ساعات التواجد</th>
+                  <th>الإجراءات الإدارية</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.length ? rows.map((row) => `
+                  <tr>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        ${row.avatarUrl ? `<img src="${escapeHtml(row.avatarUrl)}" style="width:30px;height:30px;border-radius:8px;object-fit:cover;" alt="" />` : ''}
+                        <div>
+                          <strong>${escapeHtml(row.displayName || row.username)}</strong>
+                          <div class="muted" style="font-size:11px;">@${escapeHtml(row.username || '')}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td>${roleBadgeHTML(row.role)}</td>
+                    <td>
+                      <span class="adm-staff-live-pill ${row.isOnline ? 'is-online' : 'is-offline'}">
+                        ${row.isOnline ? '● متصل الآن' : '○ غير متصل'}
+                      </span>
+                    </td>
+                    <td><strong>${Number(row.totalOnlineHours || 0).toFixed(2)}</strong> ساعة <span class="muted">(${Number(row.totalOnlineMinutes || 0)} د)</span></td>
+                    <td><strong>${Number(row.actionsCount || 0)}</strong> إجراء</td>
+                  </tr>
+                `).join('') : '<tr><td colspan="5" style="text-align:center;color:#94a3b8;">لا توجد حسابات إدارية مسجلة بعد.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      $('staffActivityRefreshBtn')?.addEventListener('click', async () => {
+        try {
+          const res = await api('/api/owner/staff-activity');
+          if (Array.isArray(res?.staffActivity)) {
+            if (!state.ownerSuite) state.ownerSuite = {};
+            state.ownerSuite.staffActivity = res.staffActivity;
+          }
+          showToast('تم تحديث سجل نشاط الإداريين.');
+          renderStaffActivityTab(body, ov, state.ownerSuite || suite, isOwner);
+        } catch (err) {
+          showToast(err.message || 'تعذر التحديث.', true);
+        }
+      });
+    }
+
+    function renderScheduledMessagesTab(body, ov, suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">الرسائل المجدولة مخصصة للمالك فقط.</div>';
+        return;
+      }
+      const list = Array.isArray(suite?.scheduledMessages) ? suite.scheduledMessages : [];
+      const editItem = state.editingScheduledId ? list.find((x) => x.id === state.editingScheduledId) : null;
+      const roomsList = ov.rooms || state.rooms || [];
+      const curStyle = editItem?.cardStyle || 'gold_3d';
+      const curColor = editItem?.textColor || '#fef3c7';
+      const curFont = editItem?.fontFamily || 'Cairo, sans-serif';
+
+      body.innerHTML = `
+        <div class="owner-suite-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <h4><i class="fa-solid fa-clock-rotate-left" style="color:#F59E0B;"></i> ${editItem ? `✏️ تعديل رسالة مجدولة` : 'الرسائل المجدولة والتنبيهات الدورية'}</h4>
+            ${editItem ? '<button type="button" id="schedCancelEditBtn" class="btn-secondary btn-xs">إلغاء التعديل</button>' : ''}
+          </div>
+          <div class="news-composer" style="margin-top:8px;">
+            <div class="form-grid-2">
+              <div>
+                <label class="muted">عنوان التنبيه</label>
+                <input type="text" id="schedMsgTitle" placeholder="مثال: ترحيب وتذكير بالقوانين" value="${escapeHtml(editItem?.title || '')}" maxlength="80" />
+              </div>
+              <div>
+                <label class="muted">الغرفة المستهدفة</label>
+                <select id="schedMsgRoom">
+                  <option value="all" ${(!editItem || editItem.targetRoomId === 'all') ? 'selected' : ''}>🌟 جميع الغرف</option>
+                  ${roomsList.map((r) => `<option value="${escapeHtml(r.id)}" ${editItem?.targetRoomId === r.id ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="muted">التكرار كل (بالدقائق)</label>
+                <input type="number" id="schedMsgInterval" min="1" max="1440" value="${Number(editItem?.intervalMinutes || 15)}" />
+              </div>
+              <div>
+                <label class="muted">نوع الخط</label>
+                <select id="schedMsgFont">
+                  ${BROADCAST_FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.id)}" ${curFont === f.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="muted">نص الرسالة الدورية</label>
+              <textarea id="schedMsgContent" rows="2" maxlength="500" placeholder="اكتب محتوى التنبيه أو الإعلان الدوري...">${escapeHtml(editItem?.content || '')}</textarea>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="muted">لون النص</label>
+                <input type="color" id="schedMsgColor" value="${escapeHtml(curColor)}" />
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <label class="switch-label"><input type="checkbox" id="schedMsgActiveChk" ${!editItem || editItem.isActive !== false ? 'checked' : ''} /><span>تشغيل تلقائي فوري</span></label>
+              </div>
+            </div>
+            <div>
+              <label class="muted">تصميم البطاقة:</label>
+              <div class="broadcast-style-grid" id="schedStyleGrid">
+                ${CARD_STYLE_OPTIONS.map((st) => `
+                  <button type="button" class="broadcast-style-chip ${curStyle === st.id ? 'active' : ''}" data-sched-style="${st.id}">${escapeHtml(st.label)}</button>
+                `).join('')}
+              </div>
+              <input type="hidden" id="schedMsgStyle" value="${escapeHtml(curStyle)}" />
+            </div>
+            <div>
+              <label class="muted">معاينة مباشرة:</label>
+              <div id="schedMsgPreviewBox" class="broadcast-preview-box broadcast-style-${escapeHtml(curStyle)}" style="color:${escapeHtml(curColor)};font-family:${escapeHtml(curFont)};">
+                <div class="msg-broadcast-title">${escapeHtml(editItem?.title || '🔔 تنبيه دوري')}</div>
+                <div class="msg-broadcast-body">${escapeHtml(editItem?.content || 'هنا يظهر شكل الرسالة الدورية للأعضاء')}</div>
+              </div>
+            </div>
+            <button type="button" id="schedMsgSaveBtn" class="btn-primary btn-sm">
+              <i class="fa-solid ${editItem ? 'fa-floppy-disk' : 'fa-plus'}"></i> ${editItem ? 'حفظ التعديلات' : 'إضافة وتفعيل الرسالة المجدولة'}
+            </button>
+          </div>
+
+          <div class="news-feed-list" style="margin-top:12px;">
+            ${list.length ? list.map((item) => {
+              const roomName = item.targetRoomId === 'all'
+                ? 'جميع الغرف'
+                : (roomsList.find((r) => r.id === item.targetRoomId)?.name || item.targetRoomId);
+              const styleLabel = CARD_STYLE_OPTIONS.find((s) => s.id === item.cardStyle)?.label || item.cardStyle;
+              return `
+                <div class="sched-msg-card ${item.isActive ? '' : 'is-paused'}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <div>
+                      <strong>${escapeHtml(item.title || '🔔 تنبيه دوري')}</strong>
+                      <div class="muted" style="font-size:11.5px;">
+                        الغرفة: ${escapeHtml(roomName)} • كل <strong>${Number(item.intervalMinutes || 15)}</strong> دقيقة • مرات الإرسال: ${Number(item.sentCount || 0)} • ${escapeHtml(styleLabel)}
+                      </div>
+                    </div>
+                    <span class="adm-staff-live-pill ${item.isActive ? 'is-online' : 'is-offline'}">
+                      ${item.isActive ? '● نشط' : '⏸ متوقف مؤقتاً'}
+                    </span>
+                  </div>
+                  <div class="broadcast-preview-box broadcast-style-${escapeHtml(item.cardStyle || 'gold_3d')}" style="color:${escapeHtml(item.textColor || '#fef3c7')};font-family:${escapeHtml(item.fontFamily || 'Cairo, sans-serif')};padding:8px 10px;">
+                    <div class="msg-broadcast-body" style="font-size:12.5px;">${escapeHtml(item.content)}</div>
+                  </div>
+                  <div class="inline-row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn-xs sched-toggle-btn ${item.isActive ? 'btn-secondary' : 'btn-primary'}" data-id="${escapeHtml(item.id)}" data-active="${item.isActive ? '1' : '0'}">
+                      <i class="fa-solid ${item.isActive ? 'fa-pause' : 'fa-play'}"></i> ${item.isActive ? 'إيقاف مؤقت' : 'تشغيل'}
+                    </button>
+                    <button type="button" class="btn-secondary btn-xs sched-edit-btn" data-id="${escapeHtml(item.id)}"><i class="fa-solid fa-pen"></i> تعديل</button>
+                    <button type="button" class="btn-danger btn-xs sched-del-btn" data-id="${escapeHtml(item.id)}"><i class="fa-solid fa-trash"></i> حذف نهائي</button>
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div class="muted" style="text-align:center;padding:12px;">لا توجد رسائل مجدولة حالياً. أضف أول رسالة دورية من الأعلى.</div>'}
+          </div>
+        </div>
+      `;
+
+      const updateSchedPreview = () => {
+        const pv = $('schedMsgPreviewBox');
+        if (!pv) return;
+        const stKey = $('schedMsgStyle')?.value || 'gold_3d';
+        const txtCol = $('schedMsgColor')?.value || '#fef3c7';
+        const ff = $('schedMsgFont')?.value || 'Cairo, sans-serif';
+        const titleTxt = ($('schedMsgTitle')?.value || '🔔 تنبيه دوري').trim();
+        const msgTxt = ($('schedMsgContent')?.value || 'هنا يظهر شكل الرسالة الدورية للأعضاء').trim();
+        pv.className = `broadcast-preview-box broadcast-style-${stKey}`;
+        pv.style.color = txtCol;
+        pv.style.fontFamily = ff;
+        pv.innerHTML = `<div class="msg-broadcast-title">${escapeHtml(titleTxt)}</div><div class="msg-broadcast-body">${escapeHtml(msgTxt)}</div>`;
+      };
+      body.querySelectorAll('#schedStyleGrid .broadcast-style-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          body.querySelectorAll('#schedStyleGrid .broadcast-style-chip').forEach((c) => c.classList.remove('active'));
+          chip.classList.add('active');
+          if ($('schedMsgStyle')) $('schedMsgStyle').value = chip.dataset.schedStyle || 'gold_3d';
+          updateSchedPreview();
+        });
+      });
+      $('schedMsgTitle')?.addEventListener('input', updateSchedPreview);
+      $('schedMsgContent')?.addEventListener('input', updateSchedPreview);
+      $('schedMsgColor')?.addEventListener('input', updateSchedPreview);
+      $('schedMsgFont')?.addEventListener('change', updateSchedPreview);
+      $('schedCancelEditBtn')?.addEventListener('click', () => {
+        state.editingScheduledId = null;
+        renderScheduledMessagesTab(body, ov, suite, isOwner);
+      });
+
+      $('schedMsgSaveBtn')?.addEventListener('click', async () => {
+        const content = ($('schedMsgContent')?.value || '').trim();
+        if (!content) return showToast('يرجى كتابة نص الرسالة الدورية أولاً.', true);
+        const payload = {
+          title: ($('schedMsgTitle')?.value || '').trim(),
+          content,
+          intervalMinutes: Math.max(1, Math.min(1440, Number($('schedMsgInterval')?.value) || 15)),
+          targetRoomId: $('schedMsgRoom')?.value || 'all',
+          isActive: Boolean($('schedMsgActiveChk')?.checked),
+          textColor: $('schedMsgColor')?.value || '#fef3c7',
+          fontFamily: $('schedMsgFont')?.value || 'Cairo, sans-serif',
+          cardStyle: $('schedMsgStyle')?.value || 'gold_3d'
+        };
+        try {
+          if (editItem) {
+            await api(`/api/owner/scheduled-messages/${encodeURIComponent(editItem.id)}`, { method: 'PUT', body: payload });
+            state.editingScheduledId = null;
+            showToast('تم تعديل الرسالة المجدولة بنجاح!');
+          } else {
+            await api('/api/owner/scheduled-messages', { method: 'POST', body: payload });
+            showToast('تمت إضافة الرسالة المجدولة بنجاح!');
+          }
+          await refreshPanel('scheduled_messages');
+        } catch (err) {
+          showToast(err.message || 'تعذر حفظ الرسالة المجدولة.', true);
+        }
+      });
+
+      body.querySelectorAll('.sched-toggle-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const isCurrentlyActive = btn.dataset.active === '1';
+          try {
+            await api(`/api/owner/scheduled-messages/${encodeURIComponent(btn.dataset.id)}`, {
+              method: 'PUT',
+              body: { toggleOnly: true, isActive: !isCurrentlyActive }
+            });
+            showToast(isCurrentlyActive ? 'تم إيقاف الرسالة مؤقتاً.' : 'تم تشغيل الرسالة المجدولة.');
+            await refreshPanel('scheduled_messages');
+          } catch (err) { showToast(err.message, true); }
+        });
+      });
+
+      body.querySelectorAll('.sched-edit-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.editingScheduledId = btn.dataset.id;
+          renderScheduledMessagesTab(body, ov, suite, isOwner);
+        });
+      });
+
+      body.querySelectorAll('.sched-del-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!confirm('حذف هذه الرسالة المجدولة نهائياً؟')) return;
+          try {
+            if (state.editingScheduledId === btn.dataset.id) state.editingScheduledId = null;
+            await api(`/api/owner/scheduled-messages/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+            showToast('تم حذف الرسالة المجدولة نهائياً.');
+            await refreshPanel('scheduled_messages');
+          } catch (err) { showToast(err.message, true); }
+        });
+      });
+    }
+
     return {
       setTargets(bodyEl, tabsEl) {
         activeBodyEl = bodyEl;
@@ -3613,17 +3883,8 @@
             <button type="button" id="standaloneAdmLogoutBtn" class="btn-danger btn-xs"><i class="fa-solid fa-right-from-bracket"></i> خروج</button>
           </div>
         </div>
-        <div class="adm-standalone-tabs" id="standaloneAdminTabsBar">
-          <button type="button" class="adm-tab v-owner" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> بوت المسابقات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
-          <button type="button" class="adm-tab v-owner" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
+        <div class="admin-tabs-accordion-shell" id="standaloneAdminTabsBar">
+          ${buildAccordionNavHtml(opts.initialTab || 'ranks_matrix')}
         </div>
         <div id="standaloneOwnerEmergencyBar" class="owner-emergency-bar hidden"></div>
         <div id="standaloneAdminBody" class="adm-standalone-body"></div>
@@ -3634,8 +3895,8 @@
       renderer.setTargets(bodyEl, tabsEl);
       renderer.syncOwnerTabVisibility();
 
-      tabsEl?.querySelectorAll('.adm-tab').forEach((btn) => {
-        btn.addEventListener('click', () => renderer.renderTab(btn.dataset.admTab));
+      wireAccordionNav(tabsEl, (tabName) => {
+        renderer.renderTab(tabName);
       });
       document.getElementById('standaloneAdmLogoutBtn')?.addEventListener('click', () => {
         if (typeof opts.onLogout === 'function') opts.onLogout();
