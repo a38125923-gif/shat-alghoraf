@@ -550,7 +550,9 @@
     adminNoticeMode: false,
     mentionedUserId: null,
     mentionedUserName: '',
-    ytLocalMuted: false,
+    ytLocalMuted: localStorage.getItem('asil_mute_yt') === '1',
+    listenerYtMuted: localStorage.getItem('asil_mute_yt') === '1',
+    listenerMicsMuted: localStorage.getItem('asil_mute_mics') === '1',
     ytBarOpen: false,
     ytSearchTimer: null,
     ytForceVideo: false,
@@ -586,7 +588,10 @@
     // WebRTC Voice Mics
     localStream: null,
     isSelfMicMuted: false,
-    micPeers: new Map(), // remoteSocketId -> RTCPeerConnection
+    micPeers: new Map(), // remoteKey -> RTCPeerConnection
+    micPendingIce: new Map(), // remoteKey -> RTCIceCandidateInit[]
+    micOfferInFlight: new Map(), // remoteKey -> ts
+    audioUnlocked: false,
     mediaRecorder: null,
     recordedChunks: [],
     isRecordingAudio: false,
@@ -1085,6 +1090,65 @@
     ].forEach((id) => $(id)?.remove());
   }
 
+  const STEALTH_SESSION_KEY = 'asil_stealth_state_v1';
+
+  function saveStealthSessionPref(userKey, enabled) {
+    if (!userKey) return;
+    try {
+      sessionStorage.setItem(STEALTH_SESSION_KEY, JSON.stringify({ key: String(userKey), isHidden: Boolean(enabled) }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function readStealthSessionPref(userKey) {
+    if (!userKey) return null;
+    try {
+      const raw = sessionStorage.getItem(STEALTH_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || String(parsed.key) !== String(userKey)) return null;
+      return Boolean(parsed.isHidden);
+    } catch {
+      return null;
+    }
+  }
+
+  function clearStealthSessionPref() {
+    try {
+      sessionStorage.removeItem(STEALTH_SESSION_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function applyStealthState(enabled, { silent = false } = {}) {
+    if (!state.user || state.user.isGuest) return;
+    const next = Boolean(enabled);
+    state._pendingStealthTarget = next;
+    saveStealthSessionPref(state.user.key, next);
+    try {
+      const res = await api('/api/profile/stealth', { method: 'POST', body: { enabled: next } });
+      if (res?.user) {
+        state.user = { ...res.user, isStealth: next, isHidden: next };
+        persistSessionState(state.user, state.token, state.sessionId);
+        window.AsilRealtime?.updateUser(state.user);
+      } else {
+        state.user.isStealth = next;
+        state.user.isHidden = next;
+      }
+      renderUserIdentity();
+      renderRoomUsers();
+      ensureAdminUiMounted();
+      window.AsilRealtime?.triggerHeartbeatNow?.(false).catch(() => {});
+      if (!silent) showToast(next ? 'تم تفعيل وضع التخفي بنجاح.' : 'تم إلغاء وضع التخفي.');
+    } catch (err) {
+      if (!silent) showToast(err.message, true);
+    } finally {
+      if (state._pendingStealthTarget === next) state._pendingStealthTarget = undefined;
+    }
+  }
+
   function ensureAdminUiMounted() {
     const u = state.user;
     if (!u || u.isGuest) {
@@ -1118,7 +1182,7 @@
           else topbarRight.appendChild(badge);
         }
       }
-      $('topStealthBadge')?.classList.toggle('hidden', !Boolean(u.isStealth));
+      $('topStealthBadge')?.classList.toggle('hidden', !Boolean(u.isStealth || u.isHidden));
     } else {
       $('topStealthBadge')?.remove();
     }
@@ -1135,19 +1199,13 @@
           btn.className = 'drop-item';
           btn.addEventListener('click', async () => {
             $('profileDropdown')?.classList.add('hidden');
-            const next = !state.user?.isStealth;
-            try {
-              const res = await api('/api/profile/stealth', { method: 'POST', body: { enabled: next } });
-              state.user = res.user;
-              renderUserIdentity();
-              showToast(next ? 'تم تفعيل وضع التخفي بنجاح.' : 'تم إلغاء وضع التخفي.');
-            } catch (err) {
-              showToast(err.message, true);
-            }
+            const next = !Boolean(state.user?.isStealth || state.user?.isHidden);
+            await applyStealthState(next);
           });
           profDrop.insertBefore(btn, dropLogout);
         }
-        $('dropStealthBtn').innerHTML = u.isStealth
+        const isCurrentlyStealth = Boolean(u.isStealth || u.isHidden);
+        $('dropStealthBtn').innerHTML = isCurrentlyStealth
           ? '<i class="fa-solid fa-eye"></i> إلغاء وضع التخفي'
           : '<i class="fa-solid fa-user-secret"></i> تفعيل وضع التخفي';
       } else {
@@ -1294,20 +1352,11 @@
         `;
         logoutWrap.parentNode.insertBefore(card, logoutWrap);
         $('custStealthToggle')?.addEventListener('change', async () => {
-          try {
-            const res = await api('/api/profile/stealth', {
-              method: 'POST',
-              body: { enabled: $('custStealthToggle').checked }
-            });
-            state.user = res.user;
-            renderUserIdentity();
-            showToast(res.isStealth ? 'وضع التخفي مفعل.' : 'وضع التخفي متوقف.');
-          } catch (err) {
-            showToast(err.message, true);
-          }
+          const checked = Boolean($('custStealthToggle')?.checked);
+          await applyStealthState(checked);
         });
       }
-      if ($('custStealthToggle')) $('custStealthToggle').checked = Boolean(u.isStealth);
+      if ($('custStealthToggle')) $('custStealthToggle').checked = Boolean(u.isStealth || u.isHidden);
     } else {
       $('custStealthCard')?.remove();
     }
@@ -2129,7 +2178,7 @@
     const canMsgStyleUi = Boolean(state.user && !state.user.isGuest && (isOwnerSelf || passesSettingRankThreshold('min_rank_msg_style', 'member')));
 
     $('micsCollapsibleWrap')?.classList.toggle('hidden', !micsEnabled || state.micsCollapsed);
-    $('toggleYoutubeBarBtn')?.classList.toggle('hidden', !canYtUi);
+    syncYoutubeToggleButtonVisibility();
     $('footerWallBtn')?.classList.toggle('hidden', !canWallUi);
     document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !canWallUi);
     $('topPmBtn')?.classList.toggle('hidden', !canPmUi);
@@ -2427,7 +2476,7 @@
     $('voiceRecordBtn')?.classList.toggle('hidden', !mediaOn);
     $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleOn);
     if (!canMsgStyleOn) $('inlineMsgStyleBar')?.classList.add('hidden');
-    $('toggleYoutubeBarBtn')?.classList.toggle('hidden', !ytOn);
+    syncYoutubeToggleButtonVisibility();
     $('footerWallBtn')?.classList.toggle('hidden', !wallOn);
     document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !wallOn);
   }
@@ -2541,16 +2590,87 @@
     }
   }
 
+  function isUserHoldingAnyMic() {
+    const myKey = state.user?.key;
+    if (!myKey) return false;
+    return (state.mics || []).some((m) => m.holderKey === myKey);
+  }
+
+  function canUseYoutubeFeature() {
+    if (!state.user) return false;
+    if (state.user.isFrozen && state.user.role !== 'site_owner') return false;
+    const ytEnabled = Number(state.settings?.feat_youtube ?? 1) !== 0;
+    if (!ytEnabled && state.user.role !== 'site_owner') return false;
+    return Boolean(state.user.role === 'site_owner' || state.isRoomManager || hasPerm('youtube'));
+  }
+
+  function syncYoutubeToggleButtonVisibility() {
+    const allowed = canUseYoutubeFeature() && isUserHoldingAnyMic();
+    $('toggleYoutubeBarBtn')?.classList.toggle('hidden', !allowed);
+    if (!allowed && state.ytBarOpen) {
+      state.ytBarOpen = false;
+      $('roomYoutubeBar')?.classList.add('hidden');
+    }
+  }
+
+  function sendYoutubeCommand(func, args = []) {
+    const iframe = $('ytIframe');
+    if (!iframe?.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func, args }),
+        '*'
+      );
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }
+
+  function renderListenerAudioCtrlBar() {
+    const micsBtn = $('listenerMuteMicsBtn');
+    const ytBtn = $('listenerMuteYtBtn');
+    const micsMuted = Boolean(state.listenerMicsMuted);
+    const ytMuted = Boolean(state.listenerYtMuted);
+
+    if (micsBtn) {
+      micsBtn.classList.toggle('is-muted', micsMuted);
+      micsBtn.innerHTML = micsMuted
+        ? '<i class="fa-solid fa-volume-xmark"></i><span>صوت المايكات: مكتوم</span>'
+        : '<i class="fa-solid fa-headphones"></i><span>صوت المايكات: مفتوح</span>';
+    }
+    if (ytBtn) {
+      ytBtn.classList.toggle('is-muted', ytMuted);
+      ytBtn.innerHTML = ytMuted
+        ? '<i class="fa-solid fa-volume-xmark"></i><span>صوت اليوتيوب: مكتوم</span>'
+        : '<i class="fa-brands fa-youtube"></i><span>صوت اليوتيوب: مفتوح</span>';
+    }
+
+    const host = $('webrtcAudioContainer');
+    if (host) {
+      host.querySelectorAll('audio').forEach((audioEl) => {
+        audioEl.muted = micsMuted;
+        if (!micsMuted && audioEl.paused && audioEl.srcObject) {
+          audioEl.play().catch(() => {});
+        }
+      });
+    }
+  }
+
   function renderRoomYoutubeBar() {
     const r = state.currentRoom;
     if (!r) return;
     const rawHasVideo = Boolean(r.youtube_video_id && r.youtube_is_playing);
     const closedLocally = Boolean(rawHasVideo && state.ytLocalClosedVideoId && state.ytLocalClosedVideoId === r.youtube_video_id && !r.youtube_mini_mode);
     const hasVideo = rawHasVideo && !closedLocally;
-    const canSearchYt = Boolean(state.user && !(state.user.isFrozen && state.user.role !== 'site_owner'));
-    const isOnMic = (state.mics || []).some((m) => m.holderKey === state.user?.key);
+    const isOnMic = isUserHoldingAnyMic();
+    const canSearchYt = Boolean(isOnMic && canUseYoutubeFeature());
     const canStopYt = Boolean(state.isRoomManager || (r.youtube_by_key && r.youtube_by_key === state.user?.key) || isOnMic);
 
+    if (!canSearchYt && state.ytBarOpen) {
+      state.ytBarOpen = false;
+    }
+
+    syncYoutubeToggleButtonVisibility();
     $('ytManagerForm')?.classList.toggle('hidden', !canSearchYt);
     $('ytStopBtn')?.classList.toggle('hidden', !(canStopYt && rawHasVideo));
     $('toggleYoutubeBarBtn')?.classList.toggle('active', hasVideo || state.ytBarOpen);
@@ -2559,7 +2679,7 @@
     const ytPlayer = $('ytPlayerContainer');
     const ytIframe = $('ytIframe');
     const compactCloseBtn = $('ytCompactCloseBtn');
-    const showMiniBar = hasVideo && Boolean(r.youtube_mini_mode);
+    const showMiniBar = hasVideo;
 
     if (hasVideo) {
       const displayTitle = r.youtube_title || r.youtube_video_id;
@@ -2569,9 +2689,9 @@
       }
 
       if (miniBar) {
-        miniBar.classList.toggle('hidden', !showMiniBar);
+        miniBar.classList.remove('hidden');
         miniBar.classList.toggle('is-paused', Boolean(state.ytMicPaused));
-        if ($('micMiniYtTitle')) $('micMiniYtTitle').textContent = displayTitle;
+        if ($('micMiniYtTitle')) $('micMiniYtTitle').textContent = `${displayTitle}${bySuffix}`;
         if ($('micMiniYtPlayPauseBtn')) {
           $('micMiniYtPlayPauseBtn').innerHTML = state.ytMicPaused
             ? '<i class="fa-solid fa-play"></i>'
@@ -2580,30 +2700,26 @@
         $('micMiniYtStopBtn')?.classList.toggle('hidden', !canStopYt);
       }
 
-      // Keep search bar hidden unless user explicitly opened it
-      $('roomYoutubeBar')?.classList.toggle('hidden', !state.ytBarOpen);
+      $('roomYoutubeBar')?.classList.toggle('hidden', !(state.ytBarOpen && canSearchYt));
 
+      // Never hide YouTube player with display:none while playing so mobile background audio stays alive
       if (ytPlayer) {
         ytPlayer.classList.remove('hidden');
-        ytPlayer.classList.toggle('yt-audio-only-frame', showMiniBar);
+        ytPlayer.classList.add('yt-audio-only-frame');
       }
       if (compactCloseBtn) {
         compactCloseBtn.classList.toggle('hidden', showMiniBar);
       }
 
-      const wantAutoplay = showMiniBar ? '1' : '0';
-      const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=${wantAutoplay}&enablejsapi=1${state.ytLocalMuted ? '&mute=1' : ''}`;
-      if (
-        ytIframe &&
-        (ytIframe.dataset.videoId !== r.youtube_video_id ||
-          ytIframe.dataset.muted !== String(state.ytLocalMuted) ||
-          ytIframe.dataset.autoplay !== wantAutoplay)
-      ) {
+      const streamKey = `${r.youtube_video_id}|${r.youtube_updated_at || ''}`;
+      const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${state.listenerYtMuted ? '&mute=1' : ''}`;
+      if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
         state.ytMicPaused = false;
         ytIframe.src = targetSrc;
         ytIframe.dataset.videoId = r.youtube_video_id;
-        ytIframe.dataset.muted = String(state.ytLocalMuted);
-        ytIframe.dataset.autoplay = wantAutoplay;
+        ytIframe.dataset.streamKey = streamKey;
+      } else if (ytIframe) {
+        sendYoutubeCommand(state.listenerYtMuted ? 'mute' : 'unMute');
       }
     } else {
       miniBar?.classList.add('hidden');
@@ -2615,21 +2731,27 @@
       if (ytIframe && ytIframe.getAttribute('src') && ytIframe.getAttribute('src') !== 'about:blank') {
         ytIframe.src = 'about:blank';
         delete ytIframe.dataset.videoId;
-        delete ytIframe.dataset.autoplay;
+        delete ytIframe.dataset.streamKey;
       }
       if ($('ytNowPlayingLabel')) {
-        $('ytNowPlayingLabel').innerHTML = '<i class="fa-brands fa-youtube" style="color:#ef4444"></i> بحث وتشغيل يوتيوب الغرفة';
+        $('ytNowPlayingLabel').innerHTML = '<i class="fa-brands fa-youtube" style="color:#ef4444"></i> بحث وتشغيل يوتيوب (لحامل المايك)';
       }
-      $('roomYoutubeBar')?.classList.toggle('hidden', !state.ytBarOpen);
+      $('roomYoutubeBar')?.classList.toggle('hidden', !(state.ytBarOpen && canSearchYt));
     }
+
+    const ytMuted = Boolean(state.listenerYtMuted);
     if ($('ytMuteLocalBtn')) {
-      $('ytMuteLocalBtn').innerHTML = state.ytLocalMuted
-        ? '<i class="fa-solid fa-volume-xmark"></i> صامت'
+      $('ytMuteLocalBtn').innerHTML = ytMuted
+        ? '<i class="fa-solid fa-volume-xmark"></i> مكتوم'
         : '<i class="fa-solid fa-volume-high"></i> صوت';
     }
+    renderListenerAudioCtrlBar();
   }
 
   async function performYouTubeSearch(queryOverride) {
+    if (!isUserHoldingAnyMic()) {
+      return showToast('يجب الصعود على أحد المايكات أولاً لتشغيل أغنية يوتيوب.', true);
+    }
     const q = (typeof queryOverride === 'string' ? queryOverride : ($('ytSearchInput')?.value || '')).trim();
     const resBox = $('ytSearchResults');
     if (!q) {
@@ -2660,7 +2782,10 @@
         card.addEventListener('click', async () => {
           const videoId = card.dataset.vid;
           const title = card.dataset.title;
-          const iAmOnMic = (state.mics || []).some((m) => m.holderKey === state.user?.key);
+          if (!isUserHoldingAnyMic()) {
+            return showToast('تشغيل أغنية يوتيوب متاح لحامل المايك فقط.', true);
+          }
+          unlockMobileAudioPlayback();
           try {
             const res = await api('/api/chat/youtube', {
               method: 'POST',
@@ -2669,7 +2794,7 @@
                 url: videoId,
                 title,
                 isPlaying: true,
-                miniMode: iAmOnMic
+                miniMode: true
               }
             });
             if (res?.room) state.currentRoom = { ...state.currentRoom, ...res.room };
@@ -2681,7 +2806,7 @@
             resBox.classList.add('hidden');
             $('roomYoutubeBar')?.classList.add('hidden');
             renderRoomYoutubeBar();
-            showToast(iAmOnMic ? `تم تشغيل الصوت أعلى المايكات: ${title}` : `تم تنزيل الفيديو في الغرفة: ${title}`);
+            showToast(`🎵 تم بث الأغنية للجميع: ${title}`);
           } catch (err) {
             showToast(err.message, true);
           }
@@ -2872,19 +2997,63 @@
     state.micWaveRaf = requestAnimationFrame(tick);
   }
 
-  function closeAllMicPeers() {
-    for (const pc of state.micPeers.values()) {
-      try {
-        pc.close();
-      } catch {
-        // ignore
+  function closeMicSlotActionMenu() {
+    const menu = $('micSlotActionMenu');
+    if (menu) {
+      menu.classList.add('hidden');
+      menu.innerHTML = '';
+    }
+  }
+
+  function unlockMobileAudioPlayback() {
+    state.audioUnlocked = true;
+    for (const rec of state.micAnalysers.values()) {
+      if (rec?.ctx && rec.ctx.state === 'suspended') {
+        rec.ctx.resume().catch(() => {});
       }
     }
+    const host = $('webrtcAudioContainer');
+    if (host) {
+      host.querySelectorAll('audio').forEach((audioEl) => {
+        audioEl.muted = Boolean(state.listenerMicsMuted);
+        if (audioEl.srcObject && audioEl.paused) {
+          audioEl.play().catch(() => {});
+        }
+      });
+    }
+    const r = state.currentRoom;
+    if (r?.youtube_video_id && r?.youtube_is_playing) {
+      sendYoutubeCommand(state.listenerYtMuted ? 'mute' : 'unMute');
+      if (!state.listenerYtMuted && !state.ytMicPaused) {
+        sendYoutubeCommand('playVideo');
+      }
+    }
+  }
+
+  function removeMicPeer(remoteKey) {
+    const pc = state.micPeers.get(remoteKey);
+    if (pc) {
+      try { pc.close(); } catch {}
+      state.micPeers.delete(remoteKey);
+    }
+    state.micPendingIce.delete(remoteKey);
+    state.micOfferInFlight.delete(remoteKey);
+    cleanupMicAnalyser(`remote:${remoteKey}`);
+    const safeId = String(remoteKey || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    document.getElementById(`webrtc_audio_${safeId}`)?.remove();
+  }
+
+  function closeAllMicPeers() {
+    for (const remoteKey of [...state.micPeers.keys()]) {
+      removeMicPeer(remoteKey);
+    }
     state.micPeers.clear();
+    state.micPendingIce.clear();
+    state.micOfferInFlight.clear();
     for (const key of [...state.micAnalysers.keys()]) {
       if (key.startsWith('remote:')) cleanupMicAnalyser(key);
     }
-    $('webrtcAudioContainer').innerHTML = '';
+    if ($('webrtcAudioContainer')) $('webrtcAudioContainer').innerHTML = '';
   }
 
   function stopLocalMicStream() {
@@ -2898,27 +3067,64 @@
 
   function attachRemoteAudioStream(remoteKey, stream) {
     const safeId = String(remoteKey || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const host = $('webrtcAudioContainer');
+    if (!host) return;
     let audio = document.getElementById(`webrtc_audio_${safeId}`);
     if (!audio) {
       audio = document.createElement('audio');
       audio.id = `webrtc_audio_${safeId}`;
       audio.autoplay = true;
       audio.playsInline = true;
-      $('webrtcAudioContainer').appendChild(audio);
+      host.appendChild(audio);
     }
+    audio.muted = Boolean(state.listenerMicsMuted);
     audio.srcObject = stream;
     audio.play().catch(() => {});
     setupMicAnalyser(`remote:${remoteKey}`, stream, false);
   }
 
-  function createPeerConnection(remoteKey) {
-    if (state.micPeers.has(remoteKey)) return state.micPeers.get(remoteKey);
+  async function flushPendingIceCandidates(remoteKey, pc) {
+    const queued = state.micPendingIce.get(remoteKey);
+    if (!queued || !queued.length || !pc?.remoteDescription) return;
+    state.micPendingIce.delete(remoteKey);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // ignore stale candidate
+      }
+    }
+  }
+
+  function createPeerConnection(remoteKey, { forceNew = false } = {}) {
+    const existing = state.micPeers.get(remoteKey);
+    if (existing) {
+      if (!forceNew && existing.connectionState !== 'failed' && existing.connectionState !== 'closed') {
+        if (state.localStream) {
+          const existingTrackIds = new Set(existing.getSenders().map((s) => s.track?.id).filter(Boolean));
+          for (const track of state.localStream.getTracks()) {
+            if (!existingTrackIds.has(track.id)) {
+              try { existing.addTrack(track, state.localStream); } catch {}
+            }
+          }
+        }
+        return existing;
+      }
+      removeMicPeer(remoteKey);
+    }
+
     const pc = new RTCPeerConnection(ICE_CONFIG);
     state.micPeers.set(remoteKey, pc);
 
-    if (state.localStream) {
+    if (state.localStream && state.localStream.getAudioTracks().length > 0) {
       for (const track of state.localStream.getTracks()) {
         pc.addTrack(track, state.localStream);
+      }
+    } else {
+      try {
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } catch {
+        // fallback handled by offerToReceiveAudio
       }
     }
 
@@ -2934,32 +3140,116 @@
     pc.ontrack = (ev) => {
       if (ev.streams && ev.streams[0]) {
         attachRemoteAudioStream(remoteKey, ev.streams[0]);
+      } else if (ev.track) {
+        attachRemoteAudioStream(remoteKey, new MediaStream([ev.track]));
       }
     };
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        state.micPeers.delete(remoteKey);
-        cleanupMicAnalyser(`remote:${remoteKey}`);
-        const safeId = String(remoteKey || '').replace(/[^a-zA-Z0-9_-]/g, '_');
-        const el = document.getElementById(`webrtc_audio_${safeId}`);
-        if (el) el.remove();
+        removeMicPeer(remoteKey);
       }
     };
 
     return pc;
   }
 
-  async function takeVoiceMic(slotNum) {
+  async function initiateOfferToMicHolder(remoteKey, slotNum = 1) {
+    if (!remoteKey || remoteKey === state.user?.key || !state.realtimeActive) return;
+    const now = Date.now();
+    const lastAttempt = Number(state.micOfferInFlight.get(remoteKey) || 0);
+    if (now - lastAttempt < 2500) return;
+    state.micOfferInFlight.set(remoteKey, now);
     try {
-      if (!state.localStream && navigator.mediaDevices?.getUserMedia) {
-        state.localStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-        });
-      }
-      if (state.localStream) setupMicAnalyser('local', state.localStream, true);
+      const pc = createPeerConnection(remoteKey);
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      await pc.setLocalDescription(offer);
+      await api('/api/chat/webrtc/signal', {
+        method: 'POST',
+        body: { roomId: state.currentRoom?.id, toKey: remoteKey, type: 'offer', sdp: offer, slot: slotNum }
+      });
     } catch {
-      showToast('تم الصعود للمايك بدون إذن ميكروفون المتصفح (تحقق من الأذونات للبث الصوتي).');
+      // silent retry on next signal
+    }
+  }
+
+  function syncMicPeerConnections() {
+    if (!state.realtimeActive || !state.user?.key) return;
+    const myKey = state.user.key;
+    const activeHolders = new Map();
+    for (const m of state.mics || []) {
+      if (m && m.holderKey && m.holderKey !== myKey) {
+        activeHolders.set(m.holderKey, Number(m.slot) || 1);
+      }
+    }
+
+    // Close peers for holders who stepped down from mics (unless we still want to keep bidirectional speaker connections? No, only active mic holders broadcast)
+    for (const peerKey of [...state.micPeers.keys()]) {
+      if (!activeHolders.has(peerKey)) {
+        // Keep peer ONLY if I'm currently broadcasting to them and they haven't disconnected; otherwise wait: listeners don't send audio, only mic holders do
+        if (!isUserHoldingAnyMic()) {
+          removeMicPeer(peerKey);
+        }
+      }
+    }
+
+    // Connect as listener (or peer speaker) to any active mic holder we don't have a peer with yet
+    for (const [holderKey, slotNum] of activeHolders.entries()) {
+      const existing = state.micPeers.get(holderKey);
+      if (!existing || existing.connectionState === 'failed' || existing.connectionState === 'closed') {
+        initiateOfferToMicHolder(holderKey, slotNum);
+      }
+    }
+  }
+
+  async function togglePersonalMicMute() {
+    if (!isUserHoldingAnyMic()) return;
+    state.isSelfMicMuted = !state.isSelfMicMuted;
+    if (state.localStream) {
+      state.localStream.getAudioTracks().forEach((t) => {
+        t.enabled = !state.isSelfMicMuted;
+      });
+    }
+    try {
+      const res = await api('/api/chat/mics/self-mute', {
+        method: 'POST',
+        body: { roomId: state.currentRoom?.id, muted: state.isSelfMicMuted }
+      });
+      if (Array.isArray(res?.slots)) state.mics = res.slots;
+    } catch {
+      // ignore
+    }
+    renderMics();
+    showToast(state.isSelfMicMuted ? '🔇 تم كتم صوت المايك الشخصي.' : '🎙️ تم فتح صوت المايك الشخصي.');
+  }
+
+  async function takeVoiceMic(slotNum) {
+    unlockMobileAudioPlayback();
+    let micPermissionDenied = false;
+    let micHardwareMissing = false;
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        if (!state.localStream) {
+          state.localStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          });
+        }
+        if (state.localStream) setupMicAnalyser('local', state.localStream, true);
+      } catch (err) {
+        const errName = String(err?.name || '');
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'SecurityError') {
+          micPermissionDenied = true;
+        } else {
+          micHardwareMissing = true;
+        }
+      }
+    } else {
+      micHardwareMissing = true;
+    }
+
+    if (micPermissionDenied) {
+      showToast('تم رفض إذن الميكروفون — يرجى السماح بصلاحية المايك من إعدادات المتصفح للصعود والبث.', true);
+      return;
     }
 
     try {
@@ -2969,22 +3259,58 @@
       });
       if (Array.isArray(res?.slots)) {
         state.mics = res.slots;
-        renderMics();
       }
-      state.isSelfMicMuted = false;
+      state.isSelfMicMuted = Boolean(micHardwareMissing && !state.localStream);
+      if (state.isSelfMicMuted) {
+        api('/api/chat/mics/self-mute', {
+          method: 'POST',
+          body: { roomId: state.currentRoom?.id, muted: true }
+        }).catch(() => {});
+        showToast('لم يتم رصد ميكروفون فعلي — تم الصعود مكتوماً (يمكنك تشغيل يوتيوب).');
+      }
+      renderMics();
+      renderRoomYoutubeBar();
+
+      // Renegotiate with any existing peers if we now have local audio stream
+      if (state.localStream) {
+        for (const [peerKey, pc] of state.micPeers.entries()) {
+          try {
+            const existingTrackIds = new Set(pc.getSenders().map((s) => s.track?.id).filter(Boolean));
+            for (const track of state.localStream.getTracks()) {
+              if (!existingTrackIds.has(track.id)) pc.addTrack(track, state.localStream);
+            }
+            const offer = await pc.createOffer({ offerToReceiveAudio: true });
+            await pc.setLocalDescription(offer);
+            api('/api/chat/webrtc/signal', {
+              method: 'POST',
+              body: { roomId: state.currentRoom?.id, toKey: peerKey, type: 'offer', sdp: offer, slot: slotNum }
+            }).catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+      }
+
       api('/api/chat/webrtc/signal', {
         method: 'POST',
         body: { roomId: state.currentRoom?.id, type: 'ready', slot: slotNum }
       }).catch(() => {});
+      syncMicPeerConnections();
       startMicWaveformLoop();
     } catch (err) {
+      if (!state.mics.some((m) => m.holderKey === state.user?.key)) {
+        stopLocalMicStream();
+      }
       showToast(err.message, true);
     }
   }
 
   async function leaveVoiceMic() {
+    closeMicSlotActionMenu();
     stopLocalMicStream();
     closeAllMicPeers();
+    state.ytBarOpen = false;
+    $('roomYoutubeBar')?.classList.add('hidden');
     try {
       const res = await api('/api/chat/mics/leave', {
         method: 'POST',
@@ -2992,11 +3318,137 @@
       });
       if (Array.isArray(res?.slots)) {
         state.mics = res.slots;
-        renderMics();
+      }
+      if (res?.room && state.currentRoom && res.room.id === state.currentRoom.id) {
+        state.currentRoom = { ...state.currentRoom, ...res.room };
       }
     } catch {
       // ignore
     }
+    renderMics();
+    renderRoomYoutubeBar();
+    syncMicPeerConnections();
+  }
+
+  function openMicSlotActionMenu(curSlot, anchorEl) {
+    const menu = $('micSlotActionMenu');
+    if (!menu || !curSlot || !curSlot.holderKey) return;
+    closeMicSlotActionMenu();
+
+    const myKey = state.user?.key;
+    const isMine = curSlot.holderKey === myKey;
+    const isAdmin = Boolean(state.isRoomManager || hasPerm('kick') || hasPerm('mute') || isExclusiveOwnerObj(state.user));
+    const isMuted = Boolean(curSlot.isSelfMuted || curSlot.isAdminMuted || (isMine && state.isSelfMicMuted));
+
+    if (isMine) {
+      menu.innerHTML = `
+        <div class="mic-menu-head">
+          <span><i class="fa-solid fa-microphone"></i> تحكم بالمايك #${curSlot.slot}</span>
+          <button type="button" class="mic-menu-close" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <button type="button" class="mic-menu-btn" data-mic-act="self_mute">
+          <i class="fa-solid ${isMuted ? 'fa-microphone' : 'fa-microphone-slash'}"></i>
+          <span>${isMuted ? 'فتح صوت المايك الشخصي' : 'كتم صوت المايك الشخصي'}</span>
+        </button>
+        <button type="button" class="mic-menu-btn yt" data-mic-act="play_yt">
+          <i class="fa-brands fa-youtube"></i>
+          <span>تشغيل أغنية يوتيوب</span>
+        </button>
+        <button type="button" class="mic-menu-btn danger" data-mic-act="leave_mic">
+          <i class="fa-solid fa-arrow-down"></i>
+          <span>النزول من المايك</span>
+        </button>
+      `;
+    } else if (isAdmin) {
+      menu.innerHTML = `
+        <div class="mic-menu-head">
+          <span><i class="fa-solid fa-shield-halved"></i> مايك #${curSlot.slot}: ${escapeHtml(curSlot.holderName || 'عضو')}</span>
+          <button type="button" class="mic-menu-close" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <button type="button" class="mic-menu-btn danger" data-mic-act="kick_mic">
+          <i class="fa-solid fa-user-slash"></i>
+          <span>إنزال من المايك / سحب المايك</span>
+        </button>
+        <button type="button" class="mic-menu-btn" data-mic-act="admin_mute">
+          <i class="fa-solid ${curSlot.isAdminMuted ? 'fa-microphone' : 'fa-microphone-slash'}"></i>
+          <span>${curSlot.isAdminMuted ? 'فك كتم المايك' : 'كتم المايك إدارياً'}</span>
+        </button>
+        <button type="button" class="mic-menu-btn" data-mic-act="view_profile">
+          <i class="fa-solid fa-id-card"></i>
+          <span>عرض بطاقة العضو</span>
+        </button>
+      `;
+    } else {
+      const targetUser =
+        state.roomUsers.find((x) => x.key === curSlot.holderKey) ||
+        state.onlineUsers.find((x) => x.key === curSlot.holderKey) ||
+        { key: curSlot.holderKey, name: curSlot.holderName, role: curSlot.holderRole, avatarUrl: curSlot.holderAvatar };
+      openQuickUserModal(targetUser);
+      return;
+    }
+
+    menu.classList.remove('hidden');
+
+    // Position cleanly near anchor button without clipping viewport edges
+    const rect = anchorEl?.getBoundingClientRect?.();
+    const menuW = Math.min(248, window.innerWidth - 20);
+    const leftPx = rect
+      ? Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.left + rect.width / 2 - menuW / 2))
+      : Math.max(10, (window.innerWidth - menuW) / 2);
+    const topPx = rect ? Math.min(window.innerHeight - 210, rect.bottom + 8) : 120;
+    menu.style.left = `${Math.round(leftPx)}px`;
+    menu.style.top = `${Math.round(Math.max(56, topPx))}px`;
+
+    menu.querySelector('.mic-menu-close')?.addEventListener('click', closeMicSlotActionMenu);
+    menu.querySelectorAll('[data-mic-act]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const act = btn.dataset.micAct;
+        closeMicSlotActionMenu();
+        if (act === 'self_mute') {
+          await togglePersonalMicMute();
+        } else if (act === 'play_yt') {
+          if (!canUseYoutubeFeature()) {
+            return showToast('ميزة يوتيوب غير مفعلة حالياً.', true);
+          }
+          state.ytBarOpen = true;
+          renderRoomYoutubeBar();
+          $('ytSearchInput')?.focus();
+        } else if (act === 'leave_mic') {
+          await leaveVoiceMic();
+        } else if (act === 'kick_mic') {
+          try {
+            const res = await api('/api/chat/mics/kick', {
+              method: 'POST',
+              body: { roomId: state.currentRoom?.id, slot: curSlot.slot }
+            });
+            if (Array.isArray(res?.slots)) state.mics = res.slots;
+            if (res?.room && state.currentRoom && res.room.id === state.currentRoom.id) {
+              state.currentRoom = { ...state.currentRoom, ...res.room };
+            }
+            renderMics();
+            renderRoomYoutubeBar();
+            showToast(`تم إنزال ${curSlot.holderName || 'العضو'} من المايك.`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        } else if (act === 'admin_mute') {
+          try {
+            await api('/api/chat/mics/admin-mute', {
+              method: 'POST',
+              body: { roomId: state.currentRoom?.id, slot: curSlot.slot, muted: !curSlot.isAdminMuted }
+            });
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        } else if (act === 'view_profile') {
+          const targetUser =
+            state.roomUsers.find((x) => x.key === curSlot.holderKey) ||
+            state.onlineUsers.find((x) => x.key === curSlot.holderKey) ||
+            { key: curSlot.holderKey, name: curSlot.holderName, role: curSlot.holderRole, avatarUrl: curSlot.holderAvatar };
+          openQuickUserModal(targetUser);
+        }
+      });
+    });
   }
 
   function renderMics() {
@@ -3049,6 +3501,10 @@
       startMicWaveformLoop();
     }
 
+    if (!iHoldMic && state.localStream) {
+      stopLocalMicStream();
+    }
+
     $('micSelfFloating')?.classList.toggle('hidden', !iHoldMic);
     $('leaveMicBtn')?.classList.toggle('hidden', !iHoldMic);
     $('toggleSelfMicMuteBtn')?.classList.toggle('hidden', !iHoldMic);
@@ -3058,6 +3514,9 @@
         : '<i class="fa-solid fa-microphone"></i>';
       $('toggleSelfMicMuteBtn').classList.toggle('danger', state.isSelfMicMuted || iAmMuted);
     }
+    syncYoutubeToggleButtonVisibility();
+    renderListenerAudioCtrlBar();
+    syncMicPeerConnections();
   }
 
   // ==========================================
@@ -3710,6 +4169,7 @@
           <div class="user-row-name user-row-name-btn" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:2px;">
             ${roleBadgeHTML(u.role)}
+            ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag"><i class="fa-solid fa-user-secret"></i> متخفي</span>' : ''}
             <span class="user-status-chip ${u.online ? 'online' : 'offline'}">${u.online ? '🟢 متصل' : '⚪ غير متصل'}</span>
             <span class="muted">🔥${u.activityPoints || 0}</span>
           </div>
@@ -6908,20 +7368,16 @@
   async function handleWebRtcSignal(sig) {
     if (!sig || sig.fromKey === state.user?.key) return;
     if (sig.toKey && sig.toKey !== state.user?.key) return;
+    if (sig.roomId && state.currentRoom?.id && sig.roomId !== state.currentRoom.id) return;
     const remoteKey = sig.fromKey;
     if (!remoteKey) return;
     try {
       if (sig.type === 'ready') {
-        const pc = createPeerConnection(remoteKey);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        api('/api/chat/webrtc/signal', {
-          method: 'POST',
-          body: { roomId: state.currentRoom?.id, toKey: remoteKey, type: 'offer', sdp: offer, slot: sig.slot }
-        }).catch(() => {});
+        await initiateOfferToMicHolder(remoteKey, sig.slot || 1);
       } else if (sig.type === 'offer' && sig.sdp) {
         const pc = createPeerConnection(remoteKey);
         await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+        await flushPendingIceCandidates(remoteKey, pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         api('/api/chat/webrtc/signal', {
@@ -6930,10 +7386,19 @@
         }).catch(() => {});
       } else if (sig.type === 'answer' && sig.sdp) {
         const pc = state.micPeers.get(remoteKey);
-        if (pc) await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+        if (pc) {
+          await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+          await flushPendingIceCandidates(remoteKey, pc);
+        }
       } else if (sig.type === 'ice' && sig.candidate) {
         const pc = state.micPeers.get(remoteKey);
-        if (pc) await pc.addIceCandidate(new RTCIceCandidate(sig.candidate));
+        if (pc && pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(sig.candidate));
+        } else {
+          const arr = state.micPendingIce.get(remoteKey) || [];
+          arr.push(sig.candidate);
+          state.micPendingIce.set(remoteKey, arr.slice(-40));
+        }
       }
     } catch {
       // ignore transient WebRTC errors
@@ -6993,11 +7458,26 @@
       callbacks: {
         onBootstrap(data) {
           if (!data) return;
+          if (Array.isArray(data.ranks)) state.ranks = data.ranks;
           if (data.user) {
             state.user = data.user;
-            if (state.user && state.token) persistSessionState(state.user, state.token);
+            const canStealthBoot = Boolean(
+              state.user && !state.user.isGuest && (state.user.role === 'site_owner' || state.user.isSupremeOwner || hasPerm('stealth'))
+            );
+            if (canStealthBoot) {
+              const savedStealth = readStealthSessionPref(state.user.key);
+              const serverStealth = Boolean(state.user.isStealth || state.user.isHidden);
+              if (savedStealth === null) {
+                saveStealthSessionPref(state.user.key, serverStealth);
+              } else if (savedStealth !== serverStealth) {
+                state.user = { ...state.user, isStealth: savedStealth, isHidden: savedStealth };
+                if (state._pendingStealthTarget !== savedStealth) {
+                  applyStealthState(savedStealth, { silent: true });
+                }
+              }
+            }
+            if (state.user && state.token) persistSessionState(state.user, state.token, state.sessionId);
           }
-          if (Array.isArray(data.ranks)) state.ranks = data.ranks;
           if (Array.isArray(data.emojis)) state.emojis = data.emojis;
           if (Array.isArray(data.rooms)) state.rooms = data.rooms;
           if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
@@ -7448,15 +7928,33 @@
     state.user = user;
     state.token = token;
     if (opts?.sessionId) state.sessionId = String(opts.sessionId);
-    persistSessionState(user, token, state.sessionId);
+
+    const canStealthUser = Boolean(
+      user && !user.isGuest && (user.role === 'site_owner' || user.isSupremeOwner || hasPerm('stealth'))
+    );
+    const savedStealth = canStealthUser ? readStealthSessionPref(user.key) : null;
+    if (canStealthUser) {
+      if (savedStealth === null) {
+        saveStealthSessionPref(user.key, Boolean(user.isStealth || user.isHidden));
+      } else if (savedStealth !== Boolean(user.isStealth || user.isHidden)) {
+        state.user = { ...user, isStealth: savedStealth, isHidden: savedStealth };
+      }
+    }
+
+    persistSessionState(state.user, token, state.sessionId);
     $('authView').classList.add('hidden');
     $('appView').classList.remove('hidden');
     connectRealtime(targetInitialRoom);
+
+    if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
+      applyStealthState(savedStealth, { silent: true });
+    }
   }
 
   function logoutUser(opts = {}) {
     const prevToken = state.token;
     if (opts?.explicit && prevToken) {
+      clearStealthSessionPref();
       try {
         fetch('/api/logout', {
           method: 'POST',
@@ -7467,6 +7965,7 @@
         // ignore
       }
     }
+    closeMicSlotActionMenu();
     stopLocalMicStream();
     closeAllMicPeers();
     updateMutedStateUI(null);
@@ -7752,7 +8251,7 @@
               <div class="user-row-avatar-btn" title="بطاقة العضو">${formatAvatarHTML(u, 'sm')}</div>
               <div class="user-row-info">
                 <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
-                <div class="muted">${escapeHtml(u.roomName || '')}</div>
+                <div class="muted">${escapeHtml(u.roomName || '')} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
               </div>
               <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
             </div>
@@ -7795,8 +8294,45 @@
       });
     });
 
+    // Global mobile audio autoplay unlock on user interaction
+    ['pointerdown', 'touchstart', 'click'].forEach((evt) => {
+      document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
+    });
+
+    // Listener Local Audio Control Bar (device-only)
+    $('listenerMuteMicsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.listenerMicsMuted = !state.listenerMicsMuted;
+      localStorage.setItem('asil_mute_mics', state.listenerMicsMuted ? '1' : '0');
+      unlockMobileAudioPlayback();
+      renderListenerAudioCtrlBar();
+      showToast(state.listenerMicsMuted ? '🔇 تم قفل صوت المتحدثين على جهازك فقط.' : '🎧 تم فتح صوت المتحدثين على جهازك.');
+    });
+
+    $('listenerMuteYtBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.listenerYtMuted = !state.listenerYtMuted;
+      state.ytLocalMuted = state.listenerYtMuted;
+      localStorage.setItem('asil_mute_yt', state.listenerYtMuted ? '1' : '0');
+      sendYoutubeCommand(state.listenerYtMuted ? 'mute' : 'unMute');
+      if (!state.listenerYtMuted && !state.ytMicPaused && state.currentRoom?.youtube_is_playing) {
+        sendYoutubeCommand('playVideo');
+      }
+      renderRoomYoutubeBar();
+      showToast(state.listenerYtMuted ? '🔇 تم قفل صوت اليوتيوب على جهازك فقط.' : '🎵 تم فتح صوت اليوتيوب على جهازك.');
+    });
+
+    $('ytIframe')?.addEventListener('load', () => {
+      if (state.currentRoom?.youtube_video_id && state.currentRoom?.youtube_is_playing) {
+        setTimeout(() => {
+          sendYoutubeCommand(state.listenerYtMuted ? 'mute' : 'unMute');
+        }, 350);
+      }
+    });
+
     // Mics 1..5 click
-    $('micSlotsContainer')?.addEventListener('click', async (e) => {
+    $('micSlotsContainer')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       const btn = e.target.closest('.mic-slot-btn');
       if (!btn) return;
       const slot = Number(btn.dataset.micSlot);
@@ -7804,36 +8340,15 @@
       if (!cur) return;
 
       if (!cur.holderKey) {
+        closeMicSlotActionMenu();
         takeVoiceMic(slot);
-      } else if (cur.holderKey === state.user?.key) {
-        leaveVoiceMic();
-      } else if (state.isRoomManager || hasPerm('mute') || hasPerm('kick')) {
-        const act = confirm(`المايك ${slot} مع "${cur.holderName}".\nموافق = إنزال من المايك\nإلغاء = كتم/فتح المايك`);
-        try {
-          if (act) {
-            await api('/api/chat/mics/kick', { method: 'POST', body: { roomId: state.currentRoom?.id, slot } });
-          } else {
-            await api('/api/chat/mics/admin-mute', { method: 'POST', body: { roomId: state.currentRoom?.id, slot, muted: !cur.isAdminMuted } });
-          }
-        } catch (err) {
-          showToast(err.message, true);
-        }
       } else {
-        showToast(`المايك ${slot} مع ${cur.holderName}`);
+        openMicSlotActionMenu(cur, btn);
       }
     });
 
     $('leaveMicBtn')?.addEventListener('click', leaveVoiceMic);
-    $('toggleSelfMicMuteBtn')?.addEventListener('click', () => {
-      state.isSelfMicMuted = !state.isSelfMicMuted;
-      if (state.localStream) {
-        state.localStream.getAudioTracks().forEach((t) => {
-          t.enabled = !state.isSelfMicMuted;
-        });
-      }
-      api('/api/chat/mics/self-mute', { method: 'POST', body: { roomId: state.currentRoom?.id, muted: state.isSelfMicMuted } }).catch(() => {});
-      renderMics();
-    });
+    $('toggleSelfMicMuteBtn')?.addEventListener('click', togglePersonalMicMute);
 
     // Mics collapse divider buttons + Topic close + Footer bar buttons
     $('toggleMicsCollapseBtn')?.addEventListener('click', () => {
@@ -7841,9 +8356,7 @@
       $('micsCollapsibleWrap')?.classList.toggle('hidden', state.micsCollapsed);
     });
     $('micsAndYtSettingsBtn')?.addEventListener('click', () => {
-      state.ytBarOpen = !state.ytBarOpen;
-      $('roomBannerCard')?.classList.toggle('hidden', !state.ytBarOpen);
-      renderRoomYoutubeBar();
+      $('roomBannerCard')?.classList.toggle('hidden');
     });
     $('closeTopicBannerBtn')?.addEventListener('click', () => {
       $('topicBannerBar')?.classList.add('hidden');
@@ -7961,8 +8474,13 @@
       showToast(state.userNightPref === 'on' ? '🌙 تم تفعيل أجواء السهرة الليلية.' : '☀️ تم التبديل إلى الوضع النهاري.');
     });
     $('toggleYoutubeBarBtn')?.addEventListener('click', () => {
+      if (!isUserHoldingAnyMic()) {
+        syncYoutubeToggleButtonVisibility();
+        return showToast('زر اليوتيوب متاح لحامل المايك (المذيع) فقط.', true);
+      }
       state.ytBarOpen = !state.ytBarOpen;
       renderRoomYoutubeBar();
+      if (state.ytBarOpen) $('ytSearchInput')?.focus();
     });
     $('ytCloseViewBtn')?.addEventListener('click', () => {
       state.ytBarOpen = false;
@@ -7970,7 +8488,10 @@
       renderRoomYoutubeBar();
     });
     $('ytMuteLocalBtn')?.addEventListener('click', () => {
-      state.ytLocalMuted = !state.ytLocalMuted;
+      state.listenerYtMuted = !state.listenerYtMuted;
+      state.ytLocalMuted = state.listenerYtMuted;
+      localStorage.setItem('asil_mute_yt', state.listenerYtMuted ? '1' : '0');
+      sendYoutubeCommand(state.listenerYtMuted ? 'mute' : 'unMute');
       renderRoomYoutubeBar();
     });
     $('micMiniYtPlayPauseBtn')?.addEventListener('click', () => {
@@ -8701,6 +9222,7 @@
       if (!e.target.closest('.profile-trigger-wrap')) $('profileDropdown').classList.add('hidden');
       if (!e.target.closest('#emojiPopover') && !e.target.closest('#emojiPickerBtn')) $('emojiPopover').classList.add('hidden');
       if (!e.target.closest('#radioPopover') && !e.target.closest('#footerRadioSwitchBtn')) $('radioPopover')?.classList.add('hidden');
+      if (!e.target.closest('#micSlotActionMenu') && !e.target.closest('.mic-slot-btn')) closeMicSlotActionMenu();
       if (!e.target.closest('.msg-actions-wrap') && !e.target.closest('.wall-post-menu-wrap')) {
         document.querySelectorAll('.msg-dots-menu').forEach((m) => m.classList.add('hidden'));
       }

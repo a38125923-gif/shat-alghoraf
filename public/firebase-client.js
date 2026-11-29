@@ -184,6 +184,13 @@
       if (typeof cb.onSessionPatch === 'function') cb.onSessionPatch({ avatarUrl: '' });
     }
 
+    if (typeof st.isStealth === 'boolean' || typeof st.isHidden === 'boolean') {
+      const nextStealth = Boolean(st.isStealth ?? st.isHidden);
+      if (session.user && Boolean(session.user.isStealth) !== nextStealth && typeof cb.onSessionPatch === 'function') {
+        cb.onSessionPatch({ isStealth: nextStealth, isHidden: nextStealth });
+      }
+    }
+
     if (typeof cb.onUserState === 'function') cb.onUserState(st);
   }
 
@@ -264,9 +271,15 @@
       );
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'online_presence'), (snap) => {
+          const viewerIsOwner = Boolean(
+            session.user &&
+              (session.user.role === 'site_owner' ||
+                session.user.isSupremeOwner ||
+                String(session.user.email || '').toLowerCase() === 'a38125923@gmail.com')
+          );
           const all = snap.docs
             .map((d) => d.data())
-            .filter((u) => u && u.key && !u.isStealth);
+            .filter((u) => u && u.key && (viewerIsOwner || (!u.isStealth && !u.isHidden)));
           if (typeof cb.onPresenceSnapshot === 'function') {
             cb.onPresenceSnapshot(all);
           }

@@ -650,7 +650,16 @@ function isUserStealth(userOrEntry) {
   const role = userOrEntry.role;
   const email = userOrEntry.email || '';
   if (role !== 'site_owner' && !db.isSupremeOwnerEmail(email) && !canDo(role, 'stealth')) return false;
-  return Boolean(userOrEntry.isStealth || userOrEntry.is_stealth);
+  return Boolean(userOrEntry.isStealth || userOrEntry.isHidden || userOrEntry.is_stealth);
+}
+
+function isViewerSupremeOwner(viewer) {
+  if (!viewer) return false;
+  return (
+    viewer.role === 'site_owner' ||
+    Boolean(viewer.isSupremeOwner) ||
+    db.isSupremeOwnerEmail(viewer.email)
+  );
 }
 
 function mapUserRow(u) {
@@ -712,6 +721,7 @@ function mapUserRow(u) {
     ruby: Number(u.coins) || 0,
     vipFamily: u.vip_family || '',
     isStealth: stealth,
+    isHidden: stealth,
     isGhosted: Boolean(u.is_ghosted),
     isShadowMuted: Boolean(u.is_shadow_muted),
     isFrozen: Boolean(u.is_frozen),
@@ -1213,7 +1223,7 @@ function syncRoomMicsToFirestore(roomId) {
 function isStealthEntry(entry) {
   return Boolean(
     entry &&
-      entry.isStealth &&
+      (entry.isStealth || entry.isHidden) &&
       (entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email) || canDo(entry.role, 'stealth'))
   );
 }
@@ -1232,10 +1242,11 @@ function computeRoomKingKey(roomId) {
   return topKey;
 }
 
-function getRoomUsersList(roomId) {
+function getRoomUsersList(roomId, viewerIsOwner = false) {
   const byKey = new Map();
   for (const entry of onlinePresenceMap.values()) {
-    if (entry.roomId === roomId && !isStealthEntry(entry)) {
+    const entryStealth = isStealthEntry(entry);
+    if (entry.roomId === roomId && (viewerIsOwner || !entryStealth)) {
       const rankObj = db.getRankByKey(entry.role);
       byKey.set(entry.key, {
         key: entry.key,
@@ -1277,6 +1288,8 @@ function getRoomUsersList(roomId) {
         likesCount: Number(entry.likesCount) || 0,
         ratingAvg: Number(entry.ratingAvg) || 5.0,
         ratingCount: Number(entry.ratingCount) || 0,
+        isStealth: entryStealth,
+        isHidden: entryStealth,
         isGhosted: Boolean(entry.isGhosted),
         isShadowMuted: Boolean(entry.isShadowMuted || guestShadowMutedKeys.has(entry.key)),
         isFrozen: Boolean(entry.isFrozen || guestFrozenKeys.has(entry.key)),
@@ -1300,12 +1313,15 @@ function getRoomUsersList(roomId) {
   );
 }
 
-function buildGlobalOnlineUsers() {
+function buildGlobalOnlineUsers(viewerIsOwner = false) {
   const byKey = new Map();
   for (const entry of onlinePresenceMap.values()) {
-    if (isStealthEntry(entry)) continue;
+    const entryStealth = isStealthEntry(entry);
+    if (!viewerIsOwner && entryStealth) continue;
     const rm = entry.roomId ? db.getRoomById(entry.roomId) : null;
     byKey.set(entry.key, {
+      isStealth: entryStealth,
+      isHidden: entryStealth,
       key: entry.key,
       userId: entry.userId,
       isGuest: entry.isGuest,
@@ -1354,10 +1370,10 @@ function buildGlobalOnlineUsers() {
   );
 }
 
-function buildPersistentMembersList() {
+function buildPersistentMembersList(viewerIsOwner = false) {
   const onlineByKey = new Map();
   for (const entry of onlinePresenceMap.values()) {
-    if (!isStealthEntry(entry)) onlineByKey.set(entry.key, entry);
+    if (viewerIsOwner || !isStealthEntry(entry)) onlineByKey.set(entry.key, entry);
   }
   const registered = db.getAllRegisteredUsers().map((u) => {
     const key = `user:${u.id}`;
@@ -1396,6 +1412,7 @@ function buildPersistentMembersList() {
       ratingCount,
       isGhosted: Boolean(u.is_ghosted),
       isStealth,
+      isHidden: isStealth,
       level: Number(db.getRankPower(u.role) || 2),
       nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
       nameBgColor: u.name_bg_color || '',
@@ -1411,12 +1428,12 @@ function buildPersistentMembersList() {
       activityPoints: Number(u.activity_points) || 0,
       giftsReceived: Number(u.gifts_received) || 0,
       roomId: live?.roomId || null,
-      online: !isStealth && Boolean(live)
+      online: (viewerIsOwner || !isStealth) && Boolean(live)
     };
   });
 
   return [...registered]
-    .filter((m) => !m.isStealth)
+    .filter((m) => viewerIsOwner || !m.isStealth)
     .sort(
       (a, b) =>
         (b.online ? 1 : 0) - (a.online ? 1 : 0) ||
@@ -1426,14 +1443,14 @@ function buildPersistentMembersList() {
     );
 }
 
-function buildRoomsPayload() {
+function buildRoomsPayload(viewerIsOwner = false) {
   const boost = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
   const virtualUsers = getActiveVirtualMembersForRooms();
   return db.getAllRooms().map((r) => {
     const pub = db.sanitizeRoomForPublic(r);
     const activeKeys = new Set();
     for (const e of onlinePresenceMap.values()) {
-      if (e.roomId === r.id && !isStealthEntry(e)) activeKeys.add(e.key);
+      if (e.roomId === r.id && (viewerIsOwner || !isStealthEntry(e))) activeKeys.add(e.key);
     }
     for (const vu of virtualUsers) {
       if (vu.roomId === r.id) activeKeys.add(vu.key);
@@ -1494,6 +1511,7 @@ function buildPublicPresenceDoc(entry) {
     ratingAvg: Number(entry.ratingAvg) || 5.0,
     ratingCount: Number(entry.ratingCount) || 0,
     isStealth: isStealthEntry(entry),
+    isHidden: isStealthEntry(entry),
     isGhosted: Boolean(entry.isGhosted),
     isShadowMuted: Boolean(entry.isShadowMuted || guestShadowMutedKeys.has(entry.key)),
     isFrozen: Boolean(entry.isFrozen || guestFrozenKeys.has(entry.key)),
@@ -1596,21 +1614,63 @@ function removeOnlinePresence(targetKey) {
 
 function broadcastRoomUsers(roomId) {
   if (!io || !roomId) return;
-  io.to(roomId).emit('room_users', {
+  const kingKey = computeRoomKingKey(roomId);
+  const publicPayload = {
     roomId,
-    users: getRoomUsersList(roomId),
-    roomKingKey: computeRoomKingKey(roomId)
-  });
+    users: getRoomUsersList(roomId, false),
+    roomKingKey: kingKey
+  };
+  const ownerPayload = {
+    roomId,
+    users: getRoomUsersList(roomId, true),
+    roomKingKey: kingKey
+  };
+  for (const [key, sockSet] of userSocketsMap.entries()) {
+    const entry = onlinePresenceMap.get(key);
+    if (!entry || entry.roomId !== roomId) continue;
+    const payload = isViewerSupremeOwner(entry) ? ownerPayload : publicPayload;
+    for (const sock of sockSet) {
+      try {
+        sock.emit('room_users', payload);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function broadcastGlobalOnlineUsers() {
   if (!io) return;
-  io.emit('online_users', buildGlobalOnlineUsers());
+  const publicList = buildGlobalOnlineUsers(false);
+  const ownerList = buildGlobalOnlineUsers(true);
+  for (const [key, sockSet] of userSocketsMap.entries()) {
+    const entry = onlinePresenceMap.get(key);
+    const list = isViewerSupremeOwner(entry) ? ownerList : publicList;
+    for (const sock of sockSet) {
+      try {
+        sock.emit('online_users', list);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function broadcastRoomsList() {
   if (!io) return;
-  io.emit('rooms', buildRoomsPayload());
+  const publicRooms = buildRoomsPayload(false);
+  const ownerRooms = buildRoomsPayload(true);
+  for (const [key, sockSet] of userSocketsMap.entries()) {
+    const entry = onlinePresenceMap.get(key);
+    const payload = isViewerSupremeOwner(entry) ? ownerRooms : publicRooms;
+    for (const sock of sockSet) {
+      try {
+        sock.emit('rooms', payload);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function broadcastTypingUsers(roomId) {
@@ -1658,6 +1718,7 @@ function syncUserPresence(userId) {
   }
   emitToUserKey(mapped.key, 'session_patch', mapped);
   broadcastGlobalOnlineUsers();
+  broadcastRoomsList();
 }
 
 function syncUserAcrossSockets(_ioUnused, userId) {
@@ -2815,8 +2876,9 @@ app.post('/api/profile/stealth', requireRegistered, async (req, res) => {
     return res.status(403).json({ error: resStealth?.error || 'تعذر تحديث وضع التخفي.' });
   }
   syncUserPresence(req.authUser.userId);
+  db.patchUserStateDoc(req.authUser.key, { isStealth: enabled, isHidden: enabled });
   await db.flushWrites();
-  return res.json({ ok: true, isStealth: enabled, user: mapUserRow(resStealth.user) });
+  return res.json({ ok: true, isStealth: enabled, isHidden: enabled, user: mapUserRow(resStealth.user) });
 });
 
 app.post('/api/profile/credentials', requireRegistered, async (req, res) => {
@@ -6543,6 +6605,30 @@ function resolveOnlineSessionFromRequest(req, roomIdHint = null) {
   return entry;
 }
 
+function clearRoomYoutubeIfStartedBy(roomId, userKey) {
+  if (!roomId || !userKey) return false;
+  const room = db.getRoomById(roomId);
+  if (!room) return false;
+  const hasYt = Boolean(room.youtube_video_id || Number(room.youtube_is_playing) === 1);
+  if (!hasYt) return false;
+  if (String(room.youtube_by_key || '') !== String(userKey)) return false;
+  const updated = db.setRoomYoutube(roomId, {
+    videoId: '',
+    title: '',
+    isPlaying: false,
+    miniMode: false,
+    startedByKey: '',
+    startedByName: ''
+  });
+  if (updated) {
+    const pub = db.sanitizeRoomForPublic(updated);
+    if (io && pub) io.to(roomId).emit('room_updated', pub);
+    broadcastRoomsList();
+    return true;
+  }
+  return false;
+}
+
 function releaseUserMicsInRoom(userKey, roomId) {
   if (!roomId || !userKey) return;
   const slots = ensureRoomMicSlots(roomId);
@@ -6564,6 +6650,7 @@ function releaseUserMicsInRoom(userKey, roomId) {
   if (changed) {
     syncRoomMicsToFirestore(roomId);
   }
+  clearRoomYoutubeIfStartedBy(roomId, userKey);
 }
 
 function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconnect = false) {
@@ -6683,7 +6770,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
     canStyleRoom,
     messages,
     mics: getPublicMicSlots(targetRoomId),
-    users: getRoomUsersList(targetRoomId),
+    users: getRoomUsersList(targetRoomId, isViewerSupremeOwner(entry)),
     roomKingKey: computeRoomKingKey(targetRoomId),
     activeMute: buildSanitizedMutePayload(activeMuteRow, targetRoomId).muted
       ? buildSanitizedMutePayload(activeMuteRow, targetRoomId)
@@ -6809,14 +6896,15 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
   const activeMute = db.getActiveMute(entry.key, joined.room?.id || initialRoomId);
 
+  const viewerIsOwner = isViewerSupremeOwner(entry);
   return res.json({
     user: freshUser,
     settings: db.getPublicSiteSettings(),
     ranks: db.getAllRanks(),
     emojis: db.getAllCustomEmojis(),
-    rooms: buildRoomsPayload(),
-    onlineUsers: buildGlobalOnlineUsers(),
-    persistentMembers: buildPersistentMembersList(),
+    rooms: buildRoomsPayload(viewerIsOwner),
+    onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
+    persistentMembers: buildPersistentMembersList(viewerIsOwner),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
     giftsCatalog: db.getGiftsCatalog(),
@@ -6856,15 +6944,16 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     }
   }
 
+  const viewerIsOwner = isViewerSupremeOwner(entry);
   return res.json({
     ok: true,
     ts: nowMs,
     roomId,
     isRoomManager: db.isRoomManager(roomId, entry.userId, entry.role),
     canStyleRoom: db.hasRoomOwnerPermission(roomId, entry.userId, entry.role, 'style_bg'),
-    rooms: buildRoomsPayload(),
-    onlineUsers: buildGlobalOnlineUsers(),
-    roomUsers: getRoomUsersList(roomId),
+    rooms: buildRoomsPayload(viewerIsOwner),
+    onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
+    roomUsers: getRoomUsersList(roomId, viewerIsOwner),
     mics: getPublicMicSlots(roomId),
     messages: req.body?.includeMessages ? db.getRoomMessages(roomId, 80, entry.key) : undefined,
     deletedMsgIds,
@@ -6919,7 +7008,8 @@ app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
   const sameRoomSilent = Boolean(req.body?.silent) || (hadPresence && entry.roomId === roomId);
   const roomState = movePresenceToRoom(entry, roomId, telemetry, sameRoomSilent);
   await db.flushWrites();
-  return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(), onlineUsers: buildGlobalOnlineUsers() });
+  const viewerIsOwner = isViewerSupremeOwner(entry);
+  return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(viewerIsOwner), onlineUsers: buildGlobalOnlineUsers(viewerIsOwner) });
 });
 
 async function processIncomingChatMessage(entry, payload = {}) {
@@ -7397,11 +7487,13 @@ app.post('/api/chat/stealth', requireAuth, async (req, res) => {
   if (entry.role !== 'site_owner' && !db.isSupremeOwnerEmail(entry.email) && !canDo(entry.role, 'stealth')) {
     return res.status(403).json({ error: 'وضع التخفي غير متاح لرتبتك الحالية.' });
   }
-  const resStealth = db.setUserStealth(entry.userId, Boolean(req.body?.enabled));
+  const enabled = Boolean(req.body?.enabled);
+  const resStealth = db.setUserStealth(entry.userId, enabled);
   if (resStealth?.error) return res.status(400).json({ error: resStealth.error });
   syncUserPresence(entry.userId);
+  db.patchUserStateDoc(entry.key, { isStealth: enabled, isHidden: enabled });
   await db.flushWrites();
-  return res.json({ ok: true, isStealth: Boolean(req.body?.enabled) });
+  return res.json({ ok: true, isStealth: enabled, isHidden: enabled });
 });
 
 app.post('/api/chat/mics/take', requireAuth, (req, res) => {
@@ -7460,11 +7552,19 @@ app.post('/api/chat/mics/take', requireAuth, (req, res) => {
   return res.json({ ok: true, slot: slotNum, slots: getPublicMicSlots(roomId) });
 });
 
-app.post('/api/chat/mics/leave', requireAuth, (req, res) => {
+app.post('/api/chat/mics/leave', requireAuth, async (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
-  if (roomId) releaseUserMicsInRoom(entry.key, roomId);
-  return res.json({ ok: true, slots: roomId ? getPublicMicSlots(roomId) : [] });
+  if (roomId) {
+    releaseUserMicsInRoom(entry.key, roomId);
+    await db.flushWrites();
+  }
+  const rm = roomId ? db.getRoomById(roomId) : null;
+  return res.json({
+    ok: true,
+    slots: roomId ? getPublicMicSlots(roomId) : [],
+    room: rm ? db.sanitizeRoomForPublic(rm) : null
+  });
 });
 
 app.post('/api/chat/mics/self-mute', requireAuth, (req, res) => {
@@ -7547,6 +7647,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   db.patchUserStateDoc(kickedKey, { micKickedAt: Date.now(), micKickedBy: entry.name });
   emitToUserKey(kickedKey, 'user_state', { micKickedAt: Date.now(), micKickedBy: entry.name });
   syncRoomMicsToFirestore(roomId);
+  clearRoomYoutubeIfStartedBy(roomId, kickedKey);
   db.addAdminLog({
     actorKey: entry.key,
     actorName: entry.name,
@@ -7558,7 +7659,8 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   });
   emitAdminSyncEvent('mic_action', { roomId, targetKey: kickedKey, action: 'kick_mic' });
   await db.flushWrites();
-  return res.json({ ok: true, slots: getPublicMicSlots(roomId) });
+  const rm = db.getRoomById(roomId);
+  return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
 app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
@@ -7617,27 +7719,31 @@ app.post('/api/chat/youtube', requireAuth, async (req, res) => {
   if (!currentRoom) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
 
   const isMgr = db.isRoomManager(targetRoomId, entry.userId, entry.role);
-  if (!isMgr && entry.role !== 'site_owner' && !canDo(entry.role, 'youtube')) {
-    return res.status(403).json({ error: 'تشغيل ومشاركة يوتيوب غير متاحة لرتبتك الحالية.' });
-  }
   const slots = ensureRoomMicSlots(targetRoomId);
   const isOnMic = slots.some((s) => s.holderKey === entry.key);
-  const isFrozen = (entry.isFrozen || guestFrozenKeys.has(entry.key)) && entry.role !== 'site_owner';
-  const isMuted = Boolean(db.getActiveMute(entry.key, targetRoomId));
-  if (!isMgr && (isFrozen || isMuted)) {
-    return res.status(403).json({ error: 'لا يمكنك تشغيل أو تعديل يوتيوب أثناء التجميد أو الكتم.' });
-  }
-
   const rawUrl = String(req.body?.url || '').trim();
   const videoId = rawUrl === '' ? '' : extractYouTubeId(rawUrl);
   if (rawUrl !== '' && !videoId) {
     return res.status(400).json({ error: 'رابط يوتيوب غير صالح. استخدم البحث بالاسم أو رابط فيديو صحيح.' });
   }
+  if (videoId !== '') {
+    if (!isOnMic) {
+      return res.status(403).json({ error: 'تشغيل أغنية يوتيوب متاح للمتحدثين على المايك (المذيع) فقط.' });
+    }
+    if (!isMgr && entry.role !== 'site_owner' && !canDo(entry.role, 'youtube')) {
+      return res.status(403).json({ error: 'تشغيل ومشاركة يوتيوب غير متاحة لرتبتك الحالية.' });
+    }
+  }
+  const isFrozen = (entry.isFrozen || guestFrozenKeys.has(entry.key)) && entry.role !== 'site_owner';
+  const isMuted = Boolean(db.getActiveMute(entry.key, targetRoomId));
+  if (!isMgr && (isFrozen || isMuted)) {
+    return res.status(403).json({ error: 'لا يمكنك تشغيل أو تعديل يوتيوب أثناء التجميد أو الكتم.' });
+  }
   if (videoId === '' && !isMgr && !isOnMic && currentRoom.youtube_by_key !== entry.key) {
     return res.status(403).json({ error: 'يمكن لمن شغّل المقطع أو المتحدث على المايك أو الإدارة فقط إيقاف التشغيل.' });
   }
 
-  const resolvedMiniMode = req.body?.miniMode !== undefined ? Boolean(req.body?.miniMode) : isOnMic;
+  const resolvedMiniMode = req.body?.miniMode !== undefined ? Boolean(req.body?.miniMode) : true;
   const cleanTitle = String(req.body?.title || (videoId ? 'مقطع يوتيوب الغرفة' : '')).slice(0, 120);
   const updated = db.setRoomYoutube(targetRoomId, {
     videoId,
@@ -8454,11 +8560,12 @@ io.on('connection', (socket) => {
   const entry = existingEntry
     ? upsertOnlinePresence(authUser, socket.clientTelemetry || {}, existingEntry.roomId || targetRoomId)
     : upsertOnlinePresence(authUser, socket.clientTelemetry || {}, '');
+  const viewerIsOwner = isViewerSupremeOwner(authUser);
   if (entry?.roomId) {
     socket.join(entry.roomId);
     socket.emit('room_users', {
       roomId: entry.roomId,
-      users: getRoomUsersList(entry.roomId),
+      users: getRoomUsersList(entry.roomId, viewerIsOwner),
       roomKingKey: computeRoomKingKey(entry.roomId)
     });
     socket.emit('room_mics', {
@@ -8468,8 +8575,8 @@ io.on('connection', (socket) => {
   } else if (targetRoomId) {
     socket.join(targetRoomId);
   }
-  socket.emit('online_users', buildGlobalOnlineUsers());
-  socket.emit('rooms', buildRoomsPayload());
+  socket.emit('online_users', buildGlobalOnlineUsers(viewerIsOwner));
+  socket.emit('rooms', buildRoomsPayload(viewerIsOwner));
 
   socket.on('join_room', async (payload = {}, ack) => {
     try {
@@ -8499,7 +8606,13 @@ io.on('connection', (socket) => {
       const roomState = movePresenceToRoom(live, roomId, socket.clientTelemetry || {}, Boolean(payload.silent) || hadSameRoom);
       await db.flushWrites();
       if (typeof ack === 'function') {
-        ack({ ok: true, ...roomState, rooms: buildRoomsPayload(), onlineUsers: buildGlobalOnlineUsers() });
+        const viewerIsOwnerAck = isViewerSupremeOwner(live);
+        ack({
+          ok: true,
+          ...roomState,
+          rooms: buildRoomsPayload(viewerIsOwnerAck),
+          onlineUsers: buildGlobalOnlineUsers(viewerIsOwnerAck)
+        });
       }
     } catch (err) {
       if (typeof ack === 'function') ack({ error: err?.message || 'تعذر الانضمام للغرفة.' });

@@ -207,6 +207,18 @@
           </div>
         </div>
 
+        <!-- LISTENER LOCAL AUDIO CONTROLS (AFFECTS THIS DEVICE ONLY) -->
+        <div id="listenerAudioCtrlBar" class="listener-audio-ctrl-bar">
+          <button type="button" id="listenerMuteMicsBtn" class="listener-audio-btn" title="قفل / فتح صوت المتحدثين على المايكات على جهازك فقط">
+            <i class="fa-solid fa-headphones"></i>
+            <span>صوت المايكات: مفتوح</span>
+          </button>
+          <button type="button" id="listenerMuteYtBtn" class="listener-audio-btn" title="قفل / فتح صوت أغنية اليوتيوب المشغلة على جهازك فقط">
+            <i class="fa-brands fa-youtube"></i>
+            <span>صوت اليوتيوب: مفتوح</span>
+          </button>
+        </div>
+
         <!-- THIN BLUE LINE WITH CENTERED BLUE CIRCULAR BUTTONS -->
         <div class="mics-blue-divider">
           <span class="blue-divider-line"></span>
@@ -214,10 +226,10 @@
             <button type="button" id="toggleMicsCollapseBtn" class="divider-circle-btn" title="تبديل / تصغير المايكات">
               <i class="fa-solid fa-up-down"></i>
             </button>
-            <button type="button" id="micsAndYtSettingsBtn" class="divider-circle-btn" title="معلومات الغرفة ومشغل يوتيوب">
+            <button type="button" id="micsAndYtSettingsBtn" class="divider-circle-btn" title="معلومات الغرفة">
               <i class="fa-solid fa-circle-info"></i>
             </button>
-            <button type="button" id="toggleYoutubeBarBtn" class="divider-circle-btn yt-dot-btn" title="بحث وتشغيل يوتيوب في الغرفة">
+            <button type="button" id="toggleYoutubeBarBtn" class="divider-circle-btn yt-dot-btn hidden" title="تشغيل أغنية يوتيوب (لحامل المايك فقط)">
               <i class="fa-brands fa-youtube"></i>
             </button>
           </div>
@@ -465,8 +477,11 @@
       </aside>
     </div>
 
-    <!-- WEBRTC HIDDEN AUDIO CONTAINER -->
-    <div id="webrtcAudioContainer" class="hidden"></div>
+    <!-- WEBRTC AUDIO PLAYBACK HOST (NEVER display:none FOR MOBILE AUTOPLAY) -->
+    <div id="webrtcAudioContainer" class="webrtc-audio-host" aria-hidden="true"></div>
+
+    <!-- MIC SLOT FLOATING ACTION MENU -->
+    <div id="micSlotActionMenu" class="mic-slot-action-menu hidden" role="menu"></div>
 
     <!-- ANIMATED GIFT CELEBRATION OVERLAY -->
     <div id="giftOverlay" class="gift-overlay hidden">

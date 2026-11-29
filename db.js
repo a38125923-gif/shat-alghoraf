@@ -1508,7 +1508,7 @@ function normalizeUserDoc(docId, data) {
     rating_count: Number(data.rating_count) || 0,
     coins: data.coins !== undefined ? Number(data.coins) : 0,
     vip_family: String(data.vip_family || ''),
-    is_stealth: allowStealth && data.is_stealth ? 1 : 0,
+    is_stealth: allowStealth && (data.is_stealth || data.isHidden || data.isStealth) ? 1 : 0,
     is_ghosted: !isSupremeOwnerEmail(email) && data.is_ghosted ? 1 : 0,
     is_shadow_muted: !isSupremeOwnerEmail(email) && (data.is_shadow_muted || data.is_ghosted) ? 1 : 0,
     is_frozen: !isSupremeOwnerEmail(email) && data.is_frozen ? 1 : 0,
@@ -3828,6 +3828,8 @@ function syncUserStateDoc(userRow) {
     isGhosted: Boolean(userRow.is_ghosted),
     isShadowMuted: Boolean(userRow.is_shadow_muted),
     isFrozen: Boolean(userRow.is_frozen),
+    isStealth: Boolean(userRow.is_stealth),
+    isHidden: Boolean(userRow.is_stealth),
     displayName: getEffectiveName(userRow),
     avatarUrl: String(userRow.avatar_url || ''),
     coverUrl: String(userRow.cover_url || ''),
@@ -3934,7 +3936,8 @@ function setUserStealth(userId, enabled) {
     return { error: 'وضع التخفي غير مفعل لرتبتك الحالية.' };
   }
   u.is_stealth = enabled ? 1 : 0;
-  enqueueSet('users', String(u.id), { is_stealth: u.is_stealth }, true);
+  enqueueSet('users', String(u.id), { is_stealth: u.is_stealth, isHidden: Boolean(u.is_stealth) }, true);
+  syncUserStateDoc(u);
   return { user: { ...u } };
 }
 
