@@ -233,7 +233,7 @@
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'rank_upgrade', 'bot_manager'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'ads') return { tab: 'ads_manager', sub: null };
@@ -262,18 +262,16 @@
           <button type="button" class="icon-btn" id="closeAdminModalBtn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="admin-tabs" id="adminModalTabsBar">
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="rank_upgrade"><i class="fa-solid fa-user-tie"></i> ترقية الأعضاء</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> المسابقات</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="bot_manager"><i class="fa-solid fa-robot"></i> إدارة البوت</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> المسابقات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
         </div>
         <div id="ownerEmergencyBar" class="owner-emergency-bar hidden"></div>
         <div id="adminModalBody" class="modal-body-scroll"></div>
@@ -400,67 +398,31 @@
           assignableRoles: []
         };
       }
-      const rk = getRank(state.user?.role);
-      const myPower = Number(rk?.power || 0);
-      const canBan = hasPerm('ban');
-      const canMute = hasPerm('mute');
-      const canBanMute = canBan || canMute;
-      const ceiling = Number(rk?.max_assignable_rank || 0);
-      const assignableRoles = Array.isArray(rk?.assignable_roles)
-        ? rk.assignable_roles.map((k) => String(k || '').trim()).filter((k) => k && k !== 'site_owner' && k !== 'guest')
-        : [];
-      const hasAssignable = assignableRoles.some((k) => {
-        const tp = Number(getRank(k)?.power || 0);
-        return tp > 1 && tp < myPower;
-      });
-      const canUpgrade = myPower > 1 && (ceiling > 0 || hasAssignable);
-      const canRooms = hasPerm('manage_rooms');
-      const canAds = hasPerm('manage_ads');
-      const canBot = hasPerm('manage_bot');
-      const hasAny = canBanMute || canUpgrade || canRooms || canAds || canBot;
       return {
         isOwner: false,
-        canBan,
-        canMute,
-        canBanMute,
-        canUpgrade,
-        canRooms,
-        canAds,
-        canBot,
-        hasAny,
-        myPower,
-        ceiling,
-        assignableRoles
+        canBan: false,
+        canMute: false,
+        canBanMute: false,
+        canUpgrade: false,
+        canRooms: false,
+        canAds: false,
+        canBot: false,
+        hasAny: false,
+        myPower: Number(getRank(state.user?.role)?.power || 1),
+        ceiling: 0,
+        assignableRoles: []
       };
     }
 
     function canAccessAdminTab(tab, isOwner) {
-      if (isOwner) {
-        return ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools'].includes(tab);
-      }
-      const caps = getPanelCaps(false);
-      switch (tab) {
-        case 'bans_mutes':
-          return caps.canBanMute;
-        case 'rank_upgrade':
-          return caps.canUpgrade;
-        case 'protection':
-          return caps.canRooms;
-        case 'ads_manager':
-          return caps.canAds;
-        case 'bot_manager':
-          return caps.canBot;
-        default:
-          return false;
-      }
+      if (!isOwner) return false;
+      return ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
-      if (wantedTab && wantedTab !== 'auto' && canAccessAdminTab(wantedTab, isOwner)) return wantedTab;
-      const order = isOwner
-        ? ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools']
-        : ['bans_mutes', 'rank_upgrade', 'protection', 'ads_manager', 'bot_manager'];
-      return order.find((t) => canAccessAdminTab(t, isOwner)) || null;
+      if (!isOwner) return null;
+      if (wantedTab && wantedTab !== 'auto' && canAccessAdminTab(wantedTab, true)) return wantedTab;
+      return 'ranks_matrix';
     }
 
     function buildAssignableRankOptions(selectedKey, includeCurrentIfUnassignable = true) {
@@ -539,44 +501,46 @@
       });
     }
 
-    async function refreshPanel(tab, preselectRoomId = null, subOverride = null) {
+    async function refreshPanel(tab, preselectRoomId = null, subOverride = null, silent = false) {
       const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
       const { tab: rawNormTab, sub } = normalizeAdminTabTarget(tab || state.activeAdminTab || 'auto', subOverride);
       const normTab = resolveAllowedAdminTab(rawNormTab, isOwner);
-      if (!normTab) {
+      if (!isOwner || !normTab) {
         if (!rawCtx.isStandalone) {
           if (typeof rawCtx.closeModal === 'function') rawCtx.closeModal('adminModal');
           else $('adminModal')?.classList.add('hidden');
-          showToast('لا توجد صلاحيات إدارية مفعّلة لرتبتك حالياً.', true);
+          showToast('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.', true);
         } else if (activeBodyEl) {
           syncOwnerTabVisibility();
-          activeBodyEl.innerHTML = '<div class="form-error">لا توجد أي صلاحية إدارية مفعّلة لرتبتك حالياً.</div>';
+          activeBodyEl.innerHTML = '<div class="form-error">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
         }
         return;
       }
       state.activeAdminTab = normTab;
       if (sub) state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), [normTab]: sub };
-      if (preselectRoomId !== undefined && preselectRoomId !== null) state.editingRoomId = preselectRoomId;
-      else if (sub !== 'rooms') state.editingRoomId = null;
-      if (normTab !== 'ranks_matrix') state.editingRankKey = null;
-      state.welcomeBotDraft = null;
-      state.giftsDraft = null;
-
-      if (activeBodyEl) activeBodyEl.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">جاري تحميل بيانات اللوحة...</div>';
+      if (!silent) {
+        if (preselectRoomId !== undefined && preselectRoomId !== null) state.editingRoomId = preselectRoomId;
+        else if (sub !== 'rooms') state.editingRoomId = null;
+        if (normTab !== 'ranks_matrix') state.editingRankKey = null;
+        state.welcomeBotDraft = null;
+        state.giftsDraft = null;
+        if (activeBodyEl) activeBodyEl.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">جاري تحميل بيانات اللوحة...</div>';
+      }
       try {
-        const promises = [api('/api/admin/overview')];
-        if (isOwner) promises.push(api('/api/owner/suite').catch(() => null));
-        const [ov, suite] = await Promise.all(promises);
+        const [ov, suite] = await Promise.all([
+          api('/api/admin/overview'),
+          api('/api/owner/suite').catch(() => null)
+        ]);
         state.adminOverview = ov;
         if (suite) state.ownerSuite = suite;
         if (ov?.ranks) state.ranks = ov.ranks;
         if (ov?.rooms) state.rooms = ov.rooms;
         if (ov?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(ov.settings);
         syncOwnerTabVisibility();
-        renderOwnerEmergencyBar(isOwner, ov, suite || state.ownerSuite);
+        renderOwnerEmergencyBar(true, ov, suite || state.ownerSuite);
         renderTab(normTab);
       } catch (err) {
-        if (activeBodyEl) activeBodyEl.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+        if (!silent && activeBodyEl) activeBodyEl.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -587,23 +551,14 @@
         const tabName = b.dataset.admTab;
         const allowed = canAccessAdminTab(tabName, isOwner);
         b.classList.toggle('hidden', !allowed);
-        if (tabName === 'protection') {
-          b.innerHTML = isOwner
-            ? '<i class="fa-solid fa-shield-halved"></i> الغرف والحماية'
-            : '<i class="fa-solid fa-door-open"></i> تعديل الغرف';
-        }
       });
       const modalTitleEl = $('adminModalTitle');
       if (modalTitleEl) {
-        modalTitleEl.innerHTML = isOwner
-          ? '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة الموحّد'
-          : '<i class="fa-solid fa-sliders" style="color:#38bdf8"></i> لوحة التحكم المصغرة';
+        modalTitleEl.innerHTML = '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة الموحّد';
       }
       const standaloneTitleEl = $('standaloneAdminTitle');
       if (standaloneTitleEl) {
-        standaloneTitleEl.textContent = isOwner
-          ? 'لوحة التحكم والقيادة الشاملة — شات الاصيل'
-          : 'لوحة التحكم المصغرة — شات الاصيل';
+        standaloneTitleEl.textContent = 'لوحة التحكم والقيادة الشاملة — شات الاصيل';
       }
     }
 
@@ -647,13 +602,13 @@
       const suite = state.ownerSuite || {};
       const { tab: rawNormTab, sub } = normalizeAdminTabTarget(rawTab);
       const tab = resolveAllowedAdminTab(rawNormTab, isOwner);
-      if (!tab) {
+      if (!isOwner || !tab) {
         if (!rawCtx.isStandalone) {
           if (typeof rawCtx.closeModal === 'function') rawCtx.closeModal('adminModal');
           else $('adminModal')?.classList.add('hidden');
-          showToast('تم سحب صلاحيات لوحة التحكم من رتبتك.', true);
+          showToast('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.', true);
         } else {
-          body.innerHTML = '<div class="form-error">لا توجد أي صلاحية إدارية مفعّلة لرتبتك حالياً.</div>';
+          body.innerHTML = '<div class="form-error">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
         }
         return;
       }
@@ -665,12 +620,10 @@
       tabsWrap.querySelectorAll('.adm-tab').forEach((b) => b.classList.toggle('active', b.dataset.admTab === tab));
 
       if (tab === 'ranks_matrix') return renderRanksMatrixTab(body, ov, suite, isOwner);
-      if (tab === 'rank_upgrade') return renderRankUpgradeTab(body, ov, suite, isOwner);
       if (tab === 'protection') return renderProtectionTab(body, ov, suite, isOwner);
       if (tab === 'store_gifts') return renderStoreGiftsTab(body, ov, suite, isOwner);
       if (tab === 'quiz_bot') return renderQuizBotTab(body, ov, suite, isOwner);
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
-      if (tab === 'bot_manager') return renderBotManagerTab(body, ov, suite, isOwner);
       if (tab === 'ads_manager') return renderAdsManagerTab(body, ov, suite, isOwner);
       if (tab === 'members_control') return renderMembersControlTab(body, ov, suite, isOwner);
       if (tab === 'bans_mutes') return renderBansMutesTab(body, ov, suite, isOwner);
@@ -3586,6 +3539,13 @@
 
   window.AsilAdminPanel = {
     openModal(ctx, rawTab = 'auto', preselectRoomId = null, subOverride = null) {
+      const isOwnerInit = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
+      if (!isOwnerInit) {
+        if (typeof ctx.showToast === 'function') {
+          ctx.showToast('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.', true);
+        }
+        return Promise.resolve();
+      }
       ensureAdminModalCss();
       const renderer = createRenderer(ctx);
       ctx.renderTab = renderer.renderTab;
@@ -3595,34 +3555,32 @@
       renderer.setTargets(bodyEl, tabsEl);
       renderer.syncOwnerTabVisibility();
 
-      window.__asilAdminPanelSync = () => {
+      let syncDebounceTimer = null;
+      window.__asilAdminPanelSync = (payload = {}) => {
         const mEl = document.getElementById('adminModal');
         if (!mEl || mEl.classList.contains('hidden')) return;
         const ownerNow = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
-        const caps = renderer.getPanelCaps(ownerNow);
-        if (!caps.hasAny) {
+        if (!ownerNow) {
           if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
           else mEl.classList.add('hidden');
-          if (typeof ctx.showToast === 'function') ctx.showToast('تم سحب صلاحيات لوحة التحكم من رتبتك.', true);
+          if (typeof ctx.showToast === 'function') ctx.showToast('تم سحب صلاحيات لوحة التحكم من حسابك.', true);
           return;
         }
         renderer.syncOwnerTabVisibility();
         if (ctx.state.adminOverview) {
           ctx.state.adminOverview.ranks = ctx.state.ranks;
-          const curTab = ctx.state.activeAdminTab || 'auto';
-          const resolved = renderer.resolveAllowedAdminTab(curTab, ownerNow);
-          const ov = ctx.state.adminOverview;
-          const mp = ov.stats?.miniPerms || {};
-          const needsReload = !ownerNow && (
-            (resolved === 'ads_manager' && !mp.manage_ads) ||
-            (resolved === 'bot_manager' && (!mp.manage_bot || !ov.botConfig)) ||
-            (resolved === 'bans_mutes' && ((caps.canBan && !mp.ban) || (caps.canMute && !mp.mute)))
-          );
-          if (needsReload) {
-            renderer.refreshPanel(resolved);
-          } else {
-            renderer.renderOwnerEmergencyBar(ownerNow, ov, ctx.state.ownerSuite);
-            renderer.renderTab(resolved);
+          const activeTag = document.activeElement?.tagName;
+          const isTypingInsideModal = activeTag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && mEl.contains(document.activeElement);
+          if (payload && payload.kind && !isTypingInsideModal) {
+            clearTimeout(syncDebounceTimer);
+            syncDebounceTimer = setTimeout(() => {
+              const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
+              renderer.refreshPanel(curTab, ctx.state.editingRoomId || null, null, true);
+            }, 400);
+          } else if (!isTypingInsideModal) {
+            const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
+            renderer.renderOwnerEmergencyBar(true, ctx.state.adminOverview, ctx.state.ownerSuite);
+            renderer.renderTab(curTab);
           }
         }
       };
@@ -3636,14 +3594,18 @@
       const ctx = createStandaloneContext(opts);
       const renderer = createRenderer(ctx);
       const isOwner = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
+      if (!isOwner) {
+        rootEl.innerHTML = '<div class="form-error" style="margin:24px;">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
+        return Promise.resolve();
+      }
 
       rootEl.innerHTML = `
         <div class="adm-shell-bar">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span style="font-size:20px;">${isOwner ? '👑' : '🎛️'}</span>
+            <span style="font-size:20px;">👑</span>
             <div>
-              <h2 id="standaloneAdminTitle" style="margin:0;font-size:17px;color:#fef3c7;">${isOwner ? 'لوحة التحكم والقيادة الشاملة — شات الاصيل' : 'لوحة التحكم المصغرة — شات الاصيل'}</h2>
-              <div class="muted" style="font-size:12px;">${ctx.escapeHtml(ctx.state.user?.name || ctx.state.user?.displayName || 'الإدارة')} • ${ctx.escapeHtml(ctx.state.user?.email || '')}</div>
+              <h2 id="standaloneAdminTitle" style="margin:0;font-size:17px;color:#fef3c7;">لوحة التحكم والقيادة الشاملة — شات الاصيل</h2>
+              <div class="muted" style="font-size:12px;">${ctx.escapeHtml(ctx.state.user?.name || ctx.state.user?.displayName || 'المالك')} • ${ctx.escapeHtml(ctx.state.user?.email || '')}</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
@@ -3652,18 +3614,16 @@
           </div>
         </div>
         <div class="adm-standalone-tabs" id="standaloneAdminTabsBar">
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="rank_upgrade"><i class="fa-solid fa-user-tie"></i> ترقية الأعضاء</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> بوت المسابقات</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
-          <button type="button" class="adm-tab hidden" data-adm-tab="bot_manager"><i class="fa-solid fa-robot"></i> إدارة البوت</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
-          <button type="button" class="adm-tab v-owner hidden" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="ranks_matrix"><i class="fa-solid fa-crown"></i> الرتب والصلاحيات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="bans_mutes"><i class="fa-solid fa-ban"></i> الحظر والكتم</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="protection"><i class="fa-solid fa-shield-halved"></i> الغرف والحماية</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="members_control"><i class="fa-solid fa-users-gear"></i> الأعضاء والمظهر</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="store_gifts"><i class="fa-solid fa-store"></i> المتجر والهدايا</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="quiz_bot"><i class="fa-solid fa-robot"></i> بوت المسابقات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="welcome_bot"><i class="fa-solid fa-wand-magic-sparkles"></i> البوت الترحيبي</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="ads_manager"><i class="fa-solid fa-rectangle-ad"></i> إدارة الإعلانات</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="audit_log"><i class="fa-solid fa-clipboard-list"></i> السجل والرادار</button>
+          <button type="button" class="adm-tab v-owner" data-adm-tab="owner_tools"><i class="fa-solid fa-database"></i> النسخ والأدوات</button>
         </div>
         <div id="standaloneOwnerEmergencyBar" class="owner-emergency-bar hidden"></div>
         <div id="standaloneAdminBody" class="adm-standalone-body"></div>
@@ -3685,7 +3645,7 @@
         }
       });
 
-      return renderer.refreshPanel(opts.initialTab || (isOwner ? 'ranks_matrix' : 'auto'));
+      return renderer.refreshPanel(opts.initialTab || 'ranks_matrix');
     }
   };
 })();

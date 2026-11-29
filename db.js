@@ -2740,16 +2740,7 @@ function hasUpgradePrivilege(role) {
 }
 
 function hasMiniPanelAccess(role) {
-  if (!role || role === 'guest') return false;
-  if (role === 'site_owner') return true;
-  return (
-    hasPermission(role, 'ban') ||
-    hasPermission(role, 'mute') ||
-    hasPermission(role, 'manage_rooms') ||
-    hasPermission(role, 'manage_ads') ||
-    hasPermission(role, 'manage_bot') ||
-    hasUpgradePrivilege(role)
-  );
+  return role === 'site_owner';
 }
 
 function getRankSortWeight(role) {
@@ -4940,6 +4931,7 @@ function sanitizeRoomForPublic(room) {
     youtube_by_key: String(room.youtube_by_key || ''),
     youtube_by_name: String(room.youtube_by_name || ''),
     youtube_updated_at: String(room.youtube_updated_at || ''),
+    mics_enabled: room.mics_enabled === 0 ? 0 : 1,
     staff: getRoomStaff(room.id)
   };
 }

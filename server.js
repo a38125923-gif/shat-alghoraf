@@ -457,6 +457,11 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
   return signToken({ sid, userId: uid, isGuest: false });
 }
 
+function extractSessionIdFromToken(token) {
+  const p = verifyToken(token);
+  return p && p.sid ? String(p.sid) : '';
+}
+
 function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow = null } = {}) {
   if (!payload) return false;
   if (!payload.sid) return true; // Backward compatibility for pre-existing valid HMAC tokens
@@ -865,9 +870,8 @@ function requireRegistered(req, res, next) {
 
 function requirePanelAccess(req, res, next) {
   const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.banned) return res.status(403).json({ error: 'صلاحية الإدارة مطلوبة.' });
-  if (!db.hasMiniPanelAccess(u.role)) {
-    return res.status(403).json({ error: 'ليست لديك صلاحية دخول لوحة التحكم.' });
+  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    return res.status(403).json({ error: 'لوحة التحكم الشاملة مخصصة لصاحب الموقع (المستوى 15) فقط.' });
   }
   req.authUser = u;
   return next();
@@ -876,8 +880,8 @@ function requirePanelAccess(req, res, next) {
 function requirePanelAccessForScript(req, res, next) {
   const qToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
   const u = resolveAuthFromRequest(req, qToken);
-  if (!u || u.isGuest || u.banned || !db.hasMiniPanelAccess(u.role)) {
-    return res.status(403).type('application/javascript; charset=utf-8').send('/* 403 Forbidden: Admin Access Required */\n');
+  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    return res.status(403).type('application/javascript; charset=utf-8').send('/* 403 Forbidden: Site Owner Access Required */\n');
   }
   req.authUser = u;
   return next();
@@ -885,8 +889,8 @@ function requirePanelAccessForScript(req, res, next) {
 
 function requireAdsAccess(req, res, next) {
   const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.banned || (u.role !== 'site_owner' && !canDo(u.role, 'manage_ads'))) {
-    return res.status(403).json({ error: 'ليست لديك صلاحية إدارة الإعلانات.' });
+  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    return res.status(403).json({ error: 'إدارة الإعلانات مخصصة لصاحب الموقع فقط.' });
   }
   req.authUser = u;
   return next();
@@ -894,8 +898,8 @@ function requireAdsAccess(req, res, next) {
 
 function requireBotAccess(req, res, next) {
   const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.banned || (u.role !== 'site_owner' && !canDo(u.role, 'manage_bot'))) {
-    return res.status(403).json({ error: 'ليست لديك صلاحية إدارة البوت.' });
+  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    return res.status(403).json({ error: 'إدارة البوت مخصصة لصاحب الموقع فقط.' });
   }
   req.authUser = u;
   return next();
@@ -987,6 +991,7 @@ let io = null;
 const userSocketsMap = new Map(); // userKey -> Set<Socket>
 const socketGraceTimers = new Map(); // userKey -> timeout
 const onlinePresenceMap = new Map(); // userKey -> presence entry
+const PRESENCE_GRACE_MS = 10 * 60 * 1000; // 10 minutes (600s) background session grace period
 function emitToUserKey(targetKey, event, payload) {
   if (!io || !targetKey || !event) return;
   const set = userSocketsMap.get(String(targetKey));
@@ -996,6 +1001,15 @@ function emitToUserKey(targetKey, event, payload) {
       sock.emit(event, payload);
     } catch {
       // ignore closed socket
+    }
+  }
+}
+function emitAdminSyncEvent(kind = 'general', detail = {}) {
+  if (!io) return;
+  const payload = { kind, at: Date.now(), ...detail };
+  for (const entry of onlinePresenceMap.values()) {
+    if (entry && entry.role === 'site_owner' && entry.key) {
+      emitToUserKey(entry.key, 'admin_sync', payload);
     }
   }
 }
@@ -1917,7 +1931,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
     await db.flushWrites();
-    return res.json({ token, user: mapped });
+    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Firebase Auth error:', err);
     return res.status(500).json({ error: 'تعذر إتمام المصادقة عبر Firebase.' });
@@ -2005,7 +2019,7 @@ app.post('/api/register', async (req, res) => {
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
     await db.flushWrites();
-    return res.json({ token, user: mapped });
+    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Register error:', err);
     return res.status(500).json({ error: 'تعذر إنشاء الحساب حالياً.' });
@@ -2077,7 +2091,7 @@ app.post('/api/login', async (req, res) => {
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
     await db.flushWrites();
-    return res.json({ token, user: mapped });
+    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Login error:', err);
     return res.status(500).json({ error: 'حدث خطأ أثناء تسجيل الدخول.' });
@@ -2123,7 +2137,7 @@ app.post('/api/guest', async (req, res) => {
     telemetry: { ip, deviceId, fingerprint, userAgent }
   });
   await db.flushWrites();
-  return res.json({ token, user });
+  return res.json({ token, sessionId: extractSessionIdFromToken(token), user });
 });
 
 app.get('/api/me', async (req, res) => {
@@ -2164,7 +2178,8 @@ app.get('/api/me', async (req, res) => {
     }
     await db.flushWrites();
   }
-  return res.json({ user: u, token: nextToken || undefined });
+  const effToken = nextToken || req._authRawToken || '';
+  return res.json({ user: u, token: nextToken || undefined, sessionId: extractSessionIdFromToken(effToken) || payload?.sid || '' });
 });
 
 app.post('/api/logout', async (req, res) => {
@@ -3793,6 +3808,7 @@ app.delete('/api/admin/reports/:id', requirePanelAccess, async (req, res) => {
     targetKey: String(req.params.id)
   });
   await db.flushWrites();
+  emitAdminSyncEvent('report_resolved', { reportId: String(req.params.id) });
   return res.json({ ok: true, reports: db.getReports() });
 });
 
@@ -3810,6 +3826,7 @@ app.post('/api/admin/reports/:id/resolve', requirePanelAccess, async (req, res) 
     targetKey: String(req.params.id)
   });
   await db.flushWrites();
+  emitAdminSyncEvent('report_resolved', { reportId: String(req.params.id) });
   return res.json({ ok: true, reports: db.getReports() });
 });
 
@@ -3947,6 +3964,7 @@ app.post('/api/admin/ranks', requireOwner, async (req, res) => {
   const result = db.createRank(req.body || {});
   if (result.error) return res.status(400).json({ error: result.error });
   if (io) io.emit('ranks', db.getAllRanks());
+  emitAdminSyncEvent('rank_created', { rankKey: result.rank?.key });
   await db.flushWrites();
   return res.json({ rank: result.rank });
 });
@@ -3964,6 +3982,7 @@ app.put('/api/admin/ranks/:key', requireOwner, async (req, res) => {
     }
   }
   if (io) io.emit('ranks', db.getAllRanks());
+  emitAdminSyncEvent('rank_updated', { rankKey: req.params.key });
   await db.flushWrites();
   return res.json({ rank: result.rank });
 });
@@ -3975,6 +3994,7 @@ app.delete('/api/admin/ranks/:key', requireOwner, async (req, res) => {
     syncUserPresence(uid);
   }
   if (io) io.emit('ranks', db.getAllRanks());
+  emitAdminSyncEvent('rank_deleted', { rankKey: req.params.key });
   await db.flushWrites();
   return res.json({ ok: true });
 });
@@ -4118,7 +4138,10 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
   const rm = db.getRoomById(req.params.id);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const isFullRoomAdmin = req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'manage_rooms');
-  if (!isFullRoomAdmin && !db.hasRoomOwnerPermission(rm.id, req.authUser.userId, req.authUser.role, 'style_bg')) {
+  const isDelegatedMgr =
+    db.isRoomManager(rm.id, req.authUser.userId, req.authUser.role) ||
+    db.hasRoomOwnerPermission(rm.id, req.authUser.userId, req.authUser.role, 'style_bg');
+  if (!isFullRoomAdmin && !isDelegatedMgr) {
     return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه الغرفة.' });
   }
   const patch = { ...(req.body || {}) };
@@ -4134,11 +4157,24 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     delete patch.ownerUserId;
     delete patch.ownerPerms;
     delete patch.ownerAllowedRoles;
+    delete patch.minRankPower;
+    delete patch.roomPassword;
+    delete patch.password;
   }
   const updated = db.updateRoom(rm.id, patch);
   const pubRoom = db.sanitizeRoomForPublic(updated);
   if (io && pubRoom) io.to(rm.id).emit('room_updated', pubRoom);
   broadcastRoomsList();
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تعديل إعدادات غرفة',
+    targetKey: rm.id,
+    targetName: updated?.name || rm.name,
+    details: `${updated?.bg_theme || ''}${updated?.mics_enabled === 0 ? ' • مايكات مغلقة' : ''}`
+  });
+  emitAdminSyncEvent('room_updated', { roomId: rm.id });
   await db.flushWrites();
   return res.json({ room: pubRoom });
 });
@@ -4147,11 +4183,13 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
   const rm = db.getRoomById(req.params.id);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const isFullRoomAdmin = req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'manage_rooms');
-  const canStyle = db.hasRoomOwnerPermission(rm.id, req.authUser.userId, req.authUser.role, 'style_bg');
+  const canStyle =
+    db.isRoomManager(rm.id, req.authUser.userId, req.authUser.role) ||
+    db.hasRoomOwnerPermission(rm.id, req.authUser.userId, req.authUser.role, 'style_bg');
   if (!isFullRoomAdmin && !canStyle) {
     return res.status(403).json({ error: 'ليست لديك صلاحية تغيير ستايل أو خلفية هذه الغرفة.' });
   }
-  const { bgTheme, wallpaperUrl, bgCustom, welcomeMessage } = req.body || {};
+  const { bgTheme, wallpaperUrl, bgCustom, welcomeMessage, micsEnabled } = req.body || {};
   if (wallpaperUrl) {
     const chk = validateHttpsOrLocalUrl(wallpaperUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `خلفية الغرفة: ${chk.error}` });
@@ -4160,11 +4198,21 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
     bgTheme,
     wallpaperUrl,
     bgCustom,
-    welcomeMessage
+    welcomeMessage,
+    micsEnabled
   });
   const pubRoom = db.sanitizeRoomForPublic(updated);
   if (io && pubRoom) io.to(rm.id).emit('room_updated', pubRoom);
   broadcastRoomsList();
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تعديل مظهر غرفة',
+    targetKey: rm.id,
+    targetName: updated?.name || rm.name
+  });
+  emitAdminSyncEvent('room_updated', { roomId: rm.id });
   await db.flushWrites();
   return res.json({ ok: true, room: pubRoom });
 });
@@ -4327,6 +4375,7 @@ app.put('/api/admin/users/:id', requirePanelAccess, async (req, res) => {
   db.syncUserStateDoc(refreshedTarget);
   syncUserPresence(target.id);
   await db.flushWrites();
+  emitAdminSyncEvent('user_updated', { userId: target.id });
   return res.json({ user: mapUserRow(refreshedTarget) });
 });
 
@@ -4470,6 +4519,7 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
 
   kickTargetFromPresence(targetKey, { reason: 'تم حظرك من الشات', banned: true });
   await db.flushWrites();
+  emitAdminSyncEvent('ban_added', { targetKey });
   return res.json({ ok: true, bans: db.getAllBans() });
 });
 
@@ -4500,6 +4550,7 @@ app.post('/api/admin/ghost', requirePanelAccess, async (req, res) => {
   });
   syncUserPresence(userId);
   await db.flushWrites();
+  emitAdminSyncEvent('ghost_toggled', { userId });
   return res.json({ ok: true, user: mapUserRow(result.user) });
 });
 
@@ -4509,6 +4560,7 @@ app.delete('/api/admin/users/:id', requireOwner, async (req, res) => {
   if (result.error) return res.status(400).json({ error: result.error });
   kickTargetFromPresence(`user:${uid}`, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: true });
   await db.flushWrites();
+  emitAdminSyncEvent('user_deleted', { userId: uid });
   return res.json({ ok: true });
 });
 
@@ -4518,6 +4570,7 @@ app.delete('/api/admin/ban/:key', requirePanelAccess, async (req, res) => {
   }
   const targetKey = decodeURIComponent(req.params.key);
   db.unbanTarget(targetKey);
+  db.patchUserStateDoc(targetKey, { isBanned: false });
   db.addAdminLog({
     actorKey: req.authUser.key,
     actorName: req.authUser.name,
@@ -4526,6 +4579,7 @@ app.delete('/api/admin/ban/:key', requirePanelAccess, async (req, res) => {
     targetKey,
     targetName: targetKey
   });
+  emitAdminSyncEvent('ban_removed', { targetKey });
   await db.flushWrites();
   return res.json({ ok: true, bans: db.getAllBans() });
 });
@@ -4553,6 +4607,7 @@ app.post('/api/admin/unmute', requirePanelAccess, async (req, res) => {
     targetName: targetKey,
     details: roomId
   });
+  emitAdminSyncEvent('unmuted', { targetKey, roomId });
   await db.flushWrites();
   return res.json({ ok: true, mutes: db.getAllActiveMutes() });
 });
@@ -6051,6 +6106,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       reason: banReasonText
     });
     await db.flushWrites();
+    emitAdminSyncEvent('ban_added', { targetKey: bKey });
     return res.json({ ok: true });
   }
 
@@ -6060,6 +6116,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     if (io) io.emit('settings', pubSettings);
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تحديث إعدادات الحماية والمميزات' });
     await db.flushWrites();
+    emitAdminSyncEvent('settings_updated');
     return res.json({ ok: true, settings: pubSettings });
   }
 
@@ -6094,6 +6151,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       io.emit('frames_catalog', framesCat);
     }
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تحديث مصفوفة الصلاحيات الشاملة' });
+    emitAdminSyncEvent('master_matrix_updated');
     await db.flushWrites();
     return res.json({ ok: true, settings: pubSettings, ranks: ranksNow, framesCatalog: framesCat });
   }
@@ -6494,14 +6552,14 @@ function startPresenceSweeper() {
       const now = Date.now();
       for (const [key, entry] of [...onlinePresenceMap.entries()]) {
         const lastSeen = Number(entry.lastSeenMs || entry.lastHeartbeat || 0);
-        if (lastSeen && now - lastSeen > 75000) {
+        if (lastSeen && now - lastSeen > PRESENCE_GRACE_MS) {
           removeOnlinePresence(key);
         }
       }
     } catch (err) {
       console.error('[PresenceSweeper Error]', err?.message || err);
     }
-  }, 20000);
+  }, 30000);
 }
 
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
@@ -6632,7 +6690,8 @@ app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'كلمة مرور الغرفة غير صحيحة.', requiresPassword: true });
     }
   }
-  const roomState = movePresenceToRoom(entry, roomId, telemetry, Boolean(req.body?.silent));
+  const sameRoomSilent = Boolean(req.body?.silent) || (hadPresence && entry.roomId === roomId);
+  const roomState = movePresenceToRoom(entry, roomId, telemetry, sameRoomSilent);
   await db.flushWrites();
   return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(), onlineUsers: buildGlobalOnlineUsers() });
 });
@@ -7227,6 +7286,7 @@ app.post('/api/chat/mics/admin-mute', requireAuth, async (req, res) => {
     details: `مايك #${targetSlot.slot} (${roomId})`
   });
   await db.flushWrites();
+  emitAdminSyncEvent('mic_action', { roomId, targetKey: targetSlot.holderKey, action: 'admin_mute' });
   return res.json({ ok: true, slots: getPublicMicSlots(roomId) });
 });
 
@@ -7234,11 +7294,15 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.status(400).json({ error: 'الغرفة مطلوبة.' });
-  const isMgr = db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'kick');
+  const isMgr = db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'kick') || canDo(entry.role, 'mute');
   if (!isMgr) return res.status(403).json({ error: 'صلاحية غير كافية.' });
   const slots = ensureRoomMicSlots(roomId);
-  const targetSlot = slots.find((s) => s.slot === Number(req.body?.slot));
-  if (!targetSlot || !targetSlot.holderKey) return res.status(404).json({ error: 'المايك فارغ.' });
+  const reqSlot = Number(req.body?.slot);
+  const reqTargetKey = String(req.body?.targetKey || '').trim();
+  const targetSlot = (Number.isFinite(reqSlot) && reqSlot > 0)
+    ? slots.find((s) => s.slot === reqSlot)
+    : (reqTargetKey ? slots.find((s) => s.holderKey === reqTargetKey) : null);
+  if (!targetSlot || !targetSlot.holderKey) return res.status(404).json({ error: 'العضو غير متواجد على المايك حالياً.' });
   if (targetSlot.holderKey !== entry.key) {
     const check = canModerateWithImmunity(entry, targetSlot.holderKey, { checkImmunePerm: true });
     if (!check.allowed) return res.status(403).json({ error: check.reason });
@@ -7266,6 +7330,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
     targetName: kickedName,
     details: `مايك #${targetSlot.slot} (${roomId})`
   });
+  emitAdminSyncEvent('mic_action', { roomId, targetKey: kickedKey, action: 'kick_mic' });
   await db.flushWrites();
   return res.json({ ok: true, slots: getPublicMicSlots(roomId) });
 });
@@ -7604,6 +7669,7 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
   emitToUserKey(targetKey, 'warning', warnPayload);
   emitRoomNoticeMessage(roomId, `⚠️ وجّه "${entry.name}" تحذيراً إدارياً إلى "${check.info.targetName}": ${cleanReason}`);
   await db.flushWrites();
+  emitAdminSyncEvent('warn_added', { targetKey, roomId });
   return res.json({ ok: true });
 });
 
@@ -7632,6 +7698,7 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
       details: roomId
     });
     await db.flushWrites();
+    emitAdminSyncEvent('unmuted', { targetKey, roomId });
     return res.json({ ok: true });
   }
 
@@ -7667,6 +7734,7 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
     roomId
   });
   await db.flushWrites();
+  emitAdminSyncEvent('muted', { targetKey, roomId, minutes: mins });
   return res.json({ ok: true });
 });
 
@@ -7712,6 +7780,7 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
     `🚪 قام "${entry.name}" بطرد "${check.info.targetName}" من الغرفة${cleanReason ? ` — السبب: ${cleanReason}` : ''}`
   );
   await db.flushWrites();
+  emitAdminSyncEvent('kicked', { targetKey, roomId });
   return res.json({ ok: true });
 });
 
@@ -7741,6 +7810,7 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
       details: rm.name
     });
     await db.flushWrites();
+    emitAdminSyncEvent('room_unbanned', { targetKey, roomId });
     return res.json({ ok: true, roomBans: db.getRoomBans(roomId) });
   }
 
@@ -7786,6 +7856,7 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
   }
   emitRoomNoticeMessage(roomId, `🚫 قام "${entry.name}" بحظر "${check.info.targetName}" من الغرفة.`);
   await db.flushWrites();
+  emitAdminSyncEvent('room_banned', { targetKey, roomId });
   return res.json({ ok: true, roomBans: db.getRoomBans(roomId) });
 });
 
@@ -7832,6 +7903,7 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
   });
   kickTargetFromPresence(targetKey, { reason: 'تم حظرك من الشات', banned: true });
   await db.flushWrites();
+  emitAdminSyncEvent('ban_added', { targetKey, banType });
   return res.json({ ok: true });
 });
 
@@ -7863,6 +7935,7 @@ app.post('/api/mod/ghost', requireAuth, async (req, res) => {
   });
   syncUserPresence(uid);
   await db.flushWrites();
+  emitAdminSyncEvent('ghost_toggled', { userId: uid });
   return res.json({ ok: true, isGhosted: enabled });
 });
 
@@ -7875,6 +7948,7 @@ app.post('/api/mod/delete-account', requireAuth, async (req, res) => {
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'حذف حساب نهائي', targetKey: `user:${uid}` });
   kickTargetFromPresence(`user:${uid}`, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: false });
   await db.flushWrites();
+  emitAdminSyncEvent('user_deleted', { userId: uid });
   return res.json({ ok: true });
 });
 
@@ -7922,6 +7996,7 @@ app.post('/api/mod/set-role', requireAuth, async (req, res) => {
     `🎖️ تم ترقية/تعديل رتبة "${db.getEffectiveName(updated)}" إلى (${rank.icon} ${rank.label}) بواسطة ${entry.name}.`
   );
   await db.flushWrites();
+  emitAdminSyncEvent('user_role_updated', { userId, newRole });
   return res.json({ ok: true });
 });
 
@@ -7946,6 +8021,7 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
     emitToUserKey(resolvedKey, 'session_patch', { name: clean, displayName: clean });
     db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'تغيير اسم زائر', targetKey: resolvedKey, targetName: clean });
     await db.flushWrites();
+    emitAdminSyncEvent('user_renamed', { targetKey: resolvedKey });
     return res.json({ ok: true, name: clean, guest: updatedGuest });
   }
   const uid = Number(userId || resolvedKey.replace('user:', ''));
@@ -7961,6 +8037,7 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'تغيير اسم عضو', targetKey: `user:${uid}`, targetName: clean });
   syncUserPresence(uid);
   await db.flushWrites();
+  emitAdminSyncEvent('user_renamed', { userId: uid });
   return res.json({ ok: true, name: clean });
 });
 
@@ -7982,6 +8059,7 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
     emitToUserKey(resolvedKey, 'session_patch', { avatarUrl: '' });
     db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح صورة زائر', targetKey: resolvedKey });
     await db.flushWrites();
+    emitAdminSyncEvent('avatar_cleared', { targetKey: resolvedKey });
     return res.json({ ok: true });
   }
   const uid = Number(userId || resolvedKey.replace('user:', ''));
@@ -7997,6 +8075,7 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح صورة عضو', targetKey: `user:${uid}`, targetName: db.getEffectiveName(target) });
   syncUserPresence(uid);
   await db.flushWrites();
+  emitAdminSyncEvent('avatar_cleared', { userId: uid });
   return res.json({ ok: true });
 });
 
@@ -8021,6 +8100,7 @@ app.post('/api/mod/give-coins', requireAuth, async (req, res) => {
   });
   syncUserPresence(userId);
   await db.flushWrites();
+  emitAdminSyncEvent('coins_updated', { userId });
   return res.json({ ok: true, coins: updated.coins });
 });
 
@@ -8035,6 +8115,7 @@ app.post('/api/mod/clear-room', requireAuth, async (req, res) => {
     client_msg_id: `room_cleared:${Date.now()}`
   });
   await db.flushWrites();
+  emitAdminSyncEvent('room_cleared', { roomId });
   return res.json({ ok: true });
 });
 
@@ -8042,7 +8123,10 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
   const entry = getPresenceOrAuthEntry(req);
   const rid = String(req.body?.roomId || entry.roomId || 'general');
   const isFullAdmin = entry.role === 'site_owner' || canDo(entry.role, 'manage_rooms');
-  if (!isFullAdmin && !db.hasRoomOwnerPermission(rid, entry.userId, entry.role, 'style_bg')) {
+  const isDelegated =
+    db.isRoomManager(rid, entry.userId, entry.role) ||
+    db.hasRoomOwnerPermission(rid, entry.userId, entry.role, 'style_bg');
+  if (!isFullAdmin && !isDelegated) {
     return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه الغرفة.' });
   }
   const patch = { ...(req.body || {}) };
@@ -8058,13 +8142,25 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
     delete patch.ownerUserId;
     delete patch.ownerPerms;
     delete patch.ownerAllowedRoles;
+    delete patch.minRankPower;
+    delete patch.roomPassword;
+    delete patch.password;
   }
   const updated = db.updateRoom(rid, patch);
   if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const pubRoom = db.sanitizeRoomForPublic(updated);
   if (io && pubRoom) io.to(rid).emit('room_updated', pubRoom);
   broadcastRoomsList();
+  db.addAdminLog({
+    actorKey: entry.key,
+    actorName: entry.name,
+    actorRole: entry.role,
+    action: 'تعديل إعدادات غرفة',
+    targetKey: rid,
+    targetName: updated.name
+  });
   await db.flushWrites();
+  emitAdminSyncEvent('room_updated', { roomId: rid });
   return res.json({ ok: true, room: pubRoom });
 });
 
@@ -8170,7 +8266,8 @@ io.on('connection', (socket) => {
           return;
         }
       }
-      const roomState = movePresenceToRoom(live, roomId, socket.clientTelemetry || {}, Boolean(payload.silent));
+      const hadSameRoom = Boolean(live.roomId && live.roomId === roomId);
+      const roomState = movePresenceToRoom(live, roomId, socket.clientTelemetry || {}, Boolean(payload.silent) || hadSameRoom);
       await db.flushWrites();
       if (typeof ack === 'function') {
         ack({ ok: true, ...roomState, rooms: buildRoomsPayload(), onlineUsers: buildGlobalOnlineUsers() });
@@ -8245,10 +8342,11 @@ io.on('connection', (socket) => {
       const t = setTimeout(() => {
         socketGraceTimers.delete(userKey);
         const cur = onlinePresenceMap.get(userKey);
-        if (!userSocketsMap.has(userKey) && cur && Date.now() - (Number(cur.lastHeartbeat) || 0) > 12000) {
+        const lastActiveMs = Math.max(Number(cur?.lastHeartbeat) || 0, Number(cur?.lastSeenMs) || 0);
+        if (!userSocketsMap.has(userKey) && cur && Date.now() - lastActiveMs >= PRESENCE_GRACE_MS) {
           removeOnlinePresence(userKey);
         }
-      }, 14000);
+      }, PRESENCE_GRACE_MS);
       if (typeof t.unref === 'function') t.unref();
       socketGraceTimers.set(userKey, t);
     }

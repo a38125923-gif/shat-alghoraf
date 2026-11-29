@@ -309,6 +309,22 @@
           )
         );
       }
+      if (session.user?.role === 'site_owner' || session.user?.isSupremeOwner) {
+        const triggerOwnerSync = (colName) => {
+          if (session.active && typeof cb.onAdminSync === 'function') {
+            cb.onAdminSync({ kind: 'firestore_sync', collection: colName, at: Date.now() });
+          }
+        };
+        session.unsubs.push(
+          onSnapshot(collection(fsDb, 'banned_users'), () => triggerOwnerSync('banned_users'), () => {})
+        );
+        session.unsubs.push(
+          onSnapshot(collection(fsDb, 'muted_users'), () => triggerOwnerSync('muted_users'), () => {})
+        );
+        session.unsubs.push(
+          onSnapshot(collection(fsDb, 'reports'), () => triggerOwnerSync('reports'), () => {})
+        );
+      }
       session.firestoreActive = true;
     } catch (err) {
       console.warn('[Firestore Global Listeners] Falling back to HTTP delta sync:', err?.message || err);
@@ -680,6 +696,11 @@
       if (!session.active || !sig || !sig.id || session.seenWebRtcIds.has(sig.id)) return;
       session.seenWebRtcIds.add(sig.id);
       session.callbacks?.onWebRtcSignal?.(sig);
+    });
+
+    sock.on('admin_sync', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onAdminSync?.(payload || {});
     });
 
     return sock;

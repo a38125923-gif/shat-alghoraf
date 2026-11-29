@@ -1,5 +1,6 @@
 (() => {
   const TOKEN_KEY = 'arabic_chat_token_v3';
+  const SESSION_ID_KEY = 'arabic_chat_session_id_v1';
   const ROOM_KEY = 'arabic_chat_room_v3';
   const DEVICE_ID_KEY = 'arabic_chat_device_id_v1';
   const REF_KEY = 'arabic_chat_ref_v1';
@@ -158,8 +159,17 @@
     }
   }
 
-  function persistSessionState(user, token) {
+  function persistSessionState(user, token, sessionId = '') {
     const tok = String(token || state?.token || '').trim();
+    const sid = String(sessionId || state?.sessionId || '').trim();
+    if (sid) {
+      if (state) state.sessionId = sid;
+      try {
+        localStorage.setItem(SESSION_ID_KEY, sid);
+      } catch {
+        // ignore
+      }
+    }
     if (tok) {
       try {
         localStorage.setItem(TOKEN_KEY, tok);
@@ -183,13 +193,14 @@
       }
     }
     if (tok) {
-      writeSessionToIdb({ token: tok, user: user || null, savedAt: Date.now() });
+      writeSessionToIdb({ token: tok, sessionId: sid, user: user || null, savedAt: Date.now() });
     }
   }
 
   function clearPersistedSession() {
     try {
       localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(SESSION_ID_KEY);
       localStorage.removeItem(USER_CACHE_KEY);
     } catch {
       // ignore
@@ -513,12 +524,15 @@
     deviceId: getOrCreateDeviceId(),
     fingerprint: getClientFingerprint(),
     token: localStorage.getItem(TOKEN_KEY) || readSessionCookie() || '',
+    sessionId: localStorage.getItem(SESSION_ID_KEY) || '',
     user: null,
     settings: {},
     ranks: [],
     emojis: [],
     rooms: [],
     currentRoom: null,
+    editingTargetRoom: null,
+    returnToCustomizeFromPreview: false,
     isRoomManager: false,
     canStyleRoom: false,
     messages: [],
@@ -810,6 +824,7 @@
       'X-Client-Fingerprint': state.fingerprint
     };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (state.sessionId) headers['X-Session-Id'] = state.sessionId;
     if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
@@ -1009,11 +1024,11 @@
       const targetPower = Number(getRank(rKey)?.power || 0);
       return targetPower > 1 && targetPower < ownPower;
     });
-    const canUpgrade = ownPower > 1 && (ceiling > 0 || hasAssignableRole);
+    const canUpgrade = ownPower > 1 && (ceiling > 0 || hasAssignableRole || Boolean(p.set_rank));
     const canRooms = Boolean(p.manage_rooms);
     const canAds = Boolean(p.manage_ads);
     const canBot = Boolean(p.manage_bot);
-    const canPanel = canBanMute || canUpgrade || canRooms || canAds || canBot;
+    // "مركز القيادة والإدارة الموحّد" is strictly exclusive to Level 15 Owner (site_owner)
     return {
       isOwner: false,
       canBan,
@@ -1023,7 +1038,7 @@
       canRooms,
       canAds,
       canBot,
-      canPanel
+      canPanel: false
     };
   }
 
@@ -1133,24 +1148,18 @@
         $('dropOwnerSuiteBtn')?.remove();
       }
 
-      if (canPanel) {
+      if (isOwner) {
         if (!$('dropAdminBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.id = 'dropAdminBtn';
           btn.className = 'drop-item';
+          btn.innerHTML = '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة';
           btn.addEventListener('click', () => {
             $('profileDropdown')?.classList.add('hidden');
-            const ownerNow = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
-            openAdminPanel(ownerNow ? 'ranks_matrix' : 'auto');
+            openAdminPanel('ranks_matrix');
           });
           profDrop.insertBefore(btn, dropLogout);
-        }
-        const dropBtn = $('dropAdminBtn');
-        if (dropBtn) {
-          dropBtn.innerHTML = isOwner
-            ? '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> لوحة التحكم'
-            : '<i class="fa-solid fa-sliders" style="color:#38bdf8"></i> لوحة التحكم المصغرة';
         }
       } else {
         $('dropAdminBtn')?.remove();
@@ -1203,7 +1212,7 @@
       }
     }
 
-    // 4) Slide Main Drawer Admin Items
+    // 4) Slide Main Drawer Admin Items (Owner Level 15 only)
     const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
     const drawerLogout = drawerNav?.querySelector('.drawer-item[data-drawer="logout"]');
     const closeMainDrawerLocal = () => {
@@ -1224,30 +1233,20 @@
           });
           drawerNav.insertBefore(btn, drawerLogout);
         }
-      } else {
-        $('drawerOwnerSuiteBtn')?.remove();
-      }
-
-      if (canPanel) {
         if (!$('drawerAdminBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.id = 'drawerAdminBtn';
           btn.className = 'drawer-item';
+          btn.innerHTML = '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة';
           btn.addEventListener('click', () => {
             closeMainDrawerLocal();
-            const ownerNow = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
-            openAdminPanel(ownerNow ? 'ranks_matrix' : 'auto');
+            openAdminPanel('ranks_matrix');
           });
           drawerNav.insertBefore(btn, drawerLogout);
         }
-        const drawerBtn = $('drawerAdminBtn');
-        if (drawerBtn) {
-          drawerBtn.innerHTML = isOwner
-            ? '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> لوحة التحكم'
-            : '<i class="fa-solid fa-sliders" style="color:#38bdf8"></i> لوحة التحكم المصغرة';
-        }
       } else {
+        $('drawerOwnerSuiteBtn')?.remove();
         $('drawerAdminBtn')?.remove();
       }
     }
@@ -1534,14 +1533,16 @@
     return myPower > targetPower;
   }
 
-  function getAssignableRanksForActor() {
-    if (!state.user) return [];
-    const isOwner = state.user.role === 'site_owner';
+  function getAssignableRanksForActor(targetRoom = state.currentRoom) {
+    if (!state.user || state.user.isGuest) return [];
+    const isOwner = state.user.role === 'site_owner' || Boolean(state.user.isSupremeOwner);
     const allRanks = (state.ranks || []).filter((r) => r.key !== 'guest' && r.key !== 'site_owner');
     if (isOwner) {
       return [...allRanks].sort((a, b) => (Number(b.power) || 0) - (Number(a.power) || 0));
     }
     const myRank = getRank(state.user.role);
+    const myPower = Number(myRank?.power || 0);
+    if (myPower <= 1) return [];
     const allowedSet = new Set();
     if (Array.isArray(myRank?.assignable_roles) && myRank.assignable_roles.length > 0) {
       myRank.assignable_roles.forEach((k) => {
@@ -1554,17 +1555,17 @@
       });
     }
     const isRoomOwner = Boolean(
-      state.currentRoom?.owner_user_id &&
+      targetRoom?.owner_user_id &&
       state.user?.userId &&
-      Number(state.currentRoom.owner_user_id) === Number(state.user.userId)
+      Number(targetRoom.owner_user_id) === Number(state.user.userId)
     );
-    if (isRoomOwner && state.currentRoom?.owner_perms?.assign_roles && Array.isArray(state.currentRoom.owner_allowed_roles)) {
-      state.currentRoom.owner_allowed_roles.forEach((k) => {
+    if (isRoomOwner && targetRoom?.owner_perms?.assign_roles && Array.isArray(targetRoom.owner_allowed_roles)) {
+      targetRoom.owner_allowed_roles.forEach((k) => {
         if (k) allowedSet.add(String(k));
       });
     }
     return allRanks
-      .filter((r) => allowedSet.has(r.key))
+      .filter((r) => allowedSet.has(r.key) && Number(r.power) > 1 && Number(r.power) < myPower)
       .sort((a, b) => (Number(b.power) || 0) - (Number(a.power) || 0));
   }
 
@@ -2353,14 +2354,31 @@
     document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !wallOn);
   }
 
+  function canManageSpecificRoom(room) {
+    if (!room || !state.user || state.user.isGuest) return false;
+    if (state.user.role === 'site_owner' || Boolean(state.user.isSupremeOwner)) return true;
+    if (hasPerm('manage_rooms')) return true;
+    if (state.user.userId && room.owner_user_id && Number(room.owner_user_id) === Number(state.user.userId)) {
+      return room.owner_perms?.style_bg !== false;
+    }
+    if (room.id && state.currentRoom?.id === room.id && (state.isRoomManager || state.canStyleRoom)) {
+      return true;
+    }
+    return false;
+  }
+
   function renderRoomBanner() {
     const r = state.currentRoom;
     if (!r) return;
-    $('roomBannerName').textContent = `${r.name}${r.is_frozen ? ' ❄️' : ''}`;
+    const roomTitle = `${r.name}${r.is_frozen ? ' ❄️' : ''}`;
+    $('roomBannerName').textContent = roomTitle;
+    if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = roomTitle;
     $('roomBannerDesc').textContent = r.description || '';
     $('roomBannerImg').src = r.image_url || DEFAULT_ROOM_SVG;
     $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
-    $('roomSettingsBtn')?.classList.toggle('hidden', !(state.isRoomManager || state.canStyleRoom));
+    const canManageCurRoom = canManageSpecificRoom(r);
+    $('roomSettingsBtn')?.classList.toggle('hidden', !canManageCurRoom);
+    $('topRoomGearBtn')?.classList.toggle('hidden', !canManageCurRoom);
 
     const pinnedBar = $('pinnedRoyalBanner');
     if (pinnedBar) {
@@ -3748,6 +3766,10 @@
     if (id === 'quickUserModal' || id === 'customizeModal') {
       stopProfileMusic();
     }
+    if (id === 'quickUserModal' && state.returnToCustomizeFromPreview) {
+      state.returnToCustomizeFromPreview = false;
+      openModal('customizeModal');
+    }
   }
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -3787,15 +3809,16 @@
     if (!u.nameAnim && liveMatch?.nameAnim) u.nameAnim = liveMatch.nameAnim;
     if (!u.nameAnimSpeed && liveMatch?.nameAnimSpeed) u.nameAnimSpeed = liveMatch.nameAnimSpeed;
 
+    const isSelfPreview = Boolean(opts?.isSelfPreview);
     const isMe = state.user && u.key === state.user.key;
-    if (isMe && !state.user?.isGuest) {
+    if (isMe && !state.user?.isGuest && !isSelfPreview) {
       openCustomizeModal('info');
       return;
     }
 
     const isReg = u.key && String(u.key).startsWith('user:');
     const targetUserId = isReg ? Number(String(u.key).replace('user:', '')) : null;
-    const isOwner = state.user?.role === 'site_owner';
+    const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
     const isSupremeOwnerActor = Boolean(
       state.user &&
       state.user.role === 'site_owner' &&
@@ -3805,7 +3828,7 @@
       u.role === 'site_owner' ||
       u.isSupremeOwner ||
       String(u.email || '').toLowerCase() === 'a38125923@gmail.com';
-    const canSupremeManageMedia = Boolean(isSupremeOwnerActor && !isTargetOwner && targetUserId);
+    const canSupremeManageMedia = Boolean(!isSelfPreview && isSupremeOwnerActor && !isTargetOwner && targetUserId);
     const isTargetOwnerGalaxy = isTargetOwner && isOwnerGalaxyVisualEnabled();
     const isBotTarget =
       Boolean(u.isVirtual) ||
@@ -3818,17 +3841,19 @@
       Number(state.currentRoom.owner_user_id) === Number(state.user.userId)
     );
     const roomOwnerPerms = state.currentRoom?.owner_perms || { style_bg: true, kick: true, room_ban: true, assign_roles: false };
-    const allowedByImmunity = !isMe && !isBotTarget && !isTargetOwner && canManageTargetUser(u);
+    const allowedByImmunity = !isSelfPreview && !isMe && !isBotTarget && !isTargetOwner && canManageTargetUser(u);
+    const canMuteAction = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('mute'));
     const canMod = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('mute') || hasPerm('kick') || hasPerm('clear_room') || hasPerm('set_rank') || hasPerm('access_panel'));
     const canBan = allowedByImmunity && (isOwner || hasPerm('ban'));
     const canKick = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('kick') || (isRoomOwnerSelf && roomOwnerPerms.kick !== false));
-    const canRoomBan = allowedByImmunity && (isOwner || hasPerm('ban') || (isRoomOwnerSelf && roomOwnerPerms.room_ban !== false));
+    const canRoomBan = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('ban') || (isRoomOwnerSelf && roomOwnerPerms.room_ban !== false));
+    const canMicKick = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('kick') || hasPerm('mute'));
     const canClearRoom = allowedByImmunity && (isOwner || state.isRoomManager || hasPerm('clear_room'));
     const canRank = Boolean(targetUserId) && allowedByImmunity && (isOwner || getMiniPanelCapabilities(state.user).canUpgrade || (isRoomOwnerSelf && Boolean(roomOwnerPerms.assign_roles)));
     const canGiveCoins = Boolean(targetUserId) && (isOwner || (allowedByImmunity && hasPerm('give_coins')));
-    const showAdminTab = Boolean(allowedByImmunity && (canMod || canBan || canKick || canRoomBan || canClearRoom || canRank || canGiveCoins || isOwner));
-    const canGift = !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
-    const canPmTarget = !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+    const showAdminTab = Boolean(!isSelfPreview && allowedByImmunity && (canMod || canBan || canKick || canRoomBan || canClearRoom || canRank || canGiveCoins || isOwner));
+    const canGift = !isSelfPreview && !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
+    const canPmTarget = !isSelfPreview && !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
     const allowProfLikes = isFeatureEnabled('feat_profile_likes');
     const allowProfRating = isFeatureEnabled('feat_profile_rating');
     const allowProfMusic = isFeatureEnabled('feat_profile_music');
@@ -3864,7 +3889,7 @@
       return `<div class="info-kv-row"><span><i class="fa-solid fa-tag"></i> ${escapeHtml(fld.label)}</span><strong>${escapeHtml(val || 'غير محدد')}</strong></div>`;
     }).join('');
 
-    const assignableRanks = canRank ? getAssignableRanksForActor() : [];
+    const assignableRanks = canRank ? getAssignableRanksForActor(state.currentRoom) : [];
     const currentRoleObj = getRank(u.role);
     const rankSelectOptionsHtml = canRank
       ? [
@@ -3872,10 +3897,18 @@
           ...assignableRanks
         ].map((r) => `<option value="${escapeHtml(r.key)}" ${r.key === u.role ? 'selected' : ''}>${r.icon && r.icon !== '⭐' ? `${escapeHtml(r.icon)} ` : ''}${escapeHtml(r.label)}</option>`).join('')
       : '';
+    const targetMicSlot = (state.mics || []).find((m) => m && m.holderKey === u.key);
+    const showBottomModBar = !isSelfPreview && (canMuteAction || canKick || canRoomBan || canBan || canMicKick || (canRank && assignableRanks.length > 0));
 
     $('quickUserBody').innerHTML = `
       <div class="profile-luxury-card ${escapeHtml(bgEffectClass)}${isTargetOwnerGalaxy ? ' owner-black-gold-theme owner-galaxy-theme' : ''}">
         <div class="${isTargetOwnerGalaxy ? 'owner-cosmic-bg-layer' : 'profile-bg-effect-layer'}"></div>
+        ${isSelfPreview ? `
+          <div class="qu-self-preview-pill">
+            <span><i class="fa-solid fa-eye"></i> معاينة بطاقتك كما تظهر للزوار</span>
+            <button type="button" id="quBackToCustomizeBtn" class="btn-secondary btn-xs">العودة للتعديل</button>
+          </div>
+        ` : ''}
         <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(u.coverUrl)}');background-size:cover;background-position:center;width:100%;` : ''}">
           ${isTargetOwnerGalaxy ? '<div class="owner-cosmic-cover-vortex" aria-hidden="true"></div>' : ''}
           ${u.coverUrl ? `<img src="${escapeHtml(u.coverUrl)}" class="profile-cover-img" alt="" />` : ''}
@@ -3931,16 +3964,18 @@
               <span class="mini-music-eq" aria-hidden="true"><i></i><i></i><i></i></span>
               <span class="mini-music-label">${escapeHtml(musicLabel)}</span>
             </div>` : ''}
-          ${allowProfRating && isReg ? `
+          ${allowProfRating && isReg && !isSelfPreview ? `
             <div class="qu-star-rating-row" id="quStarRatingRow" title="قيّم هذا العضو">
               ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-rate-btn" data-star="${n}"><i class="fa-solid fa-star"></i></button>`).join('')}
             </div>` : ''}
-          <div class="qu-quick-action-strip">
-            <button type="button" class="btn-secondary btn-xs" id="quMentionBtn"><i class="fa-solid fa-bullhorn"></i> نداء</button>
-            ${canPmTarget ? '<button type="button" class="btn-primary btn-xs" id="quPmBtn"><i class="fa-solid fa-envelope"></i> رسالة</button>' : ''}
-            ${allowProfFriends && !isMe && !state.user?.isGuest && isReg ? '<button type="button" class="btn-secondary btn-xs" id="quFriendBtn"><i class="fa-solid fa-user-plus"></i> صداقة</button>' : ''}
-            ${canGift ? '<button type="button" class="btn-primary btn-xs" style="background:#db2777" id="quGiftBtn"><i class="fa-solid fa-gift"></i> هدية</button>' : ''}
-          </div>
+          ${!isSelfPreview ? `
+            <div class="qu-quick-action-strip">
+              <button type="button" class="btn-secondary btn-xs" id="quMentionBtn"><i class="fa-solid fa-bullhorn"></i> نداء</button>
+              ${canPmTarget ? '<button type="button" class="btn-primary btn-xs" id="quPmBtn"><i class="fa-solid fa-envelope"></i> رسالة</button>' : ''}
+              ${allowProfFriends && !isMe && !state.user?.isGuest && isReg ? '<button type="button" class="btn-secondary btn-xs" id="quFriendBtn"><i class="fa-solid fa-user-plus"></i> صداقة</button>' : ''}
+              ${canGift ? '<button type="button" class="btn-primary btn-xs" style="background:#db2777" id="quGiftBtn"><i class="fa-solid fa-gift"></i> هدية</button>' : ''}
+            </div>
+          ` : ''}
         </div>
 
         <div class="profile-lower-dark-stage">
@@ -4061,10 +4096,30 @@
             </div>
           </div>
         </div>
+
+        ${showBottomModBar ? `
+          <div class="qu-bottom-admin-bar" id="quBottomAdminBar">
+            <div class="qu-bottom-admin-head"><i class="fa-solid fa-shield-halved"></i> إجراءات الإدارة السريعة</div>
+            <div class="qu-bottom-mod-grid">
+              ${canMuteAction ? '<button type="button" class="qu-mod-action-btn is-mute" id="quBottomMuteBtn"><i class="fa-solid fa-volume-xmark"></i><span>كتم</span></button>' : ''}
+              ${canMuteAction ? '<button type="button" class="qu-mod-action-btn is-unmute" id="quBottomUnmuteBtn"><i class="fa-solid fa-volume-high"></i><span>فك الكتم</span></button>' : ''}
+              ${canKick ? '<button type="button" class="qu-mod-action-btn is-kick" id="quBottomKickBtn"><i class="fa-solid fa-door-open"></i><span>طرد من الغرفة</span></button>' : ''}
+              ${canRoomBan ? '<button type="button" class="qu-mod-action-btn is-kick" id="quBottomRoomBanBtn"><i class="fa-solid fa-door-closed"></i><span>حظر من الغرفة</span></button>' : ''}
+              ${canBan ? '<button type="button" class="qu-mod-action-btn is-ban" id="quBottomBanBtn"><i class="fa-solid fa-ban"></i><span>حظر</span></button>' : ''}
+              ${canMicKick ? `<button type="button" class="qu-mod-action-btn is-mic" id="quBottomMicKickBtn" ${targetMicSlot ? '' : 'disabled'}><i class="fa-solid fa-microphone-slash"></i><span>${targetMicSlot ? `إنزال من المايك #${targetMicSlot.slot}` : 'إنزال من المايك'}</span></button>` : ''}
+            </div>
+            ${canRank && assignableRanks.length > 0 ? `
+              <div class="qu-bottom-rank-row">
+                <select id="quBottomRankSelect">${rankSelectOptionsHtml}</select>
+                <button type="button" id="quBottomRankSaveBtn" class="btn-primary btn-xs"><i class="fa-solid fa-angles-up"></i> ترقية</button>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
       </div>
     `;
 
-    if (isReg && !isMe) {
+    if (isReg && !isMe && !isSelfPreview) {
       api('/api/profile/interact', {
         method: 'POST',
         body: { targetKey: u.key, visit: true }
@@ -4084,6 +4139,7 @@
     }
 
     $('quHeroCloseBtn')?.addEventListener('click', () => closeModal('quickUserModal'));
+    $('quBackToCustomizeBtn')?.addEventListener('click', () => closeModal('quickUserModal'));
     $('quCoverPreviewToggleBtn')?.addEventListener('click', () => {
       const hero = $('quCoverHero');
       const card = document.querySelector('#quickUserModal .profile-luxury-card');
@@ -4119,6 +4175,18 @@
     });
 
     $('quLikeBtn')?.addEventListener('click', async () => {
+      if (isSelfPreview) {
+        const btn = $('quLikeBtn');
+        const likesEl = $('quLikesCount');
+        const nextLiked = !btn?.classList.contains('is-liked');
+        btn?.classList.toggle('is-liked', nextLiked);
+        if (likesEl) {
+          const base = Number(u.likesCount || 0);
+          likesEl.textContent = String(nextLiked ? base + 1 : base);
+        }
+        showToast('👍 هكذا يتفاعل الزوار مع زر الإعجاب في ملفك.');
+        return;
+      }
       try {
         const res = await api('/api/profile/interact', { method: 'POST', body: { targetKey: u.key, like: true } });
         const upd = res?.user || res?.target;
@@ -4130,6 +4198,7 @@
             if (match) match.likesCount = upd.likesCount;
           });
         }
+        $('quLikeBtn')?.classList.add('is-liked');
         showToast('👍 تم تسجيل إعجابك بالملف!');
       } catch (err) {
         showToast(err.message, true);
@@ -4222,19 +4291,92 @@
       $('quInlineBoxConfirmBtn')?.addEventListener('click', () => onConfirm(inlineBox, closeInlineBox));
     };
 
-    $('quInlineRankSaveBtn')?.addEventListener('click', async () => {
-      if (!targetUserId) return;
-      const newRole = $('quInlineRankSelect')?.value;
-      if (!newRole) return;
+    const executeRankUpgrade = async (newRole) => {
+      if (!targetUserId || !newRole) return;
       try {
         await api('/api/mod/set-role', { method: 'POST', body: { userId: targetUserId, newRole, roomId: state.currentRoom?.id } });
         u.role = newRole;
         const rk = getRank(newRole);
+        u.level = Math.max(1, Number(rk.power) || Number(u.level) || 1);
+        if ($('quInlineRankSelect')) $('quInlineRankSelect').value = newRole;
+        if ($('quBottomRankSelect')) $('quBottomRankSelect').value = newRole;
+        patchUserInLists({ ...u, role: newRole, level: u.level });
         if ($('quHeaderNameRow')) $('quHeaderNameRow').innerHTML = `${roleBadgeHTML(newRole, true)} ${formatNameHTML(u)}`;
         if ($('quHeaderRoleSub')) {
-          $('quHeaderRoleSub').innerHTML = `${escapeHtml(rk.label)} ${u.vipFamily ? `• <i class="fa-solid fa-crown"></i> ${escapeHtml(u.vipFamily)}` : ''}`;
+          $('quHeaderRoleSub').innerHTML = `${escapeHtml(rk.label)} • المستوى ${u.level} ${u.vipFamily ? `• <i class="fa-solid fa-crown"></i> ${escapeHtml(u.vipFamily)}` : ''}`;
         }
+        renderRoomUsers();
         showToast(`تم حفظ رتبة "${u.name}" إلى ${rk.label}`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    $('quInlineRankSaveBtn')?.addEventListener('click', () => executeRankUpgrade($('quInlineRankSelect')?.value));
+    $('quBottomRankSaveBtn')?.addEventListener('click', () => executeRankUpgrade($('quBottomRankSelect')?.value));
+
+    const executeMuteAction = async (unmute) => {
+      try {
+        await api('/api/mod/mute', {
+          method: 'POST',
+          body: unmute ? { targetKey: u.key, unmute: true, roomId: state.currentRoom?.id } : { targetKey: u.key, minutes: 15, roomId: state.currentRoom?.id }
+        });
+        showToast(unmute ? `تم فك الكتم عن ${u.name}.` : `تم كتم ${u.name} مؤقتاً (15 دقيقة).`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    const executeKickAction = async () => {
+      try {
+        await api('/api/mod/kick', { method: 'POST', body: { targetKey: u.key, roomId: state.currentRoom?.id } });
+        showToast(`تم طرد ${u.name} من الغرفة.`);
+        closeModal('quickUserModal');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    const executeRoomBanAction = async () => {
+      try {
+        await api('/api/mod/room-ban', { method: 'POST', body: { roomId: state.currentRoom?.id, targetKey: u.key } });
+        showToast(`تم حظر ${u.name} من الغرفة بنجاح.`);
+        closeModal('quickUserModal');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    $('quBottomMuteBtn')?.addEventListener('click', () => executeMuteAction(false));
+    $('quBottomUnmuteBtn')?.addEventListener('click', () => executeMuteAction(true));
+    $('quBottomKickBtn')?.addEventListener('click', executeKickAction);
+    $('quBottomRoomBanBtn')?.addEventListener('click', executeRoomBanAction);
+    $('quBottomBanBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/mod/ban', { method: 'POST', body: { targetKey: u.key, banType: 'ban' } });
+        showToast('تم حظر العضو نهائياً.');
+        closeModal('quickUserModal');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    $('quBottomMicKickBtn')?.addEventListener('click', async () => {
+      const slotObj = (state.mics || []).find((m) => m && m.holderKey === u.key);
+      try {
+        const res = await api('/api/chat/mics/kick', {
+          method: 'POST',
+          body: { roomId: state.currentRoom?.id, slot: slotObj?.slot, targetKey: u.key }
+        });
+        if (Array.isArray(res?.slots)) {
+          state.mics = res.slots;
+          renderMics();
+        }
+        const btn = $('quBottomMicKickBtn');
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-microphone-slash"></i><span>تم الإنزال</span>';
+        }
+        showToast(`تم إنزال ${u.name} من المايك.`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -4249,43 +4391,10 @@
       }
     });
 
-    $('quMuteBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/mute', { method: 'POST', body: { targetKey: u.key, minutes: 15, roomId: state.currentRoom?.id } });
-        showToast(`تم كتم ${u.name} مؤقتاً (15 دقيقة).`);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-
-    $('quUnmuteBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/mute', { method: 'POST', body: { targetKey: u.key, unmute: true, roomId: state.currentRoom?.id } });
-        showToast(`تم فك الكتم عن ${u.name}.`);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-
-    $('quKickBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/kick', { method: 'POST', body: { targetKey: u.key, roomId: state.currentRoom?.id } });
-        showToast(`تم طرد ${u.name} من الغرفة.`);
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-
-    $('quRoomBanBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/room-ban', { method: 'POST', body: { roomId: state.currentRoom?.id, targetKey: u.key } });
-        showToast(`تم حظر ${u.name} من الغرفة بنجاح.`);
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    $('quMuteBtn')?.addEventListener('click', () => executeMuteAction(false));
+    $('quUnmuteBtn')?.addEventListener('click', () => executeMuteAction(true));
+    $('quKickBtn')?.addEventListener('click', executeKickAction);
+    $('quRoomBanBtn')?.addEventListener('click', executeRoomBanAction);
 
     $('quClearRoomBtn')?.addEventListener('click', () => {
       showInlinePrompt({
@@ -6128,19 +6237,33 @@
       titleEl.innerHTML = '<i class="fa-solid fa-door-open"></i> قائمة الغرف';
       bodyEl.innerHTML = state.rooms.map((r) => `
         <div class="admin-list-card" data-drawer-room-id="${escapeHtml(r.id)}">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;" alt="" />
-            <div>
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;flex-shrink:0;" alt="" />
+            <div style="min-width:0;">
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
               <div class="muted">${escapeHtml(r.description || '')}</div>
               <div class="muted">👥 ${r.onlineCount || 0} متواجد • 🔥 ${r.activity_points || 0} تفاعل</div>
             </div>
           </div>
-          <button type="button" class="btn-primary btn-xs join-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}">
-            ${state.currentRoom?.id === r.id ? 'الحالية ✓' : 'دخول'}
-          </button>
+          <div class="drawer-room-actions">
+            ${canManageSpecificRoom(r) ? `<button type="button" class="edit-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}" title="تعديل إعدادات الغرفة"><i class="fa-solid fa-pen"></i></button>` : ''}
+            <button type="button" class="btn-primary btn-xs join-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}">
+              ${state.currentRoom?.id === r.id ? 'الحالية ✓' : 'دخول'}
+            </button>
+          </div>
         </div>
       `).join('') || '<div class="muted">لا توجد غرف متاحة.</div>';
+
+      bodyEl.querySelectorAll('.edit-rm-drawer-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const rid = btn.dataset.roomId;
+          const rm = (state.rooms || []).find((r) => r.id === rid);
+          if (!rm) return;
+          closeSlideSheetDrawer();
+          openRoomSettingsModal(rm);
+        });
+      });
 
       bodyEl.querySelectorAll('.join-rm-drawer-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -6500,17 +6623,56 @@
     openSlideSheetDrawer('rooms');
   }
 
+  function syncRoomWpPreview(url) {
+    const clean = String(url || '').trim();
+    if ($('rmSettingsWpUrl')) $('rmSettingsWpUrl').value = clean;
+    if ($('rmSettingsWpPreviewImg')) {
+      $('rmSettingsWpPreviewImg').src = clean || DEFAULT_ROOM_SVG;
+      $('rmSettingsWpPreviewImg').classList.toggle('hidden', !clean);
+    }
+    if ($('rmSettingsWpPlaceholder')) {
+      $('rmSettingsWpPlaceholder').classList.toggle('hidden', Boolean(clean));
+    }
+  }
+
+  function openRoomSettingsModal(targetRoom = null) {
+    const r = (targetRoom && targetRoom.id ? targetRoom : null) || state.currentRoom;
+    if (!r) return;
+    const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+    const isFullAdmin = isOwner || hasPerm('manage_rooms');
+    if (!canManageSpecificRoom(r)) {
+      return showToast('ليست لديك صلاحية لتعديل إعدادات هذه الغرفة.', true);
+    }
+    state.editingTargetRoom = r;
+    if ($('rmSettingsName')) $('rmSettingsName').value = r.name || '';
+    if ($('rmSettingsDesc')) $('rmSettingsDesc').value = r.description || '';
+    if ($('rmSettingsTheme')) $('rmSettingsTheme').value = r.bg_theme || 'classic_light';
+    if ($('rmSettingsWelcome')) $('rmSettingsWelcome').value = r.welcome_message || '';
+    if ($('rmSettingsPass')) $('rmSettingsPass').value = '';
+    if ($('rmSettingsMicsEnabled')) {
+      $('rmSettingsMicsEnabled').checked = Number(r.mics_enabled) !== 0 && r.mics_enabled !== false;
+    }
+    syncRoomWpPreview(r.wallpaper_url || '');
+
+    $('rmSettingsNameWrap')?.classList.toggle('hidden', !isFullAdmin);
+    $('rmSettingsDescWrap')?.classList.toggle('hidden', !isFullAdmin);
+    $('rmSettingsPassGroup')?.classList.toggle('hidden', !isFullAdmin);
+    $('rmSettingsMicsWrap')?.classList.remove('hidden');
+    $('rmSettingsAdvancedBtn')?.classList.toggle('hidden', !isOwner);
+    openModal('roomSettingsModal');
+  }
+
   // ==========================================
-  // PROTECTED ADMIN / OWNER SCRIPT LOADER
+  // PROTECTED OWNER CONTROL PANEL SCRIPT LOADER (LEVEL 15 ONLY)
   // ==========================================
   function ensureAdminPanelScriptLoaded() {
     if (window.AsilAdminPanel) return Promise.resolve(window.AsilAdminPanel);
     if (!state.token || !state.user || state.user.isGuest) {
-      return Promise.reject(new Error('لوحة التحكم متاحة للمصرح لهم فقط.'));
+      return Promise.reject(new Error('لوحة التحكم حصرية للمالك الأعلى (المستوى 15) فقط.'));
     }
     const caps = getMiniPanelCapabilities(state.user);
-    if (!caps.canPanel) {
-      return Promise.reject(new Error('لوحة التحكم غير متاحة لرتبتك.'));
+    if (!caps.isOwner || !caps.canPanel) {
+      return Promise.reject(new Error('مركز القيادة والإدارة حصري للمالك (المستوى 15) فقط.'));
     }
     return new Promise((resolve, reject) => {
       const existing = document.getElementById('asilAdminPanelScript');
@@ -6529,18 +6691,16 @@
     });
   }
 
-  async function openAdminPanel(rawTab = 'auto', preselectRoomId = null, subOverride = null) {
+  async function openAdminPanel(rawTab = 'ranks_matrix', preselectRoomId = null, subOverride = null) {
     ensureAdminUiMounted();
     if (!state.user || state.user.isGuest) {
-      return showToast('لوحة التحكم غير متاحة لرتبتك.', true);
+      return showToast('مركز القيادة والإدارة حصري للمالك فقط.', true);
     }
     const caps = getMiniPanelCapabilities(state.user);
-    if (!caps.canPanel) {
-      return showToast('لوحة التحكم غير متاحة لرتبتك.', true);
+    if (!caps.isOwner || !caps.canPanel) {
+      return showToast('مركز القيادة والإدارة حصري للمالك الأعلى (المستوى 15) فقط.', true);
     }
-    const effectiveTab = (!rawTab || rawTab === 'auto')
-      ? (caps.isOwner ? 'ranks_matrix' : 'auto')
-      : rawTab;
+    const effectiveTab = (!rawTab || rawTab === 'auto') ? 'ranks_matrix' : rawTab;
     try {
       const panel = await ensureAdminPanelScriptLoaded();
       const ctx = {
@@ -6772,15 +6932,18 @@
           state.user = state.user ? { ...state.user, ...patch } : patch;
           patchUserInLists(state.user);
           window.AsilRealtime?.updateUser(state.user);
-          if (state.user && state.token) persistSessionState(state.user, state.token);
+          if (state.user && state.token) persistSessionState(state.user, state.token, state.sessionId);
           renderUserIdentity();
           renderRoomUsers();
+          renderRoomBanner();
+          ensureAdminUiMounted();
         },
         onRoomPermissions(perms) {
           if (!perms) return;
           state.isRoomManager = Boolean(perms.isRoomManager);
           state.canStyleRoom = Boolean(perms.canStyleRoom || perms.isRoomManager);
-          $('roomSettingsBtn')?.classList.toggle('hidden', !(state.isRoomManager || state.canStyleRoom));
+          renderRoomBanner();
+          ensureAdminUiMounted();
         },
         onMessages(msgs, meta) {
           if (!meta || meta.roomId !== state.currentRoom?.id || !Array.isArray(msgs)) return;
@@ -6978,6 +7141,11 @@
           renderUserIdentity();
           renderRoomUsers();
           renderAllMessages();
+          renderRoomBanner();
+          ensureAdminUiMounted();
+        },
+        onAdminSync(payload) {
+          window.__asilAdminPanelSync?.(payload);
         },
         onSettings(settings) {
           applySiteSettings(settings);
@@ -7154,7 +7322,8 @@
     $('authBackToChatBtn')?.classList.add('hidden');
     state.user = user;
     state.token = token;
-    persistSessionState(user, token);
+    if (opts?.sessionId) state.sessionId = String(opts.sessionId);
+    persistSessionState(user, token, state.sessionId);
     $('authView').classList.add('hidden');
     $('appView').classList.remove('hidden');
     connectRealtime(targetInitialRoom);
@@ -7182,6 +7351,7 @@
     state.adminScriptLoadedToken = '';
     state.user = null;
     state.token = '';
+    state.sessionId = '';
     state.guestRegisterReturnToChat = false;
     $('authBackToChatBtn')?.classList.add('hidden');
     if (!opts?.keepBanOverlay) hideBanBlockedScreen();
@@ -7303,7 +7473,7 @@
           method: 'POST',
           body: { identifier: $('loginIdentifier').value, password: $('loginPassword').value }
         });
-        enterApp(res.user, res.token, { freshLogin: true });
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
         $('authError').textContent = err.message;
         $('authError').classList.remove('hidden');
@@ -7319,7 +7489,7 @@
           body: { username: $('regUsername').value, email: $('regEmail').value, password: $('regPassword').value, invitedBy }
         });
         localStorage.removeItem(REF_KEY);
-        enterApp(res.user, res.token, { freshLogin: true });
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
         $('authError').textContent = err.message;
         $('authError').classList.remove('hidden');
@@ -7343,7 +7513,7 @@
         if (res?.user?.key) {
           localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify({ key: res.user.key, name: res.user.name }));
         }
-        enterApp(res.user, res.token, { freshLogin: true });
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
         $('authError').textContent = err.message;
         $('authError').classList.remove('hidden');
@@ -7578,56 +7748,27 @@
 
     // Room switch, Dedicated Room Settings Modal (Full Admin + Delegated Room Owners), Night Atmosphere toggle & YouTube
     $('switchRoomsBtn')?.addEventListener('click', openRoomsModal);
-
-    function syncRoomWpPreview(url) {
-      const clean = String(url || '').trim();
-      if ($('rmSettingsWpUrl')) $('rmSettingsWpUrl').value = clean;
-      if ($('rmSettingsWpPreviewImg')) {
-        $('rmSettingsWpPreviewImg').src = clean || DEFAULT_ROOM_SVG;
-        $('rmSettingsWpPreviewImg').classList.toggle('hidden', !clean);
-      }
-      if ($('rmSettingsWpPlaceholder')) {
-        $('rmSettingsWpPlaceholder').classList.toggle('hidden', Boolean(clean));
-      }
-    }
-
-    function openRoomSettingsModal() {
-      const r = state.currentRoom;
-      if (!r) return;
-      const isFullAdmin = state.user?.role === 'site_owner' || hasPerm('manage_rooms');
-      if (!isFullAdmin && !state.canStyleRoom) {
-        return showToast('ليست لديك صلاحية لتعديل نمط هذه الغرفة.', true);
-      }
-      if ($('rmSettingsName')) $('rmSettingsName').value = r.name || '';
-      if ($('rmSettingsDesc')) $('rmSettingsDesc').value = r.description || '';
-      if ($('rmSettingsTheme')) $('rmSettingsTheme').value = r.bg_theme || 'classic_light';
-      if ($('rmSettingsWelcome')) $('rmSettingsWelcome').value = r.welcome_message || '';
-      if ($('rmSettingsPass')) $('rmSettingsPass').value = '';
-      if ($('rmSettingsMicsEnabled')) $('rmSettingsMicsEnabled').checked = r.mics_enabled !== false;
-      syncRoomWpPreview(r.wallpaper_url || '');
-
-      $('rmSettingsNameWrap')?.classList.toggle('hidden', !isFullAdmin);
-      $('rmSettingsDescWrap')?.classList.toggle('hidden', !isFullAdmin);
-      $('rmSettingsPassGroup')?.classList.toggle('hidden', !isFullAdmin);
-      $('rmSettingsMicsWrap')?.classList.toggle('hidden', !isFullAdmin);
-      $('rmSettingsAdvancedBtn')?.classList.toggle('hidden', !isFullAdmin);
-      openModal('roomSettingsModal');
-    }
-
-    $('roomSettingsBtn')?.addEventListener('click', openRoomSettingsModal);
+    $('topRoomNameBtn')?.addEventListener('click', openRoomsModal);
+    $('topRoomGearBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openRoomSettingsModal(state.currentRoom);
+    });
+    $('roomSettingsBtn')?.addEventListener('click', () => openRoomSettingsModal(state.currentRoom));
     $('rmSettingsAdvancedBtn')?.addEventListener('click', () => {
+      const targetId = state.editingTargetRoom?.id || state.currentRoom?.id || null;
       closeModal('roomSettingsModal');
-      openAdminPanel('rooms', state.currentRoom?.id || null);
+      openAdminPanel('rooms', targetId);
     });
     $('rmSettingsWpUploadBtn')?.addEventListener('click', () => $('rmSettingsWpFile')?.click());
     $('rmSettingsWpClearBtn')?.addEventListener('click', () => syncRoomWpPreview(''));
     $('rmSettingsWpFile')?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
-      if (!file || !state.currentRoom) return;
+      const r = state.editingTargetRoom || state.currentRoom;
+      if (!file || !r) return;
       try {
         const fd = new FormData();
         fd.append('file', file);
-        const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(state.currentRoom.id)}`, {
+        const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(r.id)}`, {
           method: 'POST',
           body: fd
         });
@@ -7639,47 +7780,44 @@
       e.target.value = '';
     });
     $('rmSettingsSaveBtn')?.addEventListener('click', async () => {
-      const r = state.currentRoom;
+      const r = state.editingTargetRoom || state.currentRoom;
       if (!r) return;
-      const isFullAdmin = state.user?.role === 'site_owner' || hasPerm('manage_rooms');
+      const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+      const isFullAdmin = isOwner || hasPerm('manage_rooms');
       const bgTheme = $('rmSettingsTheme')?.value || 'classic_light';
       const welcomeMessage = $('rmSettingsWelcome')?.value?.trim() || '';
       const wallpaperUrl = $('rmSettingsWpUrl')?.value?.trim() || '';
+      const micsEnabled = $('rmSettingsMicsEnabled')?.checked !== false;
+      const body = {
+        bgTheme,
+        welcomeMessage,
+        wallpaperUrl,
+        micsEnabled
+      };
+      if (isFullAdmin) {
+        body.name = $('rmSettingsName')?.value?.trim() || r.name;
+        body.description = $('rmSettingsDesc')?.value?.trim() || '';
+        body.password = $('rmSettingsPass')?.value || '';
+      }
       try {
-        let res = null;
-        if (isFullAdmin) {
-          res = await api(`/api/admin/rooms/${encodeURIComponent(r.id)}`, {
-            method: 'PUT',
-            body: {
-              name: $('rmSettingsName')?.value?.trim() || r.name,
-              description: $('rmSettingsDesc')?.value?.trim() || '',
-              bgTheme,
-              welcomeMessage,
-              wallpaperUrl,
-              password: $('rmSettingsPass')?.value || '',
-              micsEnabled: $('rmSettingsMicsEnabled')?.checked !== false
-            }
-          });
-        } else {
-          res = await api(`/api/rooms/${encodeURIComponent(r.id)}/style`, {
-            method: 'PUT',
-            body: {
-              bgTheme,
-              welcomeMessage,
-              wallpaperUrl
-            }
-          });
-        }
+        const res = await api(`/api/admin/rooms/${encodeURIComponent(r.id)}`, {
+          method: 'PUT',
+          body
+        });
         if (res?.room) {
-          state.currentRoom = { ...state.currentRoom, ...res.room };
-          const idx = (state.rooms || []).findIndex((x) => x.id === state.currentRoom.id);
+          const idx = (state.rooms || []).findIndex((x) => x.id === res.room.id);
           if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...res.room };
-          renderRoomBanner();
-          renderAllMessages();
+          if (state.currentRoom?.id === res.room.id) {
+            state.currentRoom = { ...state.currentRoom, ...res.room };
+            renderRoomBanner();
+            renderAllMessages();
+            renderMics();
+          }
           syncLocalMirror();
         }
+        state.editingTargetRoom = null;
         closeModal('roomSettingsModal');
-        showToast('تم حفظ نمط وخلفية الغرفة وتطبيقها بنجاح.');
+        showToast('تم حفظ إعدادات الغرفة وتطبيقها بنجاح.');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -7961,18 +8099,41 @@
       switchCustomizeTab('appearance');
       setTimeout(() => $('custProfileMusicSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
     });
-    $('custCoverPreviewToggleBtn')?.addEventListener('click', () => {
-      const hero = $('custCoverHero');
-      const card = document.querySelector('#customizeModal .profile-luxury-card');
-      if (!hero) return;
-      const clean = hero.classList.toggle('cover-preview-clean');
-      card?.classList.toggle('profile-card-preview-mode', clean);
-      const btn = $('custCoverPreviewToggleBtn');
-      if (btn) {
-        btn.classList.toggle('active', clean);
-        btn.innerHTML = clean ? '<i class="fa-solid fa-eye-slash"></i>' : '<i class="fa-solid fa-eye"></i>';
-      }
-      showToast(clean ? 'وضع المعاينة الكاملة للغلاف والبطاقة مفعّل' : 'تمت العودة لوضع تعديل الملف الشخصي');
+    $('custCoverPreviewToggleBtn')?.addEventListener('click', async () => {
+      if (!state.user) return;
+      const u = state.user;
+      const previewUser = {
+        ...u,
+        displayName: $('custDisplayName')?.value?.trim() || u.displayName || u.name,
+        name: $('custDisplayName')?.value?.trim() || u.name || u.displayName,
+        vipFamily: $('custVipFamily') ? $('custVipFamily').value.trim() : (u.vipFamily || ''),
+        statusText: $('custStatusInput') ? $('custStatusInput').value.trim() : (u.statusText || ''),
+        bio: $('custBioInput') ? $('custBioInput').value.trim() : (u.bio || ''),
+        age: $('custAgeInput')?.value ? Number($('custAgeInput').value) : (u.age || 0),
+        gender: $('custGenderSelect')?.value || u.gender || '',
+        country: $('custCountryInput')?.value?.trim() || u.country || '',
+        allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : u.allowCalls !== false,
+        allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : u.allowPm !== false,
+        nameColor: $('custNameColor')?.value || u.nameColor,
+        textColor: $('custTextColor')?.value || u.textColor,
+        nameBgColor: $('custNameBgColor')?.dataset.cleared === '1' ? '' : ($('custNameBgColor')?.value || u.nameBgColor || ''),
+        neonColor: $('custNeonColor')?.dataset.cleared === '1' ? '' : ($('custNeonColor')?.value || u.neonColor || ''),
+        fontFamily: $('custFontFamily')?.value || u.fontFamily || 'Cairo',
+        fontStyle: $('custFontStyle')?.value || u.fontStyle || 'Normal',
+        nameFontStyle: $('custNameFontStyle')?.value || u.nameFontStyle || 'Normal',
+        fontSize: $('custFontSize') ? Number($('custFontSize').value) : (u.fontSize || 14),
+        nameFontSize: $('custNameFontSize') ? Number($('custNameFontSize').value) : (u.nameFontSize || 14),
+        nameStyleMode: state.nameStyleMode || u.nameStyleMode || 'solid',
+        nameGradient: $('custNameGradient')?.value || u.nameGradient || 'gold_royal',
+        nameAnim: $('custNameAnim')?.value || u.nameAnim || 'none',
+        nameAnimSpeed: $('custNameAnimSpeed')?.value || u.nameAnimSpeed || 'normal',
+        vipWings: $('custVipWingsToggle') ? Boolean($('custVipWingsToggle').checked) : Boolean(u.vipWings),
+        avatarUrl: state.pendingAvatarDataUrl !== undefined ? state.pendingAvatarDataUrl : (u.avatarUrl || ''),
+        coverUrl: state.pendingCoverDataUrl !== undefined ? state.pendingCoverDataUrl : (u.coverUrl || '')
+      };
+      state.returnToCustomizeFromPreview = true;
+      $('customizeModal')?.classList.add('hidden');
+      await openQuickUserModal(previewUser, { isSelfPreview: true });
     });
     $('nameStyleSubTabs')?.querySelectorAll('.sub-pill-tab').forEach((b) => {
       b.addEventListener('click', () => switchNameStyleTab(b.dataset.namestyleTab));
@@ -8523,9 +8684,12 @@
     refreshLucideIcons();
 
     const idbSess = await readSessionFromIdb();
+    if (!state.sessionId && idbSess?.sessionId) {
+      state.sessionId = String(idbSess.sessionId);
+    }
     if (!state.token && idbSess?.token) {
       state.token = idbSess.token;
-      persistSessionState(idbSess.user || null, state.token);
+      persistSessionState(idbSess.user || null, state.token, state.sessionId);
     }
 
     let cachedUser = null;
@@ -8558,7 +8722,7 @@
         const me = await api('/api/me');
         if (me?.user) {
           const effectiveToken = me.token || state.token;
-          enterApp(me.user, effectiveToken);
+          enterApp(me.user, effectiveToken, { sessionId: me.sessionId || state.sessionId });
           return true;
         }
       } catch (err) {

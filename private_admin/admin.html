@@ -76,13 +76,13 @@
 <body>
   <div class="adm-page-wrap">
     <div id="admLoginGate" class="adm-gate-box hidden">
-      <h2><i class="fa-solid fa-crown" style="color:#F59E0B;"></i> تسجيل دخول لوحة التحكم</h2>
-      <p class="muted" style="margin:0;font-size:13px;text-align:center;">الوصول مخصص للمالك والمشرفين المصرح لهم فقط.</p>
+      <h2><i class="fa-solid fa-crown" style="color:#F59E0B;"></i> مركز القيادة والإدارة الموحّد</h2>
+      <p class="muted" style="margin:0;font-size:13px;text-align:center;">الوصول مخصص لصاحب الموقع (المستوى 15) فقط.</p>
       <div id="admGateError" class="form-error hidden"></div>
       <form id="admGateForm" style="display:flex;flex-direction:column;gap:10px;">
         <input type="text" id="admGateUser" placeholder="اسم المستخدم أو البريد الإلكتروني" required />
         <input type="password" id="admGatePass" placeholder="كلمة المرور" required />
-        <button type="submit" class="btn-primary">دخول إلى لوحة التحكم</button>
+        <button type="submit" class="btn-primary">دخول إلى مركز القيادة</button>
       </form>
       <button type="button" id="admGoogleBtn" class="btn-secondary" style="display:flex;align-items:center;justify-content:center;gap:8px;">
         <i class="fa-brands fa-google"></i> تسجيل الدخول عبر Google
@@ -153,7 +153,11 @@
           const meData = await meRes.json().catch(() => ({}));
           if (!meRes.ok || !meData.user || meData.user.isGuest) {
             localStorage.removeItem(TOKEN_KEY);
-            showGate(meData.error || 'يرجى تسجيل الدخول بحساب إداري.');
+            showGate(meData.error || 'يرجى تسجيل الدخول بحساب المالك (المستوى 15).');
+            return;
+          }
+          if (meData.user.role !== 'site_owner' && !meData.user.isSupremeOwner) {
+            showGate('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.');
             return;
           }
           await loadAdminPanelScript(meData.token || token);
