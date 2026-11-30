@@ -527,6 +527,16 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    match /custom_frames/{frameId} {
+      allow get, list: if isSignedIn() && isNotBanned();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /gifts_catalog/{giftId} {
+      allow get, list: if isSignedIn() && isNotBanned();
+      allow create, update, delete: if isAdmin();
+    }
+
     match /store_items/{itemId} {
       allow get, list: if isSignedIn() && isNotBanned();
       allow create, update, delete: if isAdmin();

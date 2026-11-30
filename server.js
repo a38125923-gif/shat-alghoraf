@@ -1603,6 +1603,7 @@ function upsertOnlinePresence(authUser, telemetry = {}, roomId = null, extra = {
   if (entry.roomId) broadcastRoomUsers(entry.roomId);
   broadcastGlobalOnlineUsers();
   broadcastRoomsList();
+  scheduleBroadcastPersistentMembers();
   return entry;
 }
 
@@ -1621,6 +1622,7 @@ function removeOnlinePresence(targetKey) {
   }
   broadcastGlobalOnlineUsers();
   broadcastRoomsList();
+  scheduleBroadcastPersistentMembers();
 }
 
 function broadcastRoomUsers(roomId) {
@@ -1666,6 +1668,33 @@ function broadcastGlobalOnlineUsers() {
       }
     }
   }
+}
+
+let persistentMembersBroadcastTimer = null;
+function broadcastPersistentMembers() {
+  if (!io) return;
+  const publicList = buildPersistentMembersList(false);
+  const ownerList = buildPersistentMembersList(true);
+  for (const [key, sockSet] of userSocketsMap.entries()) {
+    const entry = onlinePresenceMap.get(key);
+    const list = isViewerSupremeOwner(entry) ? ownerList : publicList;
+    for (const sock of sockSet) {
+      try {
+        sock.emit('persistent_members', list);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function scheduleBroadcastPersistentMembers() {
+  if (!io || persistentMembersBroadcastTimer) return;
+  persistentMembersBroadcastTimer = setTimeout(() => {
+    persistentMembersBroadcastTimer = null;
+    broadcastPersistentMembers();
+  }, 250);
+  if (typeof persistentMembersBroadcastTimer.unref === 'function') persistentMembersBroadcastTimer.unref();
 }
 
 function broadcastRoomsList() {
@@ -1732,6 +1761,7 @@ function syncUserPresence(userId) {
   emitToUserKey(mapped.key, 'session_patch', mapped);
   broadcastGlobalOnlineUsers();
   broadcastRoomsList();
+  scheduleBroadcastPersistentMembers();
 }
 
 function syncUserAcrossSockets(_ioUnused, userId) {
@@ -2035,6 +2065,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
     await db.flushWrites();
+    scheduleBroadcastPersistentMembers();
     return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Firebase Auth error:', err);
@@ -2123,6 +2154,7 @@ app.post('/api/register', async (req, res) => {
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
     await db.flushWrites();
+    scheduleBroadcastPersistentMembers();
     return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Register error:', err);
@@ -2315,14 +2347,19 @@ app.get('/api/emojis', (_req, res) => {
 app.get('/api/settings/public', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
   const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
-  const webApiKey = String(process.env.FIREBASE_WEB_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
+  const webApiKey = String(
+    process.env.FIREBASE_WEB_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      db.FIREBASE_WEB_CONFIG?.apiKey ||
+      ''
+  ).trim();
   const firebaseWebConfig = webApiKey
     ? {
         apiKey: webApiKey,
         authDomain: String(process.env.FIREBASE_AUTH_DOMAIN || `${db.FIREBASE_PROJECT_ID}.firebaseapp.com`),
         projectId: db.FIREBASE_PROJECT_ID,
         firestoreDatabaseId: db.FIRESTORE_DATABASE_ID,
-        appId: String(process.env.FIREBASE_WEB_APP_ID || '')
+        appId: String(process.env.FIREBASE_WEB_APP_ID || db.FIREBASE_WEB_CONFIG?.appId || '')
       }
     : {
         projectId: db.FIREBASE_PROJECT_ID,
@@ -2470,9 +2507,25 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
     return res.status(403).json({ error: 'إرسال الصور والملفات في الدردشة مقيّد حالياً لرتبة أعلى.' });
   }
   return next();
-}, uploadImage.single('file'), (req, res) => {
+}, uploadImage.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
-  return res.json({ url: `/uploads/images/${req.file.filename}` });
+  let finalUrl = `/uploads/images/${req.file.filename}`;
+  try {
+    const buf = await fs.promises.readFile(req.file.path);
+    if (buf.length > 0 && buf.length <= 720 * 1024) {
+      const mediaId = `chatimg_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const ok = await db.saveProfileMedia(mediaId, {
+        mimeType: req.file.mimetype || 'image/jpeg',
+        dataBase64: buf.toString('base64'),
+        kind: 'chat_image',
+        userId: req.authUser.userId || null
+      });
+      if (ok) finalUrl = `/api/profile-media/${mediaId}`;
+    }
+  } catch {
+    // fallback to disk url
+  }
+  return res.json({ url: finalUrl });
 });
 
 app.post('/api/upload/audio', requireAuth, (req, res, next) => {
@@ -2483,9 +2536,25 @@ app.post('/api/upload/audio', requireAuth, (req, res, next) => {
     return res.status(403).json({ error: 'إرسال الملفات الصوتية مقيّد حالياً لرتبة أعلى.' });
   }
   return next();
-}, uploadAudio.single('file'), (req, res) => {
+}, uploadAudio.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
-  return res.json({ url: `/uploads/audio/${req.file.filename}` });
+  let finalUrl = `/uploads/audio/${req.file.filename}`;
+  try {
+    const buf = await fs.promises.readFile(req.file.path);
+    if (buf.length > 0 && buf.length <= 720 * 1024) {
+      const mediaId = `chataudio_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const ok = await db.saveProfileMedia(mediaId, {
+        mimeType: req.file.mimetype || 'audio/webm',
+        dataBase64: buf.toString('base64'),
+        kind: 'chat_audio',
+        userId: req.authUser.userId || null
+      });
+      if (ok) finalUrl = `/api/profile-media/${mediaId}`;
+    }
+  } catch {
+    // fallback to disk url
+  }
+  return res.json({ url: finalUrl });
 });
 
 app.post('/api/upload/wallpaper', requireRegistered, (req, res, next) => {
@@ -3911,15 +3980,18 @@ app.put('/api/admin/gifts', requireOwner, async (req, res) => {
   const list = Array.isArray(req.body?.gifts) ? req.body.gifts : [];
   if (!list.length) return res.status(400).json({ error: 'قائمة الهدايا لا يمكن أن تكون فارغة.' });
   const updated = db.updateGiftsCatalog(list);
+  if (updated?.error) return res.status(400).json({ error: updated.error });
+  const giftsList = Array.isArray(updated?.gifts) ? updated.gifts : db.getGiftsCatalog();
   db.addAdminLog({
     actorKey: req.authUser.key,
     actorName: req.authUser.name,
     actorRole: req.authUser.role,
     action: 'تحديث قائمة الهدايا',
-    details: `${updated.length} هدية`
+    details: `${giftsList.length} هدية`
   });
+  if (io) io.emit('gifts_catalog', giftsList);
   await db.flushWrites();
-  return res.json({ ok: true, gifts: updated });
+  return res.json({ ok: true, gifts: giftsList });
 });
 
 app.delete('/api/admin/reports/:id', requirePanelAccess, async (req, res) => {
@@ -7012,7 +7084,6 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     ? upsertOnlinePresence(req.authUser, telemetry, existingEntry.roomId || '')
     : upsertOnlinePresence(req.authUser, telemetry, '');
   const joined = movePresenceToRoom(entry, targetRoomId, telemetry, Boolean(existingEntry && existingEntry.roomId === targetRoomId));
-  await db.flushWrites();
 
   const freshUser = req.authUser.isGuest
     ? req.authUser
@@ -8901,6 +8972,25 @@ async function start() {
     onEmojisChanged(emojis) {
       if (!io) return;
       io.emit('emojis', emojis || db.getAllCustomEmojis());
+    },
+    onFramesChanged() {
+      if (!io) return;
+      io.emit('frames_catalog', getEffectiveFramesCatalog());
+    },
+    onGiftsChanged(gifts) {
+      if (!io) return;
+      io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+    },
+    onUsersChanged() {
+      scheduleBroadcastPersistentMembers();
+    },
+    onRanksChanged(ranks) {
+      if (!io) return;
+      io.emit('ranks', ranks || db.getAllRanks());
+    },
+    onSettingsChanged(settings) {
+      if (!io) return;
+      io.emit('settings', db.getPublicSiteSettings(settings));
     }
   });
 

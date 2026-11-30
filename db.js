@@ -6,7 +6,9 @@ const {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   setDoc,
   deleteDoc,
   writeBatch,
@@ -831,7 +833,8 @@ function buildOrganizedJsonBuckets() {
     'settings.json': {
       updatedAt: nowIso(),
       siteSettings: store.siteSettings,
-      customFrames: Array.from(store.customFramesById.values())
+      customFrames: Array.from(store.customFramesById.values()),
+      giftsCatalog: getGiftsCatalog()
     },
     'rooms.json': {
       updatedAt: nowIso(),
@@ -978,8 +981,15 @@ function hydrateMissingStoreFromOrganizedJson({ hasSiteSettings = false } = {}) 
   }
   if (Array.isArray(settingsJson?.customFrames) && store.customFramesById.size === 0) {
     for (const cf of settingsJson.customFrames) {
-      if (cf?.id) store.customFramesById.set(String(cf.id), cf);
+      const norm = normalizeCustomFrameDoc(cf?.id, cf);
+      if (norm) store.customFramesById.set(norm.id, norm);
     }
+  }
+  if (Array.isArray(settingsJson?.giftsCatalog) && store.giftsCatalogById.size === 0) {
+    settingsJson.giftsCatalog.forEach((gf, idx) => {
+      const norm = normalizeGiftCatalogDoc(gf?.id, gf, idx);
+      if (norm) store.giftsCatalogById.set(norm.id, norm);
+    });
   }
 
   const roomsJson = readJsonFileSafe('rooms.json');
@@ -1212,7 +1222,7 @@ function createFirestoreDriver() {
   fsMode = 'client';
 }
 
-async function fsGetAll(colName) {
+async function fsGetAll(colName, { fromServer = false } = {}) {
   if (fsMode === 'sqlite') {
     const rows = sqliteDb.prepare('SELECT doc_id, data FROM kv_docs WHERE col = ?').all(String(colName));
     return rows.map((r) => ({ id: r.doc_id, data: JSON.parse(r.data) }));
@@ -1221,11 +1231,20 @@ async function fsGetAll(colName) {
     const snap = await fsAdminDb.collection(colName).get();
     return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
   }
-  const snap = await getDocs(collection(fsClientDb, colName));
+  const colRef = collection(fsClientDb, colName);
+  if (fromServer) {
+    try {
+      const snap = await getDocsFromServer(colRef);
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    } catch {
+      // Fallback to default getDocs if server-forced read hits transient transport error
+    }
+  }
+  const snap = await getDocs(colRef);
   return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
 }
 
-async function fsGetDoc(colName, docId) {
+async function fsGetDoc(colName, docId, { fromServer = false } = {}) {
   if (fsMode === 'sqlite') {
     const row = sqliteDb
       .prepare('SELECT data FROM kv_docs WHERE col = ? AND doc_id = ?')
@@ -1236,7 +1255,16 @@ async function fsGetDoc(colName, docId) {
     const snap = await fsAdminDb.collection(colName).doc(String(docId)).get();
     return snap.exists ? snap.data() : null;
   }
-  const snap = await getDoc(doc(collection(fsClientDb, colName), String(docId)));
+  const docRef = doc(collection(fsClientDb, colName), String(docId));
+  if (fromServer) {
+    try {
+      const snap = await getDocFromServer(docRef);
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      // Fallback to default getDoc if server-forced read hits transient transport error
+    }
+  }
+  const snap = await getDoc(docRef);
   return snap.exists() ? snap.data() : null;
 }
 
@@ -1424,6 +1452,7 @@ const store = {
   bannedDevicesById: new Map(),
   customEmojisById: new Map(),
   customFramesById: new Map(),
+  giftsCatalogById: new Map(),
   privateMessagesById: new Map(),
   friendshipsByKey: new Map(),
   wallPostsById: new Map(),
@@ -1731,11 +1760,15 @@ function normalizeRankDoc(docId, data) {
   const key = String(data.key || docId);
   const canonicalDef = DEFAULT_RANKS.find((r) => r.key === key);
   let power = Number(data.power);
-  if (Number.isNaN(power)) power = canonicalDef ? canonicalDef.power : 2;
-  if (key === 'site_owner') power = 15;
-  else if (key === 'guest') power = 1;
-  else if (canonicalDef) power = canonicalDef.power;
-  else power = Math.max(1, Math.min(14, power > 15 ? Math.round((power / 100) * 14) : power));
+  if (key === 'site_owner') {
+    power = 15;
+  } else if (key === 'guest') {
+    power = 1;
+  } else if (!Number.isFinite(power) || power < 1) {
+    power = canonicalDef ? canonicalDef.power : 2;
+  } else if (power > 15) {
+    power = Math.max(1, Math.min(14, Math.round((power / 100) * 14)));
+  }
 
   const fallbackPerms = (pName, defaultVal = 0) => {
     if (data[`perm_${pName}`] !== undefined) return data[`perm_${pName}`] ? 1 : 0;
@@ -1763,18 +1796,15 @@ function normalizeRankDoc(docId, data) {
   const permDeleteMsg = isOwner ? 1 : (data.perm_delete_msg !== undefined ? (data.perm_delete_msg ? 1 : 0) : fallbackPerms('delete_msg', data.perm_clear_room ? 1 : 0));
   const permClearRoom = isOwner ? 1 : (data.perm_clear_room !== undefined ? (data.perm_clear_room ? 1 : 0) : permDeleteMsg);
 
-  const rawIcon =
+  const resolvedIcon =
     data.icon !== undefined
       ? String(data.icon)
       : canonicalDef && canonicalDef.icon !== undefined
         ? String(canonicalDef.icon)
         : '⭐';
-  const resolvedIcon = key === 'member' && rawIcon === '⭐' ? '' : rawIcon;
 
   const resolvedLabel =
-    key === 'guest'
-      ? 'زائر'
-      : sanitizePlainText(data.label || canonicalDef?.label || docId, 32) || String(canonicalDef?.label || docId);
+    sanitizePlainText(data.label || canonicalDef?.label || docId, 32) || String(canonicalDef?.label || docId);
 
   const obj = {
     key,
@@ -1978,14 +2008,42 @@ function attachRealtimeListeners() {
             id: 1
           };
           siteChanged = true;
-        } else if (ch.id === 'store_frames_catalog' && ch.type !== 'removed') {
-          loadCustomFramesCatalogFromDoc(ch.data);
-        } else if (ch.id === 'gifts_catalog' && ch.type !== 'removed') {
-          loadCustomGiftsCatalogFromDoc(ch.data);
         }
       }
       if (initialSettingsReady && siteChanged && hooks.onSettingsChanged) hooks.onSettingsChanged(getSiteSettings());
       initialSettingsReady = true;
+    })
+  );
+
+  let initialFramesReady = false;
+  unsubscribers.push(
+    fsListen('custom_frames', (changes) => {
+      for (const ch of changes) {
+        if (ch.type === 'removed') {
+          store.customFramesById.delete(String(ch.id));
+        } else {
+          const norm = normalizeCustomFrameDoc(ch.id, ch.data || {});
+          if (norm) store.customFramesById.set(norm.id, norm);
+        }
+      }
+      if (initialFramesReady && hooks.onFramesChanged) hooks.onFramesChanged(getAllCustomFrames());
+      initialFramesReady = true;
+    })
+  );
+
+  let initialGiftsReady = false;
+  unsubscribers.push(
+    fsListen('gifts_catalog', (changes) => {
+      for (const ch of changes) {
+        if (ch.type === 'removed') {
+          store.giftsCatalogById.delete(String(ch.id));
+        } else {
+          const norm = normalizeGiftCatalogDoc(ch.id, ch.data || {}, store.giftsCatalogById.size);
+          if (norm) store.giftsCatalogById.set(norm.id, norm);
+        }
+      }
+      if (initialGiftsReady && hooks.onGiftsChanged) hooks.onGiftsChanged(getGiftsCatalog());
+      initialGiftsReady = true;
     })
   );
 
@@ -2266,28 +2324,30 @@ async function init(eventHooks = {}) {
 
     const fetchAllCollections = () =>
       Promise.all([
-        fsGetAll('users'),
-        fsGetAll('ranks'),
-        fsGetAll('settings'),
-        fsGetAll('rooms'),
-        fsGetAll('room_staff'),
-        fsGetAll('messages'),
-        fsGetAll('custom_emojis'),
-        fsGetAll('banned_users'),
-        fsGetAll('muted_users'),
-        fsGetAll('bans'),
-        fsGetAll('mutes'),
-        fsGetAll('private_messages'),
-        fsGetAll('friendships'),
-        fsGetAll('wall_posts'),
-        fsGetAll('reports'),
-        fsGetAll('notifications'),
-        fsGetAll('counters'),
-        fsGetAll('user_sessions'),
-        fsGetAll('admin_secrets'),
-        fsGetAll('scheduled_messages'),
-        fsGetAll('staff_activity'),
-        fsGetAll('banned_devices')
+        fsGetAll('users', { fromServer: true }),
+        fsGetAll('ranks', { fromServer: true }),
+        fsGetAll('settings', { fromServer: true }),
+        fsGetAll('rooms', { fromServer: true }),
+        fsGetAll('room_staff', { fromServer: true }),
+        fsGetAll('messages', { fromServer: true }),
+        fsGetAll('custom_emojis', { fromServer: true }),
+        fsGetAll('banned_users', { fromServer: true }),
+        fsGetAll('muted_users', { fromServer: true }),
+        fsGetAll('bans', { fromServer: true }),
+        fsGetAll('mutes', { fromServer: true }),
+        fsGetAll('private_messages', { fromServer: true }),
+        fsGetAll('friendships', { fromServer: true }),
+        fsGetAll('wall_posts', { fromServer: true }),
+        fsGetAll('reports', { fromServer: true }),
+        fsGetAll('notifications', { fromServer: true }),
+        fsGetAll('counters', { fromServer: true }),
+        fsGetAll('user_sessions', { fromServer: true }),
+        fsGetAll('admin_secrets', { fromServer: true }),
+        fsGetAll('scheduled_messages', { fromServer: true }),
+        fsGetAll('staff_activity', { fromServer: true }),
+        fsGetAll('banned_devices', { fromServer: true }),
+        fsGetAll('custom_frames', { fromServer: true }),
+        fsGetAll('gifts_catalog', { fromServer: true })
       ]);
 
     let loadedCollections;
@@ -2328,7 +2388,9 @@ async function init(eventHooks = {}) {
       adminSecretsDocs,
       scheduledMsgDocs,
       staffActivityDocs,
-      bannedDevicesDocs
+      bannedDevicesDocs,
+      customFramesDocs,
+      giftsCatalogDocs
     ] = loadedCollections;
 
     for (const c of counterDocs) {
@@ -2351,8 +2413,9 @@ async function init(eventHooks = {}) {
     }
 
     let hasSiteSettingsDoc = false;
-    let shouldMigrateSiteName = false;
     let shouldStripKeyFromPublicSiteDoc = false;
+    let legacyFramesDocData = null;
+    let legacyGiftsDocData = null;
     for (const d of settingsDocs) {
       if (d.id === 'site') {
         hasSiteSettingsDoc = true;
@@ -2360,18 +2423,61 @@ async function init(eventHooks = {}) {
         if (d.data && String(d.data.welcome_bot_gemini_key || '').trim()) {
           shouldStripKeyFromPublicSiteDoc = true;
         }
-        if (!store.siteSettings.site_name || store.siteSettings.site_name === 'شات الغرف المباشر') {
-          store.siteSettings.site_name = DEFAULT_SITE_SETTINGS.site_name;
-          shouldMigrateSiteName = true;
-        }
       } else if (d.id === 'store_frames_catalog') {
-        loadCustomFramesCatalogFromDoc(d.data);
+        legacyFramesDocData = d.data;
       } else if (d.id === 'gifts_catalog') {
-        loadCustomGiftsCatalogFromDoc(d.data);
+        legacyGiftsDocData = d.data;
       } else if (d.id === 'connectivity_probe' || d.id === 'probe_1') {
         enqueueDelete('settings', d.id);
       }
     }
+
+    // Separate documents for custom_frames (never store monolithic arrays in one document)
+    for (const d of customFramesDocs || []) {
+      const norm = normalizeCustomFrameDoc(d.id, d.data || {});
+      if (norm) store.customFramesById.set(norm.id, norm);
+    }
+    if ((customFramesDocs || []).length === 0 && legacyFramesDocData) {
+      loadCustomFramesCatalogFromDoc(legacyFramesDocData);
+      if (store.customFramesById.size > 0) {
+        await fsBatchSet(
+          'custom_frames',
+          Array.from(store.customFramesById.values()).map((cf) => ({ docId: cf.id, data: cf, merge: false }))
+        );
+      }
+      enqueueDelete('settings', 'store_frames_catalog');
+    }
+
+    // Separate documents for gifts_catalog (Zero-Reset: seed GIFT_CATALOG only when empty on server)
+    (giftsCatalogDocs || []).forEach((d, idx) => {
+      const norm = normalizeGiftCatalogDoc(d.id, d.data || {}, idx);
+      if (norm) store.giftsCatalogById.set(norm.id, norm);
+    });
+    if ((giftsCatalogDocs || []).length === 0) {
+      if (legacyGiftsDocData && Array.isArray(legacyGiftsDocData.items) && legacyGiftsDocData.items.length > 0) {
+        loadCustomGiftsCatalogFromDoc(legacyGiftsDocData);
+        if (store.giftsCatalogById.size > 0) {
+          await fsBatchSet(
+            'gifts_catalog',
+            Array.from(store.giftsCatalogById.values()).map((g) => ({ docId: g.id, data: g, merge: false }))
+          );
+        }
+        enqueueDelete('settings', 'gifts_catalog');
+      } else {
+        const giftSeedBatch = [];
+        GIFT_CATALOG.forEach((g, idx) => {
+          const norm = normalizeGiftCatalogDoc(g.id, g, idx);
+          if (norm) {
+            store.giftsCatalogById.set(norm.id, norm);
+            giftSeedBatch.push({ docId: norm.id, data: norm, merge: true });
+          }
+        });
+        if (giftSeedBatch.length > 0) {
+          await fsBatchSet('gifts_catalog', giftSeedBatch);
+        }
+      }
+    }
+
     for (const sDoc of adminSecretsDocs || []) {
       if (sDoc.id === 'bots' && sDoc.data && String(sDoc.data.welcome_bot_gemini_key || '').trim()) {
         store.siteSettings.welcome_bot_gemini_key = String(sDoc.data.welcome_bot_gemini_key).trim();
@@ -2571,7 +2677,9 @@ async function init(eventHooks = {}) {
 
     ensureSupremeOwnersInStore();
 
-    // Remove obsolete legacy rank keys & migrate users/messages cleanly to canonical 15-rank hierarchy (Levels 15..1)
+    // Zero-Reset Policy for 15-rank hierarchy:
+    // Seed DEFAULT_RANKS ONLY if `ranks` collection is completely empty on Firestore server.
+    // Never overwrite existing custom labels, icons, permissions, power, or limits on startup.
     const legacyKeysToDelete = [];
     for (const k of [...store.ranksByKey.keys()]) {
       if (Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, k)) {
@@ -2583,58 +2691,16 @@ async function init(eventHooks = {}) {
       await fsBatchDelete('ranks', legacyKeysToDelete);
     }
 
-    const rawRanksByKey = new Map();
-    for (const d of ranksDocs) {
-      if (d.data && !Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, d.id)) {
-        rawRanksByKey.set(d.id, d.data);
-      }
-    }
-
-    const rankSeedBatch = [];
-    const legacyDefaultsMap = {
-      site_owner: ['Owner / صاحب الموقع', 'مالك الموقع', 'المالك'],
-      co_owner: ['الإدارة العليا'],
-      general_admin: ['إداري عام'],
-      royal_vip: ['ملوك الموقع VIP', 'ملكي'],
-      premium: ['عضو بريميوم', 'Premium'],
-      member: ['عضو مسجل'],
-      guest: ['زائر']
-    };
-    for (const dr of DEFAULT_RANKS) {
-      const existing = store.ranksByKey.get(dr.key);
-      const rawExisting = rawRanksByKey.get(dr.key);
-      const legacyLabels = legacyDefaultsMap[dr.key] || [];
-      const hadOldPowerScale = rawExisting && Number(rawExisting.power) !== dr.power;
-      const missingNewPerms = rawExisting && (
-        rawExisting.perm_pm === undefined ||
-        rawExisting.perm_change_name === undefined ||
-        rawExisting.perm_profile_music === undefined
-      );
-      const memberHadStar = dr.key === 'member' && existing && existing.icon === '⭐';
-      if (!existing) {
+    if (store.ranksByKey.size === 0) {
+      const rankSeedBatch = [];
+      for (const dr of DEFAULT_RANKS) {
         const norm = normalizeRankDoc(dr.key, dr);
         store.ranksByKey.set(norm.key, norm);
         rankSeedBatch.push({ docId: norm.key, data: norm, merge: true });
-      } else if (hadOldPowerScale || missingNewPerms || memberHadStar || (legacyLabels.includes(existing.label) && existing.label !== dr.label)) {
-        const nextIcon = dr.key === 'member' ? (existing.icon === '⭐' ? '' : existing.icon ?? '') : (existing.icon || dr.icon);
-        const refreshed = normalizeRankDoc(dr.key, {
-          ...existing,
-          label: legacyLabels.includes(existing.label) ? dr.label : existing.label,
-          icon: nextIcon,
-          badge_style: existing.badge_style || dr.badge_style,
-          bg_color: existing.bg_color || dr.bg_color,
-          text_color: existing.text_color || dr.text_color,
-          power: dr.power,
-          tier_order: dr.tier_order,
-          is_system: 1,
-          max_assignable_rank: dr.key === 'site_owner' ? 15 : dr.max_assignable_rank
-        });
-        store.ranksByKey.set(refreshed.key, refreshed);
-        rankSeedBatch.push({ docId: refreshed.key, data: refreshed, merge: true });
       }
-    }
-    if (rankSeedBatch.length > 0) {
-      await fsBatchSet('ranks', rankSeedBatch);
+      if (rankSeedBatch.length > 0) {
+        await fsBatchSet('ranks', rankSeedBatch);
+      }
     }
 
     // Migrate any user holding legacy rank key without altering coins, points, or profile
@@ -2647,7 +2713,7 @@ async function init(eventHooks = {}) {
         targetRole = 'co_owner';
       } else if (LEGACY_ROLE_MIGRATION_MAP[targetRole]) {
         targetRole = LEGACY_ROLE_MIGRATION_MAP[targetRole];
-      } else if (!store.ranksByKey.has(targetRole) || targetRole === 'guest') {
+      } else if (store.ranksByKey.size > 0 && (!store.ranksByKey.has(targetRole) || targetRole === 'guest')) {
         targetRole = 'member';
       }
       if (targetRole !== u.role) {
@@ -2666,12 +2732,12 @@ async function init(eventHooks = {}) {
       }
     }
 
+    // Zero-Reset Policy: seed site settings ONLY if document does not exist in Firestore
     if (!hasSiteSettingsDoc) {
       await fsSetDoc('settings', 'site', getPublicSiteSettingsForFirestore(store.siteSettings), true);
-    } else if (shouldMigrateSiteName) {
-      await fsSetDoc('settings', 'site', { site_name: store.siteSettings.site_name, isPublic: true }, true);
     }
 
+    // Zero-Reset Policy: seed DEFAULT_ROOMS ONLY if rooms collection is completely empty on server
     if (store.roomsById.size === 0) {
       const roomBatch = [];
       for (const r of DEFAULT_ROOMS) {
@@ -2680,18 +2746,13 @@ async function init(eventHooks = {}) {
         roomBatch.push({ docId: norm.id, data: norm, merge: true });
       }
       await fsBatchSet('rooms', roomBatch);
-    } else if (!store.roomsById.has('general')) {
-      const generalDef = DEFAULT_ROOMS.find((r) => r.id === 'general') || DEFAULT_ROOMS[0];
-      if (generalDef) {
-        const norm = { ...generalDef, isActive: true };
-        store.roomsById.set(norm.id, norm);
-        await fsSetDoc('rooms', norm.id, norm, true);
-      }
     }
 
     await fsSetDoc('counters', 'sequences', store.counters, true);
 
-    hydrateMissingStoreFromOrganizedJson({ hasSiteSettings: hasSiteSettingsDoc });
+    if (fsMode === 'sqlite') {
+      hydrateMissingStoreFromOrganizedJson({ hasSiteSettings: hasSiteSettingsDoc });
+    }
     ensureSupremeOwnersInStore();
     await writeAllOrganizedJsonFiles();
 
@@ -2742,6 +2803,8 @@ function getStorageStatus() {
       messages: store.messagesById.size,
       rooms: store.roomsById.size,
       ranks: store.ranksByKey.size,
+      customFrames: store.customFramesById.size,
+      giftsCatalog: getGiftsCatalog().length,
       news: store.newsById.size,
       gifts: store.giftsById.size,
       bans: store.bansByKey.size,
@@ -3157,8 +3220,29 @@ function deleteCustomEmoji(id) {
 }
 
 // ==========================================
-// CUSTOM STORE FRAMES CATALOG (GIF/WebP/PNG)
+// CUSTOM STORE FRAMES CATALOG (SEPARATE DOCUMENTS IN `custom_frames`)
 // ==========================================
+function normalizeCustomFrameDoc(docId, item) {
+  if (!item || !item.imageUrl) return null;
+  const id = String(item.id || docId || '').trim();
+  if (!id) return null;
+  const price = Math.max(0, Number(item.price) || 0);
+  const isFree = Boolean(item.isFree || price === 0);
+  return {
+    id,
+    label: String(item.label || 'إطار مخصص').trim().slice(0, 60),
+    imageUrl: String(item.imageUrl || '').trim(),
+    price: isFree ? 0 : price,
+    isFree,
+    durationType: item.durationType === 'monthly' ? 'monthly' : 'permanent',
+    tier: isFree ? 'free' : 'ruby',
+    isCustom: true,
+    preview: sanitizeHexColor(item.preview, '#3b82f6'),
+    createdBy: String(item.createdBy || ''),
+    createdAt: String(item.createdAt || nowIso())
+  };
+}
+
 function loadCustomFramesCatalogFromDoc(docData) {
   store.customFramesById.clear();
   const rawItems = docData?.items;
@@ -3168,28 +3252,9 @@ function loadCustomFramesCatalogFromDoc(docData) {
       ? Object.values(rawItems)
       : [];
   for (const item of items) {
-    if (!item || !item.id || !item.imageUrl) continue;
-    const price = Math.max(0, Number(item.price) || 0);
-    const isFree = Boolean(item.isFree || price === 0);
-    store.customFramesById.set(String(item.id), {
-      id: String(item.id),
-      label: String(item.label || 'إطار مخصص').trim().slice(0, 60),
-      imageUrl: String(item.imageUrl || '').trim(),
-      price: isFree ? 0 : price,
-      isFree,
-      durationType: item.durationType === 'monthly' ? 'monthly' : 'permanent',
-      tier: isFree ? 'free' : 'ruby',
-      isCustom: true,
-      preview: String(item.preview || '#3b82f6'),
-      createdBy: String(item.createdBy || ''),
-      createdAt: String(item.createdAt || nowIso())
-    });
+    const norm = normalizeCustomFrameDoc(item?.id, item);
+    if (norm) store.customFramesById.set(norm.id, norm);
   }
-}
-
-function persistCustomFramesCatalog() {
-  const items = getAllCustomFrames();
-  enqueueSet('settings', 'store_frames_catalog', { items, updated_at: nowIso() }, false);
 }
 
 function getAllCustomFrames() {
@@ -3226,7 +3291,7 @@ function addCustomFrame({ label, imageUrl, price = 0, isFree = false, durationTy
     createdAt: nowIso()
   };
   store.customFramesById.set(id, frame);
-  persistCustomFramesCatalog();
+  enqueueSet('custom_frames', id, frame, false);
   return { frame };
 }
 
@@ -3241,7 +3306,7 @@ function deleteCustomFrame(frameId) {
     }
   }
   store.customFramesById.delete(id);
-  persistCustomFramesCatalog();
+  enqueueDelete('custom_frames', id);
   const affectedUserIds = [];
   for (const u of store.usersById.values()) {
     let changed = false;
@@ -3270,57 +3335,62 @@ function deleteCustomFrame(frameId) {
 }
 
 // ==========================================
-// GIFTS CATALOG HELPERS (DYNAMIC + DEFAULT)
+// GIFTS CATALOG HELPERS (SEPARATE DOCUMENTS IN `gifts_catalog`)
 // ==========================================
-let dynamicGiftsCatalog = null;
+function normalizeGiftCatalogDoc(docId, g, fallbackOrder = 0) {
+  const name = String(g?.name || '').trim().slice(0, 60);
+  if (!name) return null;
+  const cleanId =
+    String(g?.id || docId || `gift_${fallbackOrder + 1}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 40) || `gift_${fallbackOrder + 1}`;
+  return {
+    id: cleanId,
+    name,
+    emoji: String(g?.emoji || '🎁').trim().slice(0, 12) || '🎁',
+    cost: Math.max(1, Math.min(100000, Math.round(Number(g?.cost) || 50))),
+    reward: Math.max(0, Math.min(100000, Math.round(Number(g?.reward) || 25))),
+    tier: ['classic', 'warm', 'vip', 'royal', 'legend'].includes(String(g?.tier)) ? String(g.tier) : 'classic',
+    color: sanitizeHexColor(g?.color, '#e11d48'),
+    sort_order: Number.isFinite(Number(g?.sort_order)) ? Number(g.sort_order) : fallbackOrder
+  };
+}
 
 function loadCustomGiftsCatalogFromDoc(docData) {
-  if (!docData || !Array.isArray(docData.items) || docData.items.length === 0) {
-    dynamicGiftsCatalog = null;
-    return;
-  }
-  const clean = docData.items
-    .map((g, idx) => {
-      const name = String(g?.name || '').trim().slice(0, 60);
-      if (!name) return null;
-      return {
-        id: String(g?.id || `gift_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || `gift_${idx + 1}`,
-        name,
-        emoji: String(g?.emoji || '🎁').trim().slice(0, 12) || '🎁',
-        cost: Math.max(1, Math.min(100000, Math.round(Number(g?.cost) || 50))),
-        reward: Math.max(0, Math.min(100000, Math.round(Number(g?.reward) || 25))),
-        tier: ['classic', 'warm', 'vip', 'royal', 'legend'].includes(String(g?.tier)) ? String(g.tier) : 'classic',
-        color: sanitizeHexColor(g?.color, '#e11d48')
-      };
-    })
-    .filter(Boolean);
-  dynamicGiftsCatalog = clean.length > 0 ? clean : null;
+  store.giftsCatalogById.clear();
+  if (!docData || !Array.isArray(docData.items)) return;
+  docData.items.forEach((g, idx) => {
+    const norm = normalizeGiftCatalogDoc(g?.id, g, idx);
+    if (norm) store.giftsCatalogById.set(norm.id, norm);
+  });
 }
 
 function getGiftsCatalog() {
-  return (dynamicGiftsCatalog || GIFT_CATALOG).map((g) => ({ ...g }));
+  if (store.giftsCatalogById.size > 0) {
+    return [...store.giftsCatalogById.values()]
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0))
+      .map((g) => ({ ...g }));
+  }
+  return GIFT_CATALOG.map((g) => ({ ...g }));
 }
 
 function updateGiftsCatalog(items = []) {
   const clean = (Array.isArray(items) ? items : [])
-    .map((g, idx) => {
-      const name = String(g?.name || '').trim().slice(0, 60);
-      if (!name) return null;
-      return {
-        id: String(g?.id || `gift_${Date.now()}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || `gift_${idx}`,
-        name,
-        emoji: String(g?.emoji || '🎁').trim().slice(0, 12) || '🎁',
-        cost: Math.max(1, Math.min(100000, Math.round(Number(g?.cost) || 50))),
-        reward: Math.max(0, Math.min(100000, Math.round(Number(g?.reward) || 25))),
-        tier: ['classic', 'warm', 'vip', 'royal', 'legend'].includes(String(g?.tier)) ? String(g.tier) : 'classic',
-        color: sanitizeHexColor(g?.color, '#e11d48')
-      };
-    })
+    .map((g, idx) => normalizeGiftCatalogDoc(g?.id || `gift_${Date.now()}_${idx}`, g, idx))
     .filter(Boolean)
     .slice(0, 40);
   if (clean.length === 0) return { error: 'يجب الإبقاء على هدية واحدة على الأقل.' };
-  dynamicGiftsCatalog = clean;
-  enqueueSet('settings', 'gifts_catalog', { items: clean, isPublic: true, updated_at: nowIso() }, false);
+  const nextIds = new Set(clean.map((g) => g.id));
+  for (const oldId of [...store.giftsCatalogById.keys()]) {
+    if (!nextIds.has(oldId)) {
+      enqueueDelete('gifts_catalog', oldId);
+    }
+  }
+  store.giftsCatalogById.clear();
+  for (const g of clean) {
+    store.giftsCatalogById.set(g.id, g);
+    enqueueSet('gifts_catalog', g.id, g, false);
+  }
   return { gifts: getGiftsCatalog() };
 }
 
@@ -7007,6 +7077,9 @@ module.exports = {
   tryClaimScheduledMessageSend,
   recordStaffPresenceDelta,
   getStaffActivityReport,
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+  FIREBASE_WEB_CONFIG,
   SUPREME_OWNER_EMAIL,
   GIFT_CATALOG,
   isSupremeOwnerEmail,
@@ -7199,7 +7272,7 @@ module.exports = {
     const cleanId = safeDocId(String(mediaId || ''));
     if (!cleanId || !dataBase64) return false;
     const rawB64 = String(dataBase64);
-    const allowedKinds = new Set(['avatar', 'cover', 'music', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news']);
+    const allowedKinds = new Set(['avatar', 'cover', 'music', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
     const safeKind = allowedKinds.has(String(kind)) ? String(kind) : 'avatar';
     const chunkSize = 750000;
     const fullRecord = {
@@ -7324,6 +7397,7 @@ module.exports = {
       ranks: Array.from(store.ranksByKey.values()),
       siteSettings: getSiteSettings(),
       customFrames: Array.from(store.customFramesById.values()),
+      giftsCatalog: getGiftsCatalog(),
       rooms: Array.from(store.roomsById.values()),
       roomStaff: Array.from(store.roomStaffByKey.values()),
       messages: Array.from(store.messagesById.values()),
@@ -7403,8 +7477,16 @@ module.exports = {
     if (Array.isArray(b.customFrames)) {
       store.customFramesById.clear();
       for (const cf of b.customFrames) {
-        if (cf?.id) store.customFramesById.set(String(cf.id), cf);
+        const norm = normalizeCustomFrameDoc(cf?.id, cf);
+        if (norm) store.customFramesById.set(norm.id, norm);
       }
+    }
+    if (Array.isArray(b.giftsCatalog) && b.giftsCatalog.length > 0) {
+      store.giftsCatalogById.clear();
+      b.giftsCatalog.forEach((gf, idx) => {
+        const norm = normalizeGiftCatalogDoc(gf?.id, gf, idx);
+        if (norm) store.giftsCatalogById.set(norm.id, norm);
+      });
     }
 
     if (Array.isArray(b.rooms) && b.rooms.length > 0) {
@@ -7653,10 +7735,14 @@ module.exports = {
           welcome_bot_gemini_key: String(store.siteSettings.welcome_bot_gemini_key || ''),
           updated_at: nowIso()
         }, true),
-        fsSetDoc('settings', 'store_frames_catalog', {
-          items: Array.from(store.customFramesById.values()),
-          updatedAt: nowIso()
-        }, false),
+        fsBatchSet(
+          'custom_frames',
+          Array.from(store.customFramesById.values()).map((cf) => ({ docId: String(cf.id), data: cf, merge: false }))
+        ),
+        fsBatchSet(
+          'gifts_catalog',
+          Array.from(store.giftsCatalogById.values()).map((gf) => ({ docId: String(gf.id), data: gf, merge: false }))
+        ),
         fsSetDoc('counters', 'sequences', store.counters, true)
       ]);
     } catch (syncErr) {

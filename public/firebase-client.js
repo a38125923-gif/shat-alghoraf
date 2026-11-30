@@ -88,6 +88,9 @@
         const existingApps = typeof appMod.getApps === 'function' ? appMod.getApps() : [];
         const app = existingApps.length ? existingApps[0] : appMod.initializeApp(appConfig);
         const auth = authMod.getAuth(app);
+        if (typeof authMod.setPersistence === 'function' && authMod.browserLocalPersistence) {
+          await authMod.setPersistence(auth, authMod.browserLocalPersistence).catch(() => {});
+        }
         let fsDb = null;
         try {
           fsDb = fsMod.initializeFirestore(app, {}, databaseId);
@@ -112,13 +115,68 @@
     return sdkState.loadingPromise;
   }
 
+  async function tryRestoreFirebaseAuthSession(firebaseWebConfig) {
+    const sdk = await ensureFirebaseWebSdk(firebaseWebConfig);
+    if (!sdk || !sdk.auth || !sdk.mods?.authMod) return null;
+    try {
+      const auth = sdk.auth;
+      const { onAuthStateChanged } = sdk.mods.authMod;
+      const user = await new Promise((resolve) => {
+        if (auth.currentUser) return resolve(auth.currentUser);
+        let settled = false;
+        let unsub = null;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { unsub?.(); } catch {}
+          resolve(auth.currentUser || null);
+        }, 1200);
+        unsub = onAuthStateChanged(auth, (fbUser) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { unsub?.(); } catch {}
+          resolve(fbUser || null);
+        }, () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(null);
+        });
+      });
+      if (!user) return null;
+      const idToken = await user.getIdToken();
+      return {
+        idToken,
+        firebaseUid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || '',
+        photoURL: user.photoURL || ''
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function signOutFirebaseAuth() {
+    if (!sdkState.auth || !sdkState.mods?.authMod?.signOut) return;
+    try {
+      await sdkState.mods.authMod.signOut(sdkState.auth);
+    } catch {
+      // ignore
+    }
+  }
+
   async function signInWithGoogle(firebaseWebConfig) {
     const sdk = await ensureFirebaseWebSdk(firebaseWebConfig);
     if (!sdk || !sdk.auth || !sdk.mods?.authMod) {
       return { error: 'تسجيل دخول جوجل المباشر يتطلب ضبط FIREBASE_WEB_API_KEY في إعدادات الموقع، أو يمكنك الدخول بالبريد وكلمة المرور.' };
     }
     try {
-      const { GoogleAuthProvider, signInWithPopup } = sdk.mods.authMod;
+      const { GoogleAuthProvider, signInWithPopup, setPersistence, browserLocalPersistence } = sdk.mods.authMod;
+      if (typeof setPersistence === 'function' && browserLocalPersistence) {
+        await setPersistence(sdk.auth, browserLocalPersistence).catch(() => {});
+      }
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(sdk.auth, provider);
@@ -252,15 +310,31 @@
 
   function attachFirestoreGlobalListeners() {
     if (!sdkState.db || !sdkState.mods?.fsMod) return;
+    // Skip client Firestore listeners when client has no Firebase Auth user; Socket.IO delivers realtime updates directly
+    if (!sdkState.auth?.currentUser) {
+      session.firestoreActive = false;
+      return;
+    }
     const fsDb = sdkState.db;
     const { collection, doc, onSnapshot, query, where } = sdkState.mods.fsMod;
     const cb = session.callbacks || {};
 
     try {
+      let initialRoomsSnap = true;
+      let roomsRefreshTimer = null;
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'rooms'), () => {
-          refreshRoomsAndUsersViaHttp();
-        })
+          if (initialRoomsSnap) {
+            initialRoomsSnap = false;
+            return;
+          }
+          if (session.socketConnected) return;
+          if (roomsRefreshTimer) return;
+          roomsRefreshTimer = setTimeout(() => {
+            roomsRefreshTimer = null;
+            if (!session.socketConnected) refreshRoomsAndUsersViaHttp();
+          }, 300);
+        }, () => {})
       );
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'ranks'), (snap) => {
@@ -273,7 +347,7 @@
                 (Number(b.tier_order) || 0) - (Number(a.tier_order) || 0)
             );
           if (ranks.length && typeof cb.onRanks === 'function') cb.onRanks(ranks);
-        })
+        }, () => {})
       );
       session.unsubs.push(
         onSnapshot(doc(fsDb, 'settings', 'site'), (snap) => {
@@ -281,8 +355,10 @@
           const raw = { ...(snap.data() || {}) };
           delete raw.welcome_bot_gemini_key;
           if (typeof cb.onSettings === 'function') cb.onSettings(raw);
-        })
+        }, () => {})
       );
+      let presenceFlushTimer = null;
+      let latestPresenceList = null;
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'online_presence'), (snap) => {
           const viewerIsOwner = Boolean(
@@ -291,50 +367,42 @@
                 session.user.isSupremeOwner ||
                 String(session.user.email || '').toLowerCase() === 'a38125923@gmail.com')
           );
-          const all = snap.docs
+          latestPresenceList = snap.docs
             .map((d) => d.data())
             .filter((u) => u && u.key && (viewerIsOwner || (!u.isStealth && !u.isHidden)));
-          if (typeof cb.onPresenceSnapshot === 'function') {
-            cb.onPresenceSnapshot(all);
-          }
-        })
+          if (presenceFlushTimer) return;
+          presenceFlushTimer = setTimeout(() => {
+            presenceFlushTimer = null;
+            if (latestPresenceList && typeof cb.onPresenceSnapshot === 'function') {
+              cb.onPresenceSnapshot(latestPresenceList);
+            }
+          }, 120);
+        }, () => {})
       );
       if (session.user?.key) {
         const safeKey = safeFirestoreDocId(session.user.key);
         session.unsubs.push(
           onSnapshot(doc(fsDb, 'user_states', safeKey), (snap) => {
             if (snap.exists()) handleUserStateSnapshot(snap.data());
-          })
+          }, () => {})
         );
-        session.unsubs.push(
-          onSnapshot(
-            query(collection(fsDb, 'webrtc_signals'), where('toKey', '==', session.user.key)),
-            (snap) => {
-              snap.docs.forEach((d) => {
-                const data = d.data();
-                if (!data || session.seenWebRtcIds.has(d.id)) return;
-                session.seenWebRtcIds.add(d.id);
-                if (typeof cb.onWebRtcSignal === 'function') cb.onWebRtcSignal(data);
-              });
-            }
-          )
-        );
-        session.unsubs.push(
-          onSnapshot(
-            query(collection(fsDb, 'private_messages'), where('to_key', '==', session.user.key)),
-            () => {
-              syncSocialState();
-            }
-          )
-        );
-        session.unsubs.push(
-          onSnapshot(
-            query(collection(fsDb, 'notifications'), where('target_key', '==', session.user.key)),
-            () => {
-              syncSocialState();
-            }
-          )
-        );
+        const fbUid = sdkState.auth?.currentUser?.uid;
+        if (fbUid) {
+          session.unsubs.push(
+            onSnapshot(
+              query(collection(fsDb, 'webrtc_signals'), where('toFirebaseUid', '==', fbUid)),
+              (snap) => {
+                snap.docs.forEach((d) => {
+                  const data = d.data();
+                  if (!data || session.seenWebRtcIds.has(d.id)) return;
+                  session.seenWebRtcIds.add(d.id);
+                  if (typeof cb.onWebRtcSignal === 'function') cb.onWebRtcSignal(data);
+                });
+              },
+              () => {}
+            )
+          );
+        }
       }
       if (session.user?.role === 'site_owner' || session.user?.isSupremeOwner) {
         const triggerOwnerSync = (colName) => {
@@ -625,6 +693,11 @@
       session.callbacks?.onGlobalOnlineUsers?.(list || []);
     });
 
+    sock.on('persistent_members', (list) => {
+      if (!session.active) return;
+      session.callbacks?.onPersistentMembers?.(Array.isArray(list) ? list : []);
+    });
+
     sock.on('rooms', (rooms) => {
       if (!session.active) return;
       session.callbacks?.onRooms?.(rooms || []);
@@ -732,6 +805,11 @@
     sock.on('frames_catalog', (catalog) => {
       if (!session.active) return;
       session.callbacks?.onFramesCatalog?.(Array.isArray(catalog) ? catalog : []);
+    });
+
+    sock.on('gifts_catalog', (catalog) => {
+      if (!session.active) return;
+      session.callbacks?.onGiftsCatalog?.(Array.isArray(catalog) ? catalog : []);
     });
 
     sock.on('webrtc_signal', (sig) => {
@@ -1153,6 +1231,8 @@
     FIREBASE_PROJECT_ID,
     FIRESTORE_DATABASE_ID,
     ensureFirebaseWebSdk,
+    tryRestoreFirebaseAuthSession,
+    signOutFirebaseAuth,
     signInWithGoogle,
     start,
     switchRoom,

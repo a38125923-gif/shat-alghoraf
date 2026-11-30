@@ -1,8 +1,8 @@
 {
-  "updatedAt": "2026-11-28T15:26:34.548Z",
+  "updatedAt": "2026-11-30T17:38:07.691Z",
   "siteSettings": {
     "id": 1,
-    "site_name": "شات عربي الاصيل",
+    "site_name": "شات المحبة الدائم",
     "site_description": "دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية",
     "site_logo": "",
     "welcome_message": "",
@@ -71,6 +71,7 @@
     "allow_guests": 1,
     "allow_register": 1,
     "global_chat_mute": 0,
+    "pm_locked_all": 0,
     "min_rank_pm": "member",
     "min_rank_chat_media": "member",
     "min_rank_mic": "guest",
@@ -130,7 +131,44 @@
     "rank_price_premium": 1200,
     "frame_price_overrides": {},
     "ad_units": [],
-    "updated_at": "2026-11-28T15:26:34.512Z"
+    "updated_at": "2026-11-30T17:38:07.645Z",
+    "site_tagline": "ثابت لا يتغير"
   },
-  "customFrames": []
+  "customFrames": [
+    {
+      "id": "frame_custom_1",
+      "label": "إطار ذهبي",
+      "imageUrl": "https://example.com/frame1.png",
+      "price": 500,
+      "isFree": false,
+      "durationType": "permanent",
+      "tier": "ruby",
+      "isCustom": true,
+      "preview": "#3b82f6",
+      "createdBy": "",
+      "createdAt": "2026-11-30T17:38:07.651Z"
+    }
+  ],
+  "giftsCatalog": [
+    {
+      "id": "gift_a",
+      "name": "هدية أ",
+      "emoji": "🌹",
+      "cost": 10,
+      "reward": 5,
+      "tier": "classic",
+      "color": "#ffffff",
+      "sort_order": 0
+    },
+    {
+      "id": "gift_b",
+      "name": "هدية ب",
+      "emoji": "💎",
+      "cost": 20,
+      "reward": 10,
+      "tier": "royal",
+      "color": "#0000ff",
+      "sort_order": 1
+    }
+  ]
 }

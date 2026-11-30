@@ -1098,7 +1098,9 @@
     };
   }
 
+  let lastMountedAdminSig = '';
   function teardownAdminUi() {
+    lastMountedAdminSig = '';
     window.AsilAdminPanel?.stopLiveRadar?.();
     const wasOpen = Boolean($('adminModal') && !$('adminModal').classList.contains('hidden'));
     if (wasOpen) {
@@ -1184,6 +1186,11 @@
       teardownAdminUi();
       return;
     }
+    const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
+    const isOwnerPre = isExclusiveOwnerObj(u);
+    if (!ranksReady && !isOwnerPre) {
+      return;
+    }
     const caps = getMiniPanelCapabilities(u);
     const isOwner = caps.isOwner;
     const canStealth = isOwner || hasPerm('stealth');
@@ -1195,6 +1202,12 @@
       teardownAdminUi();
       return;
     }
+    const stealthNow = Boolean(u.isStealth || u.isHidden);
+    const mountSig = `${u.key}|${isOwner ? 1 : 0}|${canStealth ? 1 : 0}|${stealthNow ? 1 : 0}|${canPanel ? 1 : 0}|${canNotice ? 1 : 0}|${canClearRoom ? 1 : 0}`;
+    if (mountSig === lastMountedAdminSig && (!canStealth || $('dropStealthBtn')) && (!isOwner || $('dropAdminBtn'))) {
+      return;
+    }
+    lastMountedAdminSig = mountSig;
 
     // 1) Top Stealth Badge
     if (canStealth) {
@@ -2147,6 +2160,7 @@
     renderAdSlotHtml($('drawerAdsSlot'), drawerAds);
   }
 
+  let lastSettingsVisualSig = '';
   function applySiteSettings(s, skipMirror = false) {
     if (!s) return;
     state.settings = s;
@@ -2192,30 +2206,33 @@
     document.body.classList.toggle('fx-glass-bubbles-on', glassOn);
     document.body.classList.toggle('fx-mic-waves-on', micWavesOn);
 
-    // Enforce global feature & permission visibility strictly (hide unavailable tools)
+    // Enforce global feature & permission visibility strictly (avoid flashing/hiding before ranks load)
     const micsEnabled = Number(s.feat_mics ?? 1) !== 0;
     const ytEnabled = Number(s.feat_youtube ?? 1) !== 0;
     const wallEnabled = Number(s.feat_wall ?? 1) !== 0;
     const pmEnabled = Number(s.feat_pm ?? 1) !== 0;
     const storeEnabled = Number(s.feat_store ?? 1) !== 0;
-    const isOwnerSelf = state.user?.role === 'site_owner';
-    const canPmUi = !state.user || isOwnerSelf || (pmEnabled && passesSettingRankThreshold('min_rank_pm') && hasPerm('pm'));
-    const canMediaUi = !state.user || isOwnerSelf || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
-    const canYtUi = !state.user || isOwnerSelf || (ytEnabled && hasPerm('youtube'));
-    const canWallUi = !state.user || isOwnerSelf || (wallEnabled && hasPerm('wall'));
-    const canStoreUi = !state.user || isOwnerSelf || storeEnabled;
-    const canMsgStyleUi = Boolean(state.user && !state.user.isGuest && (isOwnerSelf || passesSettingRankThreshold('min_rank_msg_style', 'member')));
+    const isOwnerSelf = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+    const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
+    const canEvaluatePerms = !state.user || isOwnerSelf || state.user.isGuest || ranksReady;
 
     $('micsCollapsibleWrap')?.classList.toggle('hidden', !micsEnabled || state.micsCollapsed);
-    syncYoutubeToggleButtonVisibility();
-    $('footerWallBtn')?.classList.toggle('hidden', !canWallUi);
-    document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !canWallUi);
-    $('topPmBtn')?.classList.toggle('hidden', !canPmUi);
-    $('quickImageUploadBtn')?.classList.toggle('hidden', !canMediaUi);
-    $('voiceRecordBtn')?.classList.toggle('hidden', !canMediaUi);
-    $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleUi);
-    if (!canMsgStyleUi) $('inlineMsgStyleBar')?.classList.add('hidden');
-    document.querySelector('.drawer-item[data-drawer="store"]')?.classList.toggle('hidden', !canStoreUi);
+    if (canEvaluatePerms) {
+      const canPmUi = !state.user || isOwnerSelf || (pmEnabled && passesSettingRankThreshold('min_rank_pm') && hasPerm('pm'));
+      const canMediaUi = !state.user || isOwnerSelf || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
+      const canWallUi = !state.user || isOwnerSelf || (wallEnabled && hasPerm('wall'));
+      const canStoreUi = !state.user || isOwnerSelf || storeEnabled;
+      const canMsgStyleUi = Boolean(state.user && !state.user.isGuest && (isOwnerSelf || passesSettingRankThreshold('min_rank_msg_style', 'member')));
+      syncYoutubeToggleButtonVisibility();
+      $('footerWallBtn')?.classList.toggle('hidden', !canWallUi);
+      document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !canWallUi);
+      $('topPmBtn')?.classList.toggle('hidden', !canPmUi);
+      $('quickImageUploadBtn')?.classList.toggle('hidden', !canMediaUi);
+      $('voiceRecordBtn')?.classList.toggle('hidden', !canMediaUi);
+      $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleUi);
+      if (!canMsgStyleUi) $('inlineMsgStyleBar')?.classList.add('hidden');
+      document.querySelector('.drawer-item[data-drawer="store"]')?.classList.toggle('hidden', !canStoreUi);
+    }
     renderDynamicDrawerSections(s);
     const allowReg = Number(s.allow_register ?? 1) !== 0;
     const allowGuest = Number(s.allow_guests ?? 1) !== 0;
@@ -2254,13 +2271,35 @@
       renderInlineMsgStyleBar();
     }
     if (!skipMirror) syncLocalMirror();
-    if (state.currentRoom) {
+
+    const nextVisualSig = [
+      s.font_family,
+      s.font_size,
+      s.fx_owner_galaxy_identity,
+      s.fx_glass_bubbles,
+      s.fx_mic_waves,
+      s.fx_night_atmosphere,
+      s.feat_mics,
+      s.feat_youtube,
+      s.feat_gifts,
+      s.owner_join_message,
+      s.min_rank_pm,
+      s.min_rank_chat_media,
+      s.min_rank_mic,
+      s.min_rank_msg_style
+    ].join('|');
+    const visualChanged = nextVisualSig !== lastSettingsVisualSig;
+    lastSettingsVisualSig = nextVisualSig;
+
+    if (state.currentRoom && visualChanged) {
       renderRoomBanner();
       renderAllMessages();
       renderMics();
       renderUserIdentity();
       renderRoomUsers();
       renderTypingAvatarsBar();
+    } else if (state.currentRoom && canEvaluatePerms) {
+      renderUserIdentity();
     }
   }
 
@@ -2560,20 +2599,22 @@
     $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
 
-    const s = state.settings || {};
-    const pmOn = Number(s.feat_pm ?? 1) !== 0 && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
-    const mediaOn = isOwner || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
-    const ytOn = Number(s.feat_youtube ?? 1) !== 0 && (isOwner || hasPerm('youtube'));
-    const wallOn = Number(s.feat_wall ?? 1) !== 0 && (isOwner || hasPerm('wall'));
-    const canMsgStyleOn = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_msg_style', 'member'));
-    $('topPmBtn')?.classList.toggle('hidden', !pmOn);
-    $('quickImageUploadBtn')?.classList.toggle('hidden', !mediaOn);
-    $('voiceRecordBtn')?.classList.toggle('hidden', !mediaOn);
-    $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleOn);
-    if (!canMsgStyleOn) $('inlineMsgStyleBar')?.classList.add('hidden');
-    syncYoutubeToggleButtonVisibility();
-    $('footerWallBtn')?.classList.toggle('hidden', !wallOn);
-    document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !wallOn);
+    const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
+    if (isOwner || isGuestUser || ranksReady) {
+      const s = state.settings || {};
+      const pmOn = Number(s.feat_pm ?? 1) !== 0 && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+      const mediaOn = isOwner || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
+      const wallOn = Number(s.feat_wall ?? 1) !== 0 && (isOwner || hasPerm('wall'));
+      const canMsgStyleOn = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_msg_style', 'member'));
+      $('topPmBtn')?.classList.toggle('hidden', !pmOn);
+      $('quickImageUploadBtn')?.classList.toggle('hidden', !mediaOn);
+      $('voiceRecordBtn')?.classList.toggle('hidden', !mediaOn);
+      $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleOn);
+      if (!canMsgStyleOn) $('inlineMsgStyleBar')?.classList.add('hidden');
+      syncYoutubeToggleButtonVisibility();
+      $('footerWallBtn')?.classList.toggle('hidden', !wallOn);
+      document.querySelector('.drawer-item[data-drawer="wall"]')?.classList.toggle('hidden', !wallOn);
+    }
   }
 
   function canManageSpecificRoom(room) {
@@ -4190,14 +4231,31 @@
     feed.scrollTop = feed.scrollHeight;
   }
 
-  function renderRoomUsers() {
-    const list = $('roomUsersList');
-    if (!list) return;
+  let lastRoomUsersRenderSig = '';
+  function buildMergedMembersListForUi() {
+    const hasOnlineSnapshot = state.realtimeActive && (Array.isArray(state.onlineUsers) || Array.isArray(state.roomUsers));
+    const onlineByKey = new Map();
+    for (const ou of state.onlineUsers || []) {
+      if (ou && ou.key) onlineByKey.set(ou.key, ou);
+    }
+    const roomByKey = new Map();
+    for (const ru of state.roomUsers || []) {
+      if (ru && ru.key) roomByKey.set(ru.key, ru);
+    }
 
     const mergedMap = new Map();
     for (const m of state.persistentMembers || []) {
       if (!m || !m.key) continue;
-      mergedMap.set(m.key, { ...m, online: Boolean(m.online), inCurrentRoom: false });
+      const isSelfOnline = Boolean(state.user && m.key === state.user.key && state.token);
+      const isLiveOnline = hasOnlineSnapshot
+        ? Boolean(onlineByKey.has(m.key) || roomByKey.has(m.key) || isSelfOnline)
+        : Boolean(m.online);
+      mergedMap.set(m.key, {
+        ...m,
+        online: isLiveOnline,
+        inCurrentRoom: roomByKey.has(m.key),
+        roomId: roomByKey.get(m.key)?.roomId || onlineByKey.get(m.key)?.roomId || (isLiveOnline ? m.roomId : null)
+      });
     }
     for (const ou of state.onlineUsers || []) {
       if (!ou || !ou.key) continue;
@@ -4233,7 +4291,7 @@
       return fallbackMap[String(roleKey || '').toLowerCase()] || 1;
     };
 
-    const mergedUsers = Array.from(mergedMap.values()).sort((a, b) => {
+    return Array.from(mergedMap.values()).sort((a, b) => {
       const aOn = a.online ? 1 : 0;
       const bOn = b.online ? 1 : 0;
       if (bOn !== aOn) return bOn - aOn;
@@ -4244,13 +4302,28 @@
       if (pDiff !== 0) return pDiff;
       return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
     });
+  }
 
+  function renderRoomUsers() {
+    const list = $('roomUsersList');
+    if (!list) return;
+
+    const mergedUsers = buildMergedMembersListForUi();
     const onlineCount = mergedUsers.filter((u) => u.online).length;
     const roomOnlineCount = state.roomUsers.length;
     const boosted = Math.max(roomOnlineCount, Number(state.currentRoom?.onlineCount || 0));
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
     if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
     if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
+
+    const nextSig = `${boosted}|${onlineCount}|${mergedUsers.map((u) => {
+      const rk = getRank(u.role);
+      return `${u.key}:${u.online ? 1 : 0}:${u.inCurrentRoom ? 1 : 0}:${u.role}:${rk.label}:${rk.icon}:${u.name}:${u.avatarUrl}:${u.avatarFrame}:${u.activityPoints || 0}:${(u.isStealth || u.isHidden) ? 1 : 0}`;
+    }).join(',')}`;
+    if (nextSig === lastRoomUsersRenderSig && list.childElementCount === mergedUsers.length) {
+      return;
+    }
+    lastRoomUsersRenderSig = nextSig;
 
     list.innerHTML = mergedUsers.map((u) => {
       const meta = getRankTierMeta(u.role);
@@ -4279,6 +4352,9 @@
     list.querySelectorAll('.user-row-card').forEach((card) => {
       const u = mergedUsers.find((x) => x.key === card.dataset.userKey);
       if (!u) return;
+      card.addEventListener('click', () => {
+        openQuickUserModal(u);
+      });
       card.querySelector('.user-row-avatar-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         openQuickUserModal(u);
@@ -4665,7 +4741,7 @@
               ${u.bio ? `<div class="profile-about-card"><strong><i class="fa-solid fa-message"></i> رسالة معلوماتي</strong><p>${escapeHtml(u.bio)}</p></div>` : ''}
               <div class="info-kv-list">
                 <div class="info-kv-row"><span><i class="fa-solid fa-ranking-star"></i> المستوى</span><strong>المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)}</strong></div>
-                <div class="info-kv-row"><span><i class="fa-solid fa-circle-dot"></i> الحالة</span><strong>${escapeHtml(u.statusText || 'متصل')}</strong></div>
+                <div class="info-kv-row"><span><i class="fa-solid fa-circle-dot"></i> الحالة</span><strong>${escapeHtml(u.statusText || (u.online === false ? 'غير متصل' : 'متصل'))}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-cake-candles"></i> العمر</span><strong>${u.age ? escapeHtml(String(u.age)) : 'غير محدد'}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-venus-mars"></i> الجنس</span><strong>${escapeHtml(u.gender || 'غير محدد')}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-earth-asia"></i> البلد</span><strong>${escapeHtml(u.country || 'غير محدد')}</strong></div>
@@ -7876,7 +7952,11 @@
           renderTypingAvatarsBar();
         },
         onRanks(ranks) {
-          state.ranks = ranks || [];
+          const nextList = Array.isArray(ranks) ? ranks : [];
+          const nextSig = nextList.map((r) => `${r.key}:${r.label}:${r.icon}:${r.image_url}:${r.power}:${r.bg_color}:${r.text_color}:${r.max_assignable_rank}:${JSON.stringify(r.permissions || {})}`).join('|');
+          if (nextSig && nextSig === state._lastRanksSig && state.ranks.length > 0) return;
+          state._lastRanksSig = nextSig;
+          state.ranks = nextList;
           syncLocalMirror();
           renderUserIdentity();
           renderRoomUsers();
@@ -7910,6 +7990,10 @@
             const canBgEff = canAddons && passesSettingRankThreshold('min_rank_bg_effect', 'member');
             renderCustomizeAddonsGrids(canAddons, canBgEff);
           }
+        },
+        onGiftsCatalog(catalog) {
+          if (!Array.isArray(catalog) || !catalog.length) return;
+          state.giftsCatalog = catalog;
         },
         onNotification(notif) {
           if (!notif) return;
@@ -8100,16 +8184,19 @@
 
   function logoutUser(opts = {}) {
     const prevToken = state.token;
-    if (opts?.explicit && prevToken) {
+    if (opts?.explicit) {
       clearStealthSessionPref();
-      try {
-        fetch('/api/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${prevToken}` },
-          keepalive: true
-        }).catch(() => {});
-      } catch {
-        // ignore
+      window.AsilRealtime?.signOutFirebaseAuth?.();
+      if (prevToken) {
+        try {
+          fetch('/api/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${prevToken}` },
+            keepalive: true
+          }).catch(() => {});
+        } catch {
+          // ignore
+        }
       }
     }
     closeMicSlotActionMenu();
@@ -8393,18 +8480,22 @@
       btn.addEventListener('click', () => {
         const action = btn.dataset.drawer;
         if (action === 'online') {
-          $('drawerBodyContent').innerHTML = state.onlineUsers.map((u) => `
-            <div class="user-row-card" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}">
-              <div class="user-row-avatar-btn" title="بطاقة العضو">${formatAvatarHTML(u, 'sm')}</div>
+          const allMembers = buildMergedMembersListForUi();
+          $('drawerBodyContent').innerHTML = allMembers.map((u) => `
+            <div class="user-row-card ${u.online ? 'is-online' : 'is-offline'}" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}">
+              <div class="user-row-avatar-btn" title="بطاقة العضو">
+                ${formatAvatarHTML(u, 'sm')}
+                <span class="member-presence-dot ${u.online ? 'online' : 'offline'}"></span>
+              </div>
               <div class="user-row-info">
                 <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
-                <div class="muted">${escapeHtml(u.roomName || '')} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
+                <div class="muted">${u.online ? '🟢 متصل' : '⚪ غير متصل'} ${u.roomName ? `• ${escapeHtml(u.roomName)}` : ''} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
               </div>
               <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
             </div>
-          `).join('') || '<div class="muted">لا يوجد متصلون.</div>';
+          `).join('') || '<div class="muted">لا يوجد أعضاء مسجلون.</div>';
           $('drawerBodyContent').querySelectorAll('.user-row-card').forEach((c) => {
-            const found = state.onlineUsers.find((x) => x.key === c.dataset.uk);
+            const found = allMembers.find((x) => x.key === c.dataset.uk);
             if (!found) return;
             c.querySelector('.user-row-name-btn')?.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -9514,7 +9605,12 @@
         return;
       }
       if (pub?.settings) applySiteSettings(pub.settings);
-      if (pub?.firebaseWebConfig) state.firebaseWebConfig = pub.firebaseWebConfig;
+      if (pub?.firebaseWebConfig) {
+        state.firebaseWebConfig = pub.firebaseWebConfig;
+        if (pub.firebaseWebConfig.apiKey) {
+          window.AsilRealtime?.ensureFirebaseWebSdk?.(pub.firebaseWebConfig).catch(() => {});
+        }
+      }
     } catch {
       // ignore
     }
@@ -9558,6 +9654,35 @@
 
     if (state.token) {
       await restoreSessionWithRetry();
+    } else if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
+      let restoredFb = false;
+      try {
+        const fbUser = await window.AsilRealtime.tryRestoreFirebaseAuthSession(state.firebaseWebConfig);
+        if (fbUser && (fbUser.idToken || fbUser.firebaseUid)) {
+          const authRes = await api('/api/auth/firebase', {
+            method: 'POST',
+            body: {
+              idToken: fbUser.idToken,
+              firebaseUid: fbUser.firebaseUid,
+              email: fbUser.email,
+              displayName: fbUser.displayName,
+              avatarUrl: fbUser.photoURL
+            }
+          });
+          if (authRes?.user && authRes?.token) {
+            enterApp(authRes.user, authRes.token, { sessionId: authRes.sessionId });
+            restoredFb = true;
+          }
+        }
+      } catch (fbErr) {
+        if (fbErr?.banned) {
+          showBanBlockedScreen({ reason: fbErr.banReason || fbErr.message, banType: fbErr.banType });
+          return;
+        }
+      }
+      if (!restoredFb) {
+        $('authView')?.classList.remove('hidden');
+      }
     } else {
       $('authView')?.classList.remove('hidden');
     }
