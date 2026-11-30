@@ -68,7 +68,7 @@
       icon: 'fa-solid fa-crown',
       items: [
         { tab: 'ranks_matrix', label: 'الرتب والصلاحيات', icon: 'fa-solid fa-crown', keywords: 'رتب صلاحيات ترقية مصفوفة سقف منشئ' },
-        { tab: 'bans_mutes', label: 'الحظر والكتم والبلاغات', icon: 'fa-solid fa-ban', keywords: 'حظر كتم طرد بلاغات إكس باند غرفة' },
+        { tab: 'bans_mutes', label: 'إدارة المحظورين والكتم', icon: 'fa-solid fa-ban', keywords: 'حظر كتم طرد بلاغات إكس باند جهاز متصفح إدارة المحظورين فك حظر' },
         { tab: 'staff_activity', label: 'التزام ونشاط الإداريين', icon: 'fa-solid fa-user-clock', keywords: 'نشاط التزام ساعات تواجد اداريين إجراءات مراقبة' }
       ]
     },
@@ -78,6 +78,7 @@
       icon: 'fa-solid fa-shield-halved',
       items: [
         { tab: 'protection', label: 'الغرف والحماية', icon: 'fa-solid fa-shield-halved', keywords: 'غرف حماية كلمات ممنوعة تكرار vpn مايكات خلفية' },
+        { tab: 'live_rooms_monitor', label: 'المراقبة الحية للغرف', icon: 'fa-solid fa-satellite-dish', keywords: 'رادار الغرف مراقبة حية مباشر رسائل مايكات حذف سحب كتم تنظيف' },
         { tab: 'audit_log', label: 'السجل والرادار', icon: 'fa-solid fa-clipboard-list', keywords: 'سجل رادار متواجدين مخالفات روبي روابط خاص' }
       ]
     },
@@ -360,10 +361,18 @@
     };
   }
 
+  function stopLiveRadarSafe() {
+    try {
+      window.AsilRealtime?.stopMultiRoomRadar?.();
+    } catch {
+      // ignore
+    }
+  }
+
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'live_rooms_monitor', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'ads') return { tab: 'ads_manager', sub: null };
@@ -372,7 +381,8 @@
     if (t === 'store_mgr') return { tab: 'store_gifts', sub: subOverride || 'frames' };
     if (t === 'stats') return { tab: 'staff_activity', sub: subOverride || null };
     if (t === 'rooms') return { tab: 'protection', sub: subOverride || 'rooms' };
-    if (t === 'bans') return { tab: 'bans_mutes', sub: subOverride || null };
+    if (t === 'radar_live' || t === 'live_monitor') return { tab: 'live_rooms_monitor', sub: subOverride || null };
+    if (t === 'bans' || t === 'banned_management') return { tab: 'bans_mutes', sub: subOverride || null };
     if (t === 'bank') return { tab: 'members_control', sub: subOverride || 'bank' };
     if (t === 'cms' || t === 'news' || t === 'emojis') return { tab: 'members_control', sub: subOverride || 'appearance' };
     if (t === 'users' || t === 'owner_suite') return { tab: 'members_control', sub: subOverride || 'detector' };
@@ -401,11 +411,13 @@
     document.body.appendChild(modal);
 
     document.getElementById('closeAdminModalBtn')?.addEventListener('click', () => {
+      stopLiveRadarSafe();
       if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
       else modal.classList.add('hidden');
     });
     modal.addEventListener('click', (e) => {
       if (e.target === modal) {
+        stopLiveRadarSafe();
         if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
         else modal.classList.add('hidden');
       }
@@ -535,7 +547,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
+      return ['ranks_matrix', 'protection', 'live_rooms_monitor', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -730,6 +742,7 @@
       const { tab: rawNormTab, sub } = normalizeAdminTabTarget(rawTab);
       const tab = resolveAllowedAdminTab(rawNormTab, isOwner);
       if (!isOwner || !tab) {
+        stopLiveRadarSafe();
         if (!rawCtx.isStandalone) {
           if (typeof rawCtx.closeModal === 'function') rawCtx.closeModal('adminModal');
           else $('adminModal')?.classList.add('hidden');
@@ -738,6 +751,9 @@
           body.innerHTML = '<div class="form-error">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
         }
         return;
+      }
+      if (tab !== 'live_rooms_monitor') {
+        stopLiveRadarSafe();
       }
       state.activeAdminTab = tab;
       if (sub && !state.activeAdminSubTab?.[tab]) {
@@ -753,6 +769,7 @@
 
       if (tab === 'ranks_matrix') return renderRanksMatrixTab(body, ov, suite, isOwner);
       if (tab === 'protection') return renderProtectionTab(body, ov, suite, isOwner);
+      if (tab === 'live_rooms_monitor') return renderLiveRoomsMonitorTab(body, ov, suite, isOwner);
       if (tab === 'store_gifts') return renderStoreGiftsTab(body, ov, suite, isOwner);
       if (tab === 'quiz_bot') return renderQuizBotTab(body, ov, suite, isOwner);
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
@@ -2510,12 +2527,12 @@
       body.querySelectorAll('.adm-xban-user-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const uid = Number(btn.dataset.uid);
-          openInlineUserBox(uid, `إكس باند "${escapeHtml(btn.dataset.uname)}"`, `<input type="text" class="adm-inline-ban-reason" placeholder="سبب الإكس باند..." />`, 'تأكيد إكس باند', true, async (box) => {
+          openInlineUserBox(uid, `إكس باند شامل "${escapeHtml(btn.dataset.uname)}"`, `<input type="text" class="adm-inline-ban-reason" placeholder="سبب الإكس باند..." />`, 'تأكيد إكس باند', true, async (box) => {
             const reason = (box.querySelector('.adm-inline-ban-reason')?.value || '').trim();
             if (!isOwner && reason.length < 2) return showToast('يرجى كتابة السبب.', true);
             try {
               await api('/api/admin/ban', { method: 'POST', body: { targetKey: `user:${uid}`, reason, banType: 'xban' } });
-              showToast('تم تنفيذ إكس باند بنجاح.');
+              showToast('تم تنفيذ الإكس باند الشامل بنجاح.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
           });
@@ -2524,12 +2541,21 @@
       body.querySelectorAll('.adm-ban-user-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const uid = Number(btn.dataset.uid);
-          openInlineUserBox(uid, `حظر نهائي لـ "${escapeHtml(btn.dataset.uname)}"`, `<input type="text" class="adm-inline-ban-reason" placeholder="سبب الحظر..." />`, 'تأكيد الحظر', true, async (box) => {
+          const html = `
+            <select class="adm-inline-ban-type" style="margin-bottom:6px;">
+              <option value="device">📱 حظر ذكي للجهاز والمتصفح (يمنع الزائر والحساب الجديد حتى مع VPN)</option>
+              <option value="account">👤 حظر الحساب فقط (لا يمس الأجهزة والشبكات المشتركة)</option>
+              <option value="xban">🛡️ حظر شامل X-Ban (حساب + جهاز + متصفح + IP)</option>
+            </select>
+            <input type="text" class="adm-inline-ban-reason" placeholder="سبب الحظر..." />
+          `;
+          openInlineUserBox(uid, `الحظر الذكي لـ "${escapeHtml(btn.dataset.uname)}"`, html, 'تأكيد الحظر', true, async (box) => {
+            const banType = box.querySelector('.adm-inline-ban-type')?.value || 'device';
             const reason = (box.querySelector('.adm-inline-ban-reason')?.value || '').trim();
             if (!isOwner && reason.length < 2) return showToast('يرجى كتابة السبب.', true);
             try {
-              await api('/api/admin/ban', { method: 'POST', body: { targetKey: `user:${uid}`, reason, banType: 'ban' } });
-              showToast('تم حظر العضو نهائياً.');
+              await api('/api/admin/ban', { method: 'POST', body: { targetKey: `user:${uid}`, reason, banType } });
+              showToast(banType === 'device' ? 'تم تنفيذ حظر الجهاز والمتصفح الذكي بنجاح.' : banType === 'xban' ? 'تم تنفيذ الحظر الشامل (X-Ban).' : 'تم حظر الحساب بنجاح.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
           });
@@ -2828,6 +2854,9 @@
         return;
       }
       const bans = canBan ? (Array.isArray(suite.bans) ? suite.bans : (Array.isArray(ov.bans) ? ov.bans : [])) : [];
+      const bannedDevices = canBan && Array.isArray(suite.bannedDevices) ? suite.bannedDevices : [];
+      const banTargetKeysSet = new Set(bans.map((b) => String(b.target_key || '')));
+      const orphanDeviceBans = bannedDevices.filter((bd) => bd && bd.id && !banTargetKeysSet.has(String(bd.target_key || '')));
       const roomBansList = canBan ? (Array.isArray(suite.roomBans) ? suite.roomBans : (Array.isArray(ov.roomBans) ? ov.roomBans : [])) : [];
       const mutes = canMute ? (Array.isArray(suite.mutes) ? suite.mutes : (Array.isArray(ov.mutes) ? ov.mutes : [])) : [];
       const reports = Array.isArray(ov.reports) ? ov.reports : [];
@@ -2844,9 +2873,16 @@
         ...onlineGuests.map((g) => `<option value="${escapeHtml(g.key)}">زائر: ${escapeHtml(g.name || 'زائر')}</option>`)
       ].join('');
 
+      const getBanPillHtml = (banTypeRaw) => {
+        const bt = String(banTypeRaw || '').toLowerCase();
+        if (bt === 'xban') return '<span class="ban-type-pill is-xban"><i class="fa-solid fa-shield-virus"></i> إكس باند شامل</span>';
+        if (bt === 'device') return '<span class="ban-type-pill is-device"><i class="fa-solid fa-mobile-screen-button"></i> حظر جهاز ومتصفح</span>';
+        return '<span class="ban-type-pill is-account"><i class="fa-solid fa-user-lock"></i> حظر حساب</span>';
+      };
+
       body.innerHTML = `
         <div class="owner-suite-section">
-          <h4><i class="fa-solid fa-gavel" style="color:#f87171;"></i> تنفيذ إجراء (${canBan && canMute ? 'حظر / كتم' : (canBan ? 'حظر' : 'كتم')})</h4>
+          <h4><i class="fa-solid fa-gavel" style="color:#f87171;"></i> نظام الحظر الذكي المحصّن والكتم</h4>
           <div class="form-grid-2">
             <div>
               <label class="muted">اختر العضو أو الزائر المستهدف</label>
@@ -2856,6 +2892,16 @@
               <label class="muted">السبب</label>
               <input type="text" id="bmReasonInput" placeholder="سبب الإجراء..." maxlength="160" />
             </div>
+            ${canBan ? `
+              <div>
+                <label class="muted">نوع الحظر الذكي</label>
+                <select id="bmBanTypeSel">
+                  <option value="device">📱 حظر الجهاز والمتصفح الذكي (يمنع الزائر والحساب الجديد حتى مع VPN)</option>
+                  <option value="account">👤 حظر الحساب فقط (لا يمس الشبكات المشتركة)</option>
+                  <option value="xban">🛡️ حظر شامل X-Ban (حساب + جهاز + متصفح + IP)</option>
+                </select>
+              </div>
+            ` : ''}
             ${canMute ? `
               <div>
                 <label class="muted">مدة الكتم</label>
@@ -2870,30 +2916,49 @@
             ` : ''}
           </div>
           <div class="inline-row" style="flex-wrap:wrap;margin-top:8px;gap:8px;">
-            ${canBan ? `<button type="button" id="bmExecBanBtn" class="btn-danger btn-xs"><i class="fa-solid fa-ban"></i> حظر نهائي</button>` : ''}
-            ${canBan ? `<button type="button" id="bmExecXBanBtn" class="btn-danger btn-xs"><i class="fa-solid fa-shield-virus"></i> إكس باند (X-Ban)</button>` : ''}
+            ${canBan ? `<button type="button" id="bmExecBanBtn" class="btn-danger btn-xs"><i class="fa-solid fa-ban"></i> تنفيذ الحظر المحدد</button>` : ''}
+            ${canBan ? `<button type="button" id="bmExecXBanBtn" class="btn-danger btn-xs"><i class="fa-solid fa-shield-virus"></i> إكس باند سريع</button>` : ''}
             ${canMute ? `<button type="button" id="bmExecMuteBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-volume-xmark"></i> كتم مؤقت</button>` : ''}
           </div>
         </div>
 
         ${canBan ? `
           <div class="owner-suite-section" style="margin-top:12px;">
-            <h4><i class="fa-solid fa-ban" style="color:#f87171;"></i> قائمة المحظورين نهائياً (${bans.length})</h4>
+            <h4><i class="fa-solid fa-ban" style="color:#f87171;"></i> إدارة المحظورين (${bans.length + orphanDeviceBans.length})</h4>
             <div class="news-feed-list">
               ${bans.length ? bans.map((b) => `
                 <div class="admin-list-card">
                   <div style="min-width:0;flex:1;">
-                    <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       <strong>${escapeHtml(b.target_name || b.target_key)}</strong>
-                      ${b.ban_type === 'xban'
-                        ? '<span class="lvl-pill-mini" style="background:#991b1b;color:#fff;margin-right:6px;">X-Ban</span>'
-                        : '<span class="lvl-pill-mini" style="background:rgba(239,68,68,0.22);color:#fca5a5;margin-right:6px;">حظر نهائي</span>'}
+                      ${getBanPillHtml(b.ban_type)}
                     </div>
-                    <div class="muted" style="margin-top:4px;"><strong>المنفّذ:</strong> ${escapeHtml(b.banned_by || 'الإدارة')} • <strong>السبب:</strong> ${escapeHtml(b.reason || 'بدون سبب')}</div>
+                    <div class="muted" style="margin-top:4px;">
+                      <strong>المنفّذ:</strong> ${escapeHtml(b.banned_by || 'الإدارة')}
+                      • <strong>السبب:</strong> ${escapeHtml(b.reason || 'بدون سبب')}
+                      ${b.device_id ? `• <strong>جهاز:</strong> <code>${escapeHtml(String(b.device_id).slice(0, 14))}…</code>` : ''}
+                      ${b.fingerprint ? `• <strong>بصمة:</strong> <code>${escapeHtml(String(b.fingerprint).slice(0, 12))}</code>` : ''}
+                    </div>
                   </div>
-                  <button type="button" class="btn-secondary btn-xs owner-unban-tab-btn" data-bk="${escapeHtml(b.target_key)}"><i class="fa-solid fa-unlock"></i> فك الحظر</button>
+                  <button type="button" class="btn-primary btn-xs owner-unban-tab-btn" data-bk="${escapeHtml(b.target_key)}"><i class="fa-solid fa-unlock"></i> فك الحظر</button>
                 </div>
-              `).join('') : '<div class="muted">لا يوجد محظورون حالياً.</div>'}
+              `).join('') : ''}
+              ${orphanDeviceBans.map((bd) => `
+                <div class="admin-list-card">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <strong>${escapeHtml(bd.target_name || bd.device_id || bd.id)}</strong>
+                      ${getBanPillHtml(bd.ban_type || 'device')}
+                    </div>
+                    <div class="muted" style="margin-top:4px;">
+                      <strong>المنفّذ:</strong> ${escapeHtml(bd.banned_by || 'الإدارة')}
+                      • <strong>السبب:</strong> ${escapeHtml(bd.reason || 'حظر جهاز')}
+                    </div>
+                  </div>
+                  <button type="button" class="btn-primary btn-xs owner-unban-device-btn" data-did="${escapeHtml(bd.id)}"><i class="fa-solid fa-unlock"></i> فك الحظر</button>
+                </div>
+              `).join('')}
+              ${!bans.length && !orphanDeviceBans.length ? '<div class="muted">لا يوجد محظورون حالياً.</div>' : ''}
             </div>
           </div>
 
@@ -2953,11 +3018,16 @@
         if (!isOwner && reason.length < 2) return showToast('يرجى كتابة سبب الإجراء.', true);
         try {
           await api('/api/mod/ban', { method: 'POST', body: { targetKey, reason, banType } });
-          showToast(banType === 'xban' ? 'تم تنفيذ X-Ban بنجاح!' : 'تم حظر المستخدم نهائياً.');
+          const msg = banType === 'xban'
+            ? 'تم تنفيذ X-Ban الشامل بنجاح!'
+            : banType === 'device'
+              ? 'تم تنفيذ حظر الجهاز والمتصفح الذكي بنجاح!'
+              : 'تم حظر الحساب بنجاح!';
+          showToast(msg);
           refreshPanel('bans_mutes');
         } catch (err) { showToast(err.message, true); }
       };
-      $('bmExecBanBtn')?.addEventListener('click', () => execBan('ban'));
+      $('bmExecBanBtn')?.addEventListener('click', () => execBan($('bmBanTypeSel')?.value || 'device'));
       $('bmExecXBanBtn')?.addEventListener('click', () => execBan('xban'));
       $('bmExecMuteBtn')?.addEventListener('click', async () => {
         const targetKey = $('bmTargetSel')?.value || '';
@@ -2976,7 +3046,16 @@
         btn.addEventListener('click', async () => {
           try {
             await api(`/api/admin/ban/${encodeURIComponent(btn.dataset.bk)}`, { method: 'DELETE' });
-            showToast('تم فك الحظر بنجاح!');
+            showToast('تم فك الحظر وإزالة بصمة الجهاز بنجاح!');
+            refreshPanel('bans_mutes');
+          } catch (err) { showToast(err.message, true); }
+        });
+      });
+      body.querySelectorAll('.owner-unban-device-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/admin/banned-device/${encodeURIComponent(btn.dataset.did)}`, { method: 'DELETE' });
+            showToast('تم فك حظر الجهاز بنجاح!');
             refreshPanel('bans_mutes');
           } catch (err) { showToast(err.message, true); }
         });
@@ -3017,6 +3096,359 @@
           } catch (err) { showToast(err.message, true); }
         });
       });
+    }
+
+    function renderLiveRoomsMonitorTab(body, ov, _suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">رادار الغرف المباشر حصري لصاحب الموقع (المستوى 15).</div>';
+        return;
+      }
+      stopLiveRadarSafe();
+
+      const radarMap = new Map();
+      const initialRooms = Array.isArray(ov.rooms) ? ov.rooms : (Array.isArray(state.rooms) ? state.rooms : []);
+      initialRooms.forEach((rm) => {
+        radarMap.set(rm.id, {
+          room: rm,
+          onlineCount: Number(rm.realOnlineCount ?? rm.onlineCount ?? 0),
+          activeMics: [],
+          messages: []
+        });
+      });
+
+      body.innerHTML = `
+        <div class="radar-toolbar">
+          <div class="radar-live-badge">
+            <span class="radar-live-dot"></span>
+            <span>رادار الغرف المباشر — بث حي لآخر 30 رسالة بكل غرفة (يُفعّل أثناء فتح هذا التبويب فقط)</span>
+          </div>
+          <div class="inline-row" style="gap:8px;">
+            <span class="muted" id="radarRoomsCountBadge">${initialRooms.length} غرف</span>
+            <button type="button" id="radarRefreshAllBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> تحديث فوري</button>
+          </div>
+        </div>
+        <div id="radarRoomsGrid" class="radar-rooms-grid">
+          <div class="muted" style="padding:18px;text-align:center;">جاري الاتصال برادار الغرف المباشر...</div>
+        </div>
+      `;
+
+      const formatMsgSummaryHtml = (rid, m) => {
+        if (!m || !m.id) return '';
+        const isSys = Boolean(m.is_admin_notice || m.msg_type === 'system' || m.sender_key === 'system:official');
+        const senderKey = String(m.sender_key || '');
+        const isOwnerSender = m.sender_role === 'site_owner' || senderKey === state.user?.key;
+        let textPreview = String(m.content || '').trim();
+        if (!textPreview && m.msg_type === 'image') textPreview = '[صورة]';
+        else if (!textPreview && m.msg_type === 'audio') textPreview = '[رسالة صوتية]';
+        else if (!textPreview && m.msg_type === 'sticker') textPreview = '[ملصق]';
+        else if (m.msg_type === 'image' && textPreview) textPreview = `🖼️ ${textPreview}`;
+        else if (m.msg_type === 'audio' && textPreview) textPreview = `🎙️ ${textPreview}`;
+
+        return `
+          <div class="radar-msg-row" data-radar-msg-id="${escapeHtml(m.id)}">
+            <div class="radar-msg-body">
+              <strong style="color:${isSys ? '#fbbf24' : '#93c5fd'};">${escapeHtml(m.sender_name || 'مستخدم')}:</strong>
+              <span>${escapeHtml(textPreview.slice(0, 180))}</span>
+            </div>
+            <div class="radar-msg-actions">
+              ${!isSys && senderKey && !isOwnerSender ? `
+                <button type="button" class="radar-mini-btn warn radar-mute-user-btn" data-rid="${escapeHtml(rid)}" data-uk="${escapeHtml(senderKey)}" data-uname="${escapeHtml(m.sender_name || '')}" title="كتم العضو (15 دقيقة)">
+                  <i class="fa-solid fa-volume-xmark"></i>
+                </button>
+              ` : ''}
+              <button type="button" class="radar-mini-btn danger radar-del-msg-btn" data-rid="${escapeHtml(rid)}" data-mid="${escapeHtml(m.id)}" title="حذف الرسالة">
+                <i class="fa-solid fa-trash-can"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      };
+
+      const renderCardMics = (rid) => {
+        const entry = radarMap.get(rid);
+        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
+        if (!entry || !card) return;
+        const micsEl = card.querySelector('.radar-mics-strip');
+        if (!micsEl) return;
+        const activeMics = Array.isArray(entry.activeMics) ? entry.activeMics.filter((s) => s && s.holderKey) : [];
+        if (!activeMics.length) {
+          micsEl.innerHTML = '<span class="muted" style="font-size:11px;"><i class="fa-solid fa-microphone-slash"></i> لا يوجد متحدثون على المايك حالياً</span>';
+          return;
+        }
+        micsEl.innerHTML = activeMics.map((s) => `
+          <div class="radar-mic-chip">
+            <span><i class="fa-solid fa-microphone"></i> #${s.slot} ${escapeHtml(s.holderName || s.holderKey)}</span>
+            ${s.holderRole !== 'site_owner' && s.holderKey !== state.user?.key ? `
+              <button type="button" class="radar-mini-btn danger radar-kick-mic-btn" data-rid="${escapeHtml(rid)}" data-slot="${Number(s.slot)}" data-uk="${escapeHtml(s.holderKey)}" title="سحب المايك">
+                <i class="fa-solid fa-arrow-down"></i>
+              </button>
+            ` : ''}
+          </div>
+        `).join('');
+      };
+
+      const renderCardOnlineCount = (rid) => {
+        const entry = radarMap.get(rid);
+        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
+        if (!entry || !card) return;
+        const pill = card.querySelector('.radar-online-pill');
+        if (pill) {
+          pill.innerHTML = `<i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل`;
+        }
+      };
+
+      const renderCardMessages = (rid, scrollBottom = false) => {
+        const entry = radarMap.get(rid);
+        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
+        if (!entry || !card) return;
+        const feed = card.querySelector('.radar-messages-feed');
+        if (!feed) return;
+        const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+        const msgs = (Array.isArray(entry.messages) ? entry.messages : []).slice(-30);
+        feed.innerHTML = msgs.length
+          ? msgs.map((m) => formatMsgSummaryHtml(rid, m)).join('')
+          : '<div class="muted" style="text-align:center;padding:24px 8px;">لا توجد رسائل في هذه الغرفة حالياً.</div>';
+        if (scrollBottom || wasNearBottom) {
+          feed.scrollTop = feed.scrollHeight;
+        }
+      };
+
+      const renderAllRadarCards = () => {
+        const grid = $('radarRoomsGrid');
+        if (!grid) return;
+        const entries = [...radarMap.values()];
+        if ($('radarRoomsCountBadge')) {
+          $('radarRoomsCountBadge').textContent = `${entries.length} غرف`;
+        }
+        if (!entries.length) {
+          grid.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">لا توجد غرف متاحة للمراقبة.</div>';
+          return;
+        }
+        grid.innerHTML = entries.map((entry) => {
+          const r = entry.room || {};
+          const rid = r.id;
+          return `
+            <div class="radar-room-card" data-radar-room="${escapeHtml(rid)}">
+              <div class="radar-room-head">
+                <div class="radar-room-title">
+                  <span>${escapeHtml(r.icon || '💬')}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.name || rid)}</span>
+                </div>
+                <div class="inline-row" style="gap:6px;">
+                  <span class="radar-online-pill"><i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل</span>
+                  <button type="button" class="radar-mini-btn danger radar-clear-room-btn" data-rid="${escapeHtml(rid)}" title="تنظيف الغرفة"><i class="fa-solid fa-broom"></i></button>
+                </div>
+              </div>
+              <div class="radar-mics-strip"></div>
+              <div class="radar-messages-feed"></div>
+              <form class="radar-composer-row" data-rid="${escapeHtml(rid)}">
+                <input type="text" class="radar-quick-input" maxlength="500" placeholder="أرسل رسالة مباشرة لغرفة ${escapeHtml(r.name || rid)}..." />
+                <button type="submit" class="btn-primary btn-xs" style="min-height:36px;"><i class="fa-solid fa-paper-plane"></i> إرسال</button>
+              </form>
+            </div>
+          `;
+        }).join('');
+
+        entries.forEach((entry) => {
+          renderCardMics(entry.room.id);
+          renderCardOnlineCount(entry.room.id);
+          renderCardMessages(entry.room.id, true);
+        });
+      };
+
+      // Delegated events inside radarRoomsGrid so partial updates preserve fast interactivity
+      const gridEl = $('radarRoomsGrid');
+      gridEl?.addEventListener('click', async (e) => {
+        const delBtn = e.target.closest('.radar-del-msg-btn');
+        if (delBtn) {
+          const rid = delBtn.dataset.rid;
+          const mid = delBtn.dataset.mid;
+          if (!rid || !mid) return;
+          try {
+            await api(`/api/chat/messages/${encodeURIComponent(mid)}?roomId=${encodeURIComponent(rid)}`, { method: 'DELETE' });
+            const entry = radarMap.get(rid);
+            if (entry) {
+              entry.messages = entry.messages.filter((m) => String(m.id) !== String(mid));
+              renderCardMessages(rid, false);
+            }
+            showToast('تم حذف الرسالة من الغرفة.');
+          } catch (err) { showToast(err.message, true); }
+          return;
+        }
+
+        const muteBtn = e.target.closest('.radar-mute-user-btn');
+        if (muteBtn) {
+          const rid = muteBtn.dataset.rid;
+          const uk = muteBtn.dataset.uk;
+          const uname = muteBtn.dataset.uname || uk;
+          if (!uk) return;
+          try {
+            await api('/api/mod/mute', { method: 'POST', body: { targetKey: uk, roomId: rid, durationMinutes: 15, reason: 'كتم سريع من رادار الغرف' } });
+            showToast(`تم كتم "${uname}" لمدة 15 دقيقة.`);
+          } catch (err) { showToast(err.message, true); }
+          return;
+        }
+
+        const kickMicBtn = e.target.closest('.radar-kick-mic-btn');
+        if (kickMicBtn) {
+          const rid = kickMicBtn.dataset.rid;
+          const slot = Number(kickMicBtn.dataset.slot);
+          const uk = kickMicBtn.dataset.uk;
+          if (!rid) return;
+          try {
+            const res = await api('/api/chat/mics/kick', { method: 'POST', body: { roomId: rid, slot, targetKey: uk } });
+            const entry = radarMap.get(rid);
+            if (entry && Array.isArray(res?.slots)) {
+              entry.activeMics = res.slots.filter((s) => s && s.holderKey);
+              renderCardMics(rid);
+            }
+            showToast('تم سحب المايك بنجاح.');
+          } catch (err) { showToast(err.message, true); }
+          return;
+        }
+
+        const clearBtn = e.target.closest('.radar-clear-room-btn');
+        if (clearBtn) {
+          const rid = clearBtn.dataset.rid;
+          if (!rid) return;
+          try {
+            await api('/api/mod/clear-room', { method: 'POST', body: { roomId: rid } });
+            const entry = radarMap.get(rid);
+            if (entry) {
+              entry.messages = [];
+              renderCardMessages(rid, false);
+            }
+            showToast('تم تنظيف الغرفة بنجاح.');
+          } catch (err) { showToast(err.message, true); }
+        }
+      });
+
+      gridEl?.addEventListener('submit', async (e) => {
+        const form = e.target.closest('.radar-composer-row');
+        if (!form) return;
+        e.preventDefault();
+        const rid = form.dataset.rid;
+        const inp = form.querySelector('.radar-quick-input');
+        const text = (inp?.value || '').trim();
+        if (!rid || !text) return;
+        inp.value = '';
+        try {
+          const res = await api('/api/owner/action', {
+            method: 'POST',
+            body: { action: 'radar_send_message', roomId: rid, content: text }
+          });
+          if (res?.msg) {
+            const entry = radarMap.get(rid);
+            if (entry && !entry.messages.some((m) => String(m.id) === String(res.msg.id))) {
+              entry.messages.push(res.msg);
+              entry.messages = entry.messages.slice(-30);
+              renderCardMessages(rid, true);
+            }
+          }
+        } catch (err) {
+          showToast(err.message, true);
+          inp.value = text;
+        }
+      });
+
+      const hydrateAndStartRadar = async () => {
+        try {
+          const res = await api('/api/owner/live-rooms-radar');
+          if (state.activeAdminTab !== 'live_rooms_monitor') return;
+          if (Array.isArray(res?.rooms)) {
+            radarMap.clear();
+            res.rooms.forEach((item) => {
+              if (!item?.room?.id) return;
+              radarMap.set(item.room.id, {
+                room: item.room,
+                onlineCount: Number(item.onlineCount) || 0,
+                activeMics: Array.isArray(item.activeMics) ? item.activeMics : [],
+                messages: Array.isArray(item.messages) ? item.messages.slice(-30) : []
+              });
+            });
+          }
+        } catch (err) {
+          showToast(err.message || 'تعذر تحميل بيانات الرادار.', true);
+        }
+
+        if (state.activeAdminTab !== 'live_rooms_monitor') return;
+        renderAllRadarCards();
+
+        const roomIds = [...radarMap.keys()];
+        window.AsilRealtime?.startMultiRoomRadar?.(roomIds, {
+          onRoomMessages(rid, msgs) {
+            if (state.activeAdminTab !== 'live_rooms_monitor') return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.messages = Array.isArray(msgs) ? msgs.slice(-30) : [];
+            renderCardMessages(rid, false);
+          },
+          onNewMessage(msg) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id) return;
+            const entry = radarMap.get(msg.room_id);
+            if (!entry) return;
+            if (!entry.messages.some((m) => String(m.id) === String(msg.id))) {
+              entry.messages.push(msg);
+              entry.messages = entry.messages.slice(-30);
+              renderCardMessages(msg.room_id, true);
+            }
+          },
+          onMessageUpdated(msg) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id) return;
+            const entry = radarMap.get(msg.room_id);
+            if (!entry) return;
+            const idx = entry.messages.findIndex((m) => String(m.id) === String(msg.id));
+            if (idx >= 0) {
+              entry.messages[idx] = msg;
+              renderCardMessages(msg.room_id, false);
+            }
+          },
+          onMessageDeleted(rid, msgId) {
+            if (state.activeAdminTab !== 'live_rooms_monitor') return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.messages = entry.messages.filter((m) => String(m.id) !== String(msgId));
+            renderCardMessages(rid, false);
+          },
+          onRoomCleared(rid) {
+            if (state.activeAdminTab !== 'live_rooms_monitor') return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.messages = [];
+            renderCardMessages(rid, false);
+          },
+          onRoomMics(rid, slots) {
+            if (state.activeAdminTab !== 'live_rooms_monitor') return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.activeMics = (Array.isArray(slots) ? slots : []).filter((s) => s && s.holderKey);
+            renderCardMics(rid);
+          },
+          onRoomUsers(rid, users) {
+            if (state.activeAdminTab !== 'live_rooms_monitor') return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.onlineCount = Array.isArray(users) ? users.length : 0;
+            renderCardOnlineCount(rid);
+          },
+          onPresenceMap(byRoom) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !byRoom) return;
+            for (const [rid, list] of Object.entries(byRoom)) {
+              const entry = radarMap.get(rid);
+              if (entry && Array.isArray(list)) {
+                entry.onlineCount = list.length;
+                renderCardOnlineCount(rid);
+              }
+            }
+          }
+        });
+      };
+
+      $('radarRefreshAllBtn')?.addEventListener('click', () => {
+        hydrateAndStartRadar();
+      });
+
+      hydrateAndStartRadar();
     }
 
     function renderAuditLogTab(body, ov, suite, isOwner) {
@@ -3808,9 +4240,11 @@
   }
 
   window.AsilAdminPanel = {
+    stopLiveRadar: stopLiveRadarSafe,
     openModal(ctx, rawTab = 'auto', preselectRoomId = null, subOverride = null) {
       const isOwnerInit = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
       if (!isOwnerInit) {
+        stopLiveRadarSafe();
         if (typeof ctx.showToast === 'function') {
           ctx.showToast('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.', true);
         }
@@ -3831,6 +4265,7 @@
         if (!mEl || mEl.classList.contains('hidden')) return;
         const ownerNow = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
         if (!ownerNow) {
+          stopLiveRadarSafe();
           if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
           else mEl.classList.add('hidden');
           if (typeof ctx.showToast === 'function') ctx.showToast('تم سحب صلاحيات لوحة التحكم من حسابك.', true);
@@ -3841,14 +4276,16 @@
           ctx.state.adminOverview.ranks = ctx.state.ranks;
           const activeTag = document.activeElement?.tagName;
           const isTypingInsideModal = activeTag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && mEl.contains(document.activeElement);
+          const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
+          if (curTab === 'live_rooms_monitor') {
+            return;
+          }
           if (payload && payload.kind && !isTypingInsideModal) {
             clearTimeout(syncDebounceTimer);
             syncDebounceTimer = setTimeout(() => {
-              const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
               renderer.refreshPanel(curTab, ctx.state.editingRoomId || null, null, true);
             }, 400);
           } else if (!isTypingInsideModal) {
-            const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
             renderer.renderOwnerEmergencyBar(true, ctx.state.adminOverview, ctx.state.ownerSuite);
             renderer.renderTab(curTab);
           }
@@ -3865,6 +4302,7 @@
       const renderer = createRenderer(ctx);
       const isOwner = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
       if (!isOwner) {
+        stopLiveRadarSafe();
         rootEl.innerHTML = '<div class="form-error" style="margin:24px;">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
         return Promise.resolve();
       }
@@ -3899,6 +4337,7 @@
         renderer.renderTab(tabName);
       });
       document.getElementById('standaloneAdmLogoutBtn')?.addEventListener('click', () => {
+        stopLiveRadarSafe();
         if (typeof opts.onLogout === 'function') opts.onLogout();
         else {
           localStorage.removeItem('arabic_chat_token_v3');

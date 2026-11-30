@@ -1023,6 +1023,16 @@ function emitAdminSyncEvent(kind = 'general', detail = {}) {
     }
   }
 }
+const OWNER_RADAR_ROOM = 'owner_radar';
+function hasOwnerRadarSubscribers() {
+  if (!io) return false;
+  const room = io.sockets?.adapter?.rooms?.get(OWNER_RADAR_ROOM);
+  return Boolean(room && room.size > 0);
+}
+function emitToOwnerRadar(event, payload) {
+  if (!io || !event || !hasOwnerRadarSubscribers()) return;
+  io.to(OWNER_RADAR_ROOM).emit(event, payload);
+}
 const recentDeletedMsgLog = new Map(); // msgId -> deletedAtMs
 const recentUpdatedMsgLog = new Map(); // msgId -> updatedAtMs
 function recordDeletedMessage(msgId) {
@@ -1217,6 +1227,7 @@ function syncRoomMicsToFirestore(roomId) {
   db.syncRoomMicsDoc(roomId, slots);
   if (io) {
     io.to(roomId).emit('room_mics', { roomId, slots });
+    emitToOwnerRadar('radar_room_mics', { roomId, slots });
   }
 }
 
@@ -1637,6 +1648,7 @@ function broadcastRoomUsers(roomId) {
       }
     }
   }
+  emitToOwnerRadar('radar_room_users', { roomId, users: ownerPayload.users });
 }
 
 function broadcastGlobalOnlineUsers() {
@@ -1671,6 +1683,7 @@ function broadcastRoomsList() {
       }
     }
   }
+  emitToOwnerRadar('radar_rooms', { rooms: ownerRooms });
 }
 
 function broadcastTypingUsers(roomId) {
@@ -2299,7 +2312,9 @@ app.get('/api/emojis', (_req, res) => {
   res.json({ emojis: db.getAllCustomEmojis() });
 });
 
-app.get('/api/settings/public', (_req, res) => {
+app.get('/api/settings/public', (req, res) => {
+  const { ip, deviceId, fingerprint } = getClientTelemetry(req);
+  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   const webApiKey = String(process.env.FIREBASE_WEB_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
   const firebaseWebConfig = webApiKey
     ? {
@@ -2313,7 +2328,28 @@ app.get('/api/settings/public', (_req, res) => {
         projectId: db.FIREBASE_PROJECT_ID,
         firestoreDatabaseId: db.FIRESTORE_DATABASE_ID
       };
-  res.json({ settings: db.getPublicSiteSettings(), firebaseWebConfig });
+  res.json({
+    settings: db.getPublicSiteSettings(),
+    firebaseWebConfig,
+    deviceBan: deviceBan
+      ? {
+          banned: true,
+          banType: deviceBan.ban_type || 'device',
+          reason: deviceBan.reason || 'تم حظر هذا الجهاز من دخول الشات.'
+        }
+      : null
+  });
+});
+
+app.get('/api/ban-status', (req, res) => {
+  const { ip, deviceId, fingerprint } = getClientTelemetry(req);
+  const ban = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  if (!ban) return res.json({ banned: false });
+  return res.json({
+    banned: true,
+    banType: ban.ban_type || 'device',
+    reason: ban.reason || 'تم حظر هذا الجهاز من دخول الشات.'
+  });
 });
 
 // ==========================================
@@ -4537,11 +4573,19 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
     return res.status(403).json({ error: 'لا تملك صلاحية الحظر.' });
   }
   const { targetKey, reason, banType } = req.body || {};
+  const rawType = String(banType || '').trim().toLowerCase();
+  const normalizedBanType = rawType === 'xban' ? 'xban' : rawType === 'device' ? 'device' : 'account';
   const cleanReason = String(reason || '').trim().slice(0, 240);
   if (!isOwner && cleanReason.length < 2) {
     return res.status(400).json({ error: 'يجب كتابة سبب الحظر (حرفان على الأقل).' });
   }
-  const effectiveReason = cleanReason || (banType === 'xban' ? 'بقرار من المالك (X-Ban)' : 'بقرار من المالك');
+  const defaultBanReason =
+    normalizedBanType === 'xban'
+      ? 'بقرار إداري (حظر شامل X-Ban)'
+      : normalizedBanType === 'device'
+        ? 'بقرار إداري (حظر ذكي للجهاز والمتصفح)'
+        : 'بقرار إداري (حظر الحساب)';
+  const effectiveReason = cleanReason || defaultBanReason;
   if (!targetKey || db.isProtectedSupremeOwnerKey(targetKey)) {
     return res.status(403).json({ error: 'لا يمكن حظر صاحب الموقع.' });
   }
@@ -4554,6 +4598,9 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
     const uid = Number(String(targetKey).replace('user:', ''));
     const row = db.findUserById(uid);
     if (row) {
+      if (db.isSupremeOwnerEmail(row.email) || row.role === 'site_owner') {
+        return res.status(403).json({ error: 'حساب صاحب الموقع محمي بالكامل.' });
+      }
       if (!isOwner && db.getRankPower(row.role) >= db.getRankPower(req.authUser.role)) {
         return res.status(403).json({ error: 'لا يمكنك حظر رتبة أعلى منك أو مساوية لك.' });
       }
@@ -4579,23 +4626,32 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
     targetDevice = live.deviceId || targetDevice;
     targetFingerprint = live.fingerprint || targetFingerprint;
   }
-  db.banTarget({
+  const ok = db.banTarget({
     targetKey,
     targetName,
     email: targetEmail,
-    ipAddress: targetIp,
-    deviceId: banType === 'xban' ? targetDevice : '',
-    fingerprint: banType === 'xban' ? targetFingerprint : '',
-    banType: banType === 'xban' ? 'xban' : 'ban',
+    ipAddress: normalizedBanType === 'xban' ? targetIp : '',
+    deviceId: normalizedBanType === 'device' || normalizedBanType === 'xban' ? targetDevice : '',
+    fingerprint: normalizedBanType === 'device' || normalizedBanType === 'xban' ? targetFingerprint : '',
+    banType: normalizedBanType,
     reason: effectiveReason,
     bannedBy: req.authUser.name,
     bannedByKey: req.authUser.key
   });
+  if (!ok) {
+    return res.status(403).json({ error: 'لا يمكن حظر صاحب الموقع.' });
+  }
+  const actionLabel =
+    normalizedBanType === 'xban'
+      ? 'إكس باند X-Ban'
+      : normalizedBanType === 'device'
+        ? 'حظر جهاز ومتصفح ذكي'
+        : 'حظر حساب';
   db.addAdminLog({
     actorKey: req.authUser.key,
     actorName: req.authUser.name,
     actorRole: req.authUser.role,
-    action: banType === 'xban' ? 'إكس باند X-Ban' : 'حظر نهائي',
+    action: actionLabel,
     targetKey,
     targetName,
     details: effectiveReason
@@ -4605,14 +4661,14 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
     actorKey: req.authUser.key,
     targetName,
     targetKey,
-    actionType: banType === 'xban' ? 'xban' : 'ban',
+    actionType: normalizedBanType,
     reason: effectiveReason
   });
 
-  kickTargetFromPresence(targetKey, { reason: 'تم حظرك من الشات', banned: true });
+  kickTargetFromPresence(targetKey, { reason: effectiveReason, banned: true });
   await db.flushWrites();
-  emitAdminSyncEvent('ban_added', { targetKey });
-  return res.json({ ok: true, bans: db.getAllBans() });
+  emitAdminSyncEvent('ban_added', { targetKey, banType: normalizedBanType });
+  return res.json({ ok: true, bans: db.getAllBans(), bannedDevices: db.getAllBannedDevices() });
 });
 
 app.post('/api/admin/ghost', requirePanelAccess, async (req, res) => {
@@ -4673,7 +4729,26 @@ app.delete('/api/admin/ban/:key', requirePanelAccess, async (req, res) => {
   });
   emitAdminSyncEvent('ban_removed', { targetKey });
   await db.flushWrites();
-  return res.json({ ok: true, bans: db.getAllBans() });
+  return res.json({ ok: true, bans: db.getAllBans(), bannedDevices: db.getAllBannedDevices() });
+});
+
+app.delete('/api/admin/banned-device/:id', requirePanelAccess, async (req, res) => {
+  if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'ban')) {
+    return res.status(403).json({ error: 'لا تملك صلاحية فك حظر الأجهزة.' });
+  }
+  const docId = decodeURIComponent(req.params.id);
+  db.unbanDeviceById(docId);
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'فك حظر جهاز',
+    targetKey: docId,
+    targetName: docId
+  });
+  emitAdminSyncEvent('ban_removed', { targetKey: docId });
+  await db.flushWrites();
+  return res.json({ ok: true, bans: db.getAllBans(), bannedDevices: db.getAllBannedDevices() });
 });
 
 app.post('/api/admin/unmute', requirePanelAccess, async (req, res) => {
@@ -5648,6 +5723,7 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
     multiAccounts,
     users,
     bans: db.getAllBans(),
+    bannedDevices: db.getAllBannedDevices(),
     mutes: db.getAllActiveMutes(),
     adminLogs: db.getAdminLogs(100),
     pmLinkAlerts: db.getPmLinkAlerts(60),
@@ -5740,6 +5816,22 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
     ranks: db.getAllRanks(),
     adUnits: Array.isArray(settings.ad_units) ? settings.ad_units : []
   });
+});
+
+app.get('/api/owner/live-rooms-radar', requireOwner, (_req, res) => {
+  const rooms = buildRoomsPayload(true).map((r) => {
+    const users = getRoomUsersList(r.id, true);
+    const messages = db.getRoomMessages(r.id, 30);
+    const activeMics = getPublicMicSlots(r.id).filter((s) => Boolean(s.holderKey));
+    return {
+      room: r,
+      onlineCount: users.length,
+      users,
+      activeMics,
+      messages
+    };
+  });
+  return res.json({ ok: true, rooms });
 });
 
 app.get('/api/owner/staff-activity', requireOwner, (_req, res) => {
@@ -6186,6 +6278,34 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     return res.json({ ok: true, msg });
   }
 
+  if (action === 'radar_send_message') {
+    const rm = db.getRoomById(roomId);
+    const clean = String(content || message || '').trim().slice(0, 1000);
+    if (!rm || !clean) return res.status(400).json({ error: 'اختر الغرفة واكتب الرسالة.' });
+    const msg = db.addMessage({
+      roomId,
+      senderKey: actor.key,
+      senderName: actor.name,
+      senderRole: 'site_owner',
+      nameColor: actor.nameColor || '#fbbf24',
+      textColor: actor.textColor || '#0f172a',
+      nameBgColor: actor.nameBgColor || '',
+      neonColor: actor.neonColor || '',
+      fontFamily: actor.fontFamily || 'Cairo',
+      fontStyle: actor.fontStyle || 'Normal',
+      avatarUrl: actor.avatarUrl || '',
+      avatarFrame: actor.avatarFrame || 'owner_sovereign',
+      nameplateStyle: actor.nameplateStyle || 'crimson_royal',
+      nameShine: actor.nameShine || 'none',
+      vipWings: Boolean(actor.vipWings),
+      isAdminNotice: false,
+      msgType: 'text',
+      content: clean
+    });
+    await db.flushWrites();
+    return res.json({ ok: true, msg });
+  }
+
   if (action === 'global_broadcast') {
     const clean = String(content || '').trim().slice(0, 500);
     if (!clean) return res.status(400).json({ error: 'أدخل نص الإعلان العام.' });
@@ -6197,14 +6317,17 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#fef3c7';
     const rawFont = String(req.body?.fontFamily || 'Cairo, sans-serif').trim().slice(0, 60);
     const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'Cairo, sans-serif';
+    const nowTs = Date.now();
+    const broadcastId = `bc_${nowTs}_${crypto.randomBytes(4).toString('hex')}`;
     const broadcastObj = {
+      id: broadcastId,
       title: cleanTitle,
       content: clean,
       byName: actor.name,
       textColor: cleanTextColor,
       fontFamily: cleanFontFamily,
       cardStyle: cleanCardStyle,
-      ts: Date.now()
+      ts: nowTs
     };
     db.updateSiteSettings({ last_global_broadcast: broadcastObj });
     const pubSettings = db.getPublicSiteSettings();
@@ -8198,32 +8321,48 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
 app.post('/api/mod/ban', requireAuth, async (req, res) => {
   const entry = getPresenceOrAuthEntry(req);
   const targetKey = String(req.body?.targetKey || '').trim();
-  const banType = req.body?.banType === 'xban' ? 'xban' : 'ban';
+  const rawType = String(req.body?.banType || '').trim().toLowerCase();
+  const banType = rawType === 'xban' ? 'xban' : rawType === 'device' ? 'device' : 'account';
   const isOwner = entry.role === 'site_owner';
   if (!isOwner && !canDo(entry.role, 'ban')) return res.status(403).json({ error: 'لا تملك صلاحية الحظر.' });
   const check = canModerateWithImmunity(entry, targetKey);
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
   const cleanReason = String(req.body?.reason || '').trim().slice(0, 240);
-  const effectiveReason = cleanReason || (banType === 'xban' ? 'بقرار إداري (X-Ban)' : 'بقرار إداري');
+  const defaultReason =
+    banType === 'xban'
+      ? 'بقرار إداري (حظر شامل X-Ban)'
+      : banType === 'device'
+        ? 'بقرار إداري (حظر ذكي للجهاز والمتصفح)'
+        : 'بقرار إداري (حظر الحساب)';
+  const effectiveReason = cleanReason || defaultReason;
   const { targetName, targetEmail, targetIp, targetDevice, targetFingerprint } = check.info;
-  db.banTarget({
+  const ok = db.banTarget({
     targetKey,
     targetName,
     email: targetEmail,
-    ipAddress: targetIp,
-    deviceId: banType === 'xban' ? targetDevice : '',
-    fingerprint: banType === 'xban' ? targetFingerprint : '',
+    ipAddress: banType === 'xban' ? targetIp : '',
+    deviceId: banType === 'device' || banType === 'xban' ? targetDevice : '',
+    fingerprint: banType === 'device' || banType === 'xban' ? targetFingerprint : '',
     banType,
     reason: effectiveReason,
     bannedBy: entry.name,
     bannedByKey: entry.key
   });
+  if (!ok) {
+    return res.status(403).json({ error: 'لا يمكن حظر صاحب الموقع.' });
+  }
+  const actionLabel =
+    banType === 'xban'
+      ? 'إكس باند X-Ban'
+      : banType === 'device'
+        ? 'حظر جهاز ومتصفح ذكي'
+        : 'حظر حساب';
   db.addAdminLog({
     actorKey: entry.key,
     actorName: entry.name,
     actorRole: entry.role,
-    action: banType === 'xban' ? 'إكس باند X-Ban' : 'حظر نهائي',
+    action: actionLabel,
     targetKey,
     targetName,
     details: effectiveReason
@@ -8236,7 +8375,7 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
     actionType: banType,
     reason: effectiveReason
   });
-  kickTargetFromPresence(targetKey, { reason: 'تم حظرك من الشات', banned: true });
+  kickTargetFromPresence(targetKey, { reason: effectiveReason, banned: true });
   await db.flushWrites();
   emitAdminSyncEvent('ban_added', { targetKey, banType });
   return res.json({ ok: true });
@@ -8674,6 +8813,21 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('owner_radar_subscribe', (payload = {}, ack) => {
+    const isSup = isViewerSupremeOwner(authUser);
+    if (!isSup) {
+      if (typeof ack === 'function') ack({ error: 'صلاحية غير كافية.' });
+      return;
+    }
+    const enabled = Boolean(payload?.enabled !== false);
+    if (enabled) {
+      socket.join(OWNER_RADAR_ROOM);
+    } else {
+      socket.leave(OWNER_RADAR_ROOM);
+    }
+    if (typeof ack === 'function') ack({ ok: true, enabled });
+  });
+
   socket.on('disconnect', () => {
     const set = userSocketsMap.get(userKey);
     if (set) {
@@ -8707,23 +8861,28 @@ async function start() {
       } else {
         io.to(msg.room_id).emit('new_message', msg);
       }
+      emitToOwnerRadar('radar_message', msg);
     },
     onMessageUpdated(msg) {
       if (!io || !msg || !msg.room_id) return;
       io.to(msg.room_id).emit('message_updated', msg);
+      emitToOwnerRadar('radar_message_updated', msg);
     },
     onMessageDeleted(msgId, roomId) {
       if (!io || !roomId) return;
       io.to(roomId).emit('message_deleted', { id: msgId, roomId });
+      emitToOwnerRadar('radar_message_deleted', { id: msgId, roomId });
     },
     onRoomCleared(roomId) {
       if (!io || !roomId) return;
       io.to(roomId).emit('room_cleared', { roomId });
+      emitToOwnerRadar('radar_room_cleared', { roomId });
     },
     onRoomClearedAll() {
       if (!io) return;
       for (const r of db.getAllRooms()) {
         io.to(r.id).emit('room_cleared', { roomId: r.id });
+        emitToOwnerRadar('radar_room_cleared', { roomId: r.id });
       }
     },
     onPrivateMessage(pm) {

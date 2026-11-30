@@ -1172,6 +1172,27 @@
       <div class="banned-fullscreen-card">
         <div class="banned-fullscreen-icon"><i class="fa-solid fa-ban"></i></div>
         <h2 id="bannedOverlayReasonText">تم حظرك من الشات</h2>
+        <p id="bannedOverlaySubText" class="banned-fullscreen-sub"></p>
+      </div>
+    </div>
+
+    <!-- CENTERED LUXURY GLOBAL BROADCAST POPUP -->
+    <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gbPopupTitle">
+      <div id="globalBroadcastPopupCard" class="broadcast-popup-card broadcast-style-gold_3d">
+        <div class="broadcast-popup-glow" aria-hidden="true"></div>
+        <div class="broadcast-popup-header">
+          <div class="broadcast-popup-badge"><i class="fa-solid fa-bullhorn"></i> إعلان إداري عاجل</div>
+          <button type="button" id="gbPopupCloseX" class="broadcast-popup-x" title="إغلاق" aria-label="إغلاق">✕</button>
+        </div>
+        <h2 id="gbPopupTitle" class="broadcast-popup-title">إعلان عام</h2>
+        <div id="gbPopupContent" class="broadcast-popup-content"></div>
+        <div class="broadcast-popup-meta">
+          <span id="gbPopupSender"><i class="fa-solid fa-crown"></i> الإدارة العليا</span>
+          <span id="gbPopupTime">الآن</span>
+        </div>
+        <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
+          <i class="fa-solid fa-check"></i> إغلاق
+        </button>
       </div>
     </div>
 

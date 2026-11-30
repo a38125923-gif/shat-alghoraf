@@ -9,6 +9,8 @@
   const FINGERPRINT_KEY = 'arabic_chat_fp_v1';
   const USER_CACHE_KEY = 'arabic_chat_user_cache_v1';
   const MIRROR_CACHE_KEY = 'arabic_chat_mirror_v1';
+  const SEEN_BROADCASTS_KEY = 'asil_seen_broadcasts_v1';
+  const PAGE_BOOT_TS = Date.now();
 
   const NAME_ANIM_OPTIONS = [
     { id: 'none', label: 'ثابت (بدون حركة)' },
@@ -696,6 +698,10 @@
         osc.frequency.setValueAtTime(523.25, now);
         osc.frequency.setValueAtTime(659.25, now + 0.09);
         osc.frequency.setValueAtTime(783.99, now + 0.18);
+      } else if (kind === 'broadcast') {
+        osc.frequency.setValueAtTime(587.33, now);
+        osc.frequency.setValueAtTime(739.99, now + 0.11);
+        osc.frequency.setValueAtTime(880.0, now + 0.22);
       } else if (kind === 'mention') {
         osc.frequency.setValueAtTime(783.99, now);
         osc.frequency.setValueAtTime(1046.5, now + 0.09);
@@ -847,23 +853,45 @@
       err.banned = Boolean(data.banned);
       err.bannedBy = data.bannedBy || '';
       err.banReason = data.reason || '';
+      err.banType = data.banType || '';
       if (err.banned) {
-        showBanBlockedScreen();
+        showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
       }
       throw err;
     }
     return data;
   }
 
-  function showBanBlockedScreen() {
+  function showBanBlockedScreen(info = null) {
     stopProfileMusic();
     stopRadioStream();
     stopLocalMicStream();
     closeAllMicPeers();
+    try {
+      window.AsilAdminPanel?.stopLiveRadar?.();
+      window.AsilRealtime?.stop?.({ keepServerPresence: true });
+    } catch {
+      // ignore
+    }
+    $('authView')?.classList.add('hidden');
+    $('appView')?.classList.add('hidden');
     const overlay = $('bannedOverlay');
     const txtEl = $('bannedOverlayReasonText');
+    const subEl = $('bannedOverlaySubText');
+    const reasonText = String(info?.reason || '').trim();
+    const banType = String(info?.banType || '').trim().toLowerCase();
     if (txtEl) {
-      txtEl.textContent = 'تم حظرك من الشات';
+      txtEl.textContent = reasonText || 'تم حظرك من الشات';
+    }
+    if (subEl) {
+      subEl.textContent =
+        banType === 'device'
+          ? 'نوع الحظر: حظر ذكي للجهاز والمتصفح — لا يمكن الدخول من هذا الجهاز أو المتصفح.'
+          : banType === 'xban'
+            ? 'نوع الحظر: حظر شامل (حساب + جهاز + IP).'
+            : banType === 'account'
+              ? 'نوع الحظر: حظر الحساب من الإدارة.'
+              : '';
     }
     overlay?.classList.remove('hidden');
   }
@@ -1071,6 +1099,7 @@
   }
 
   function teardownAdminUi() {
+    window.AsilAdminPanel?.stopLiveRadar?.();
     const wasOpen = Boolean($('adminModal') && !$('adminModal').classList.contains('hidden'));
     if (wasOpen) {
       closeModal('adminModal');
@@ -2216,10 +2245,8 @@
     }
 
     const lastBc = s.last_global_broadcast;
-    if (lastBc && lastBc.content && Number(lastBc.ts) > 0 && Date.now() - Number(lastBc.ts) < 120000) {
-      if (Number(state.dismissedBroadcastTs || 0) !== Number(lastBc.ts)) {
-        renderUrgentBroadcastBanner(lastBc);
-      }
+    if (lastBc && lastBc.content && Number(lastBc.ts) > 0) {
+      showGlobalBroadcastPopup(lastBc);
     }
 
     syncChatComposerLockState();
@@ -2237,33 +2264,101 @@
     }
   }
 
-  function renderUrgentBroadcastBanner(payload) {
-    const bar = $('urgentBroadcastBar');
-    if (!bar || !payload || !payload.content) return;
+  function getSeenBroadcastIds() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SEEN_BROADCASTS_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function markBroadcastSeen(id) {
+    if (!id) return;
+    try {
+      const cur = getSeenBroadcastIds();
+      if (!cur.includes(id)) {
+        cur.push(id);
+        const trimmed = cur.slice(-60);
+        localStorage.setItem(SEEN_BROADCASTS_KEY, JSON.stringify(trimmed));
+      }
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  function hideGlobalBroadcastPopup() {
+    $('globalBroadcastPopupOverlay')?.classList.add('hidden');
+  }
+
+  function showGlobalBroadcastPopup(payload) {
+    if (!payload || !payload.content) return;
+    const bcTs = Number(payload.ts || 0);
+    const bcId = String(payload.id || (bcTs > 0 ? `bc_${bcTs}_${String(payload.content).slice(0, 20)}` : ''));
+    if (!bcId) return;
+
+    // Never show past broadcasts to visitors/users who enter the site after the broadcast was sent
+    if (bcTs > 0 && bcTs < PAGE_BOOT_TS - 12000) {
+      markBroadcastSeen(bcId);
+      return;
+    }
+
+    // Never repeat a broadcast already shown/dismissed in this browser
+    if (getSeenBroadcastIds().includes(bcId)) {
+      return;
+    }
+
+    markBroadcastSeen(bcId);
+    state.dismissedBroadcastTs = bcTs || Date.now();
+
+    const overlay = $('globalBroadcastPopupOverlay');
+    const card = $('globalBroadcastPopupCard');
+    const titleEl = $('gbPopupTitle');
+    const contentEl = $('gbPopupContent');
+    const senderEl = $('gbPopupSender');
+    const timeEl = $('gbPopupTime');
+    if (!overlay || !card || !contentEl) {
+      renderUrgentBroadcastBanner(payload);
+      return;
+    }
+
     const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
-    const cardStyle = allowedStyles.has(String(payload.cardStyle || '')) ? String(payload.cardStyle) : 'breaking_glow';
+    const cardStyle = allowedStyles.has(String(payload.cardStyle || '')) ? String(payload.cardStyle) : 'gold_3d';
     const textColor = /^#[0-9a-fA-F]{3,8}$/.test(String(payload.textColor || '')) ? String(payload.textColor) : '#fef3c7';
     const ff = resolveFontFamilyCss(payload.fontFamily || 'Cairo');
-    const title = String(payload.title || '📢 إعلان إداري').trim();
+    const title = String(payload.title || '📢 إعلان إداري عاجل').trim();
     const content = String(payload.content || '').trim();
-    bar.className = `urgent-broadcast-bar broadcast-style-${cardStyle}`;
-    bar.style.color = textColor;
-    bar.style.fontFamily = ff;
-    bar.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
-        <span style="font-weight:900;flex-shrink:0;">${escapeHtml(title)}:</span>
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(content)}</span>
-      </div>
-      <button type="button" class="urgent-broadcast-close" title="إغلاق">✕</button>
-    `;
-    bar.querySelector('.urgent-broadcast-close')?.addEventListener('click', () => {
-      state.dismissedBroadcastTs = Number(payload.ts || Date.now());
-      bar.classList.add('hidden');
-    });
-    if (state.urgentBannerTimer) clearTimeout(state.urgentBannerTimer);
-    state.urgentBannerTimer = setTimeout(() => {
-      bar.classList.add('hidden');
-    }, 18000);
+    const byName = String(payload.byName || 'الإدارة العليا').trim();
+
+    card.className = `broadcast-popup-card broadcast-style-${cardStyle}`;
+    card.style.fontFamily = ff;
+    if (titleEl) titleEl.textContent = title;
+    contentEl.textContent = content;
+    contentEl.style.color = textColor;
+    if (senderEl) senderEl.innerHTML = `<i class="fa-solid fa-crown"></i> ${escapeHtml(byName)}`;
+    if (timeEl) {
+      try {
+        timeEl.textContent = new Date(bcTs || Date.now()).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+      } catch {
+        timeEl.textContent = 'الآن';
+      }
+    }
+
+    // Hide legacy thin bar so only the luxury centered golden popup is shown
+    $('urgentBroadcastBar')?.classList.add('hidden');
+    overlay.classList.remove('hidden');
+    playNotificationChime('broadcast');
+
+    const closePopup = () => hideGlobalBroadcastPopup();
+    if ($('gbPopupCloseBtn')) $('gbPopupCloseBtn').onclick = closePopup;
+    if ($('gbPopupCloseX')) $('gbPopupCloseX').onclick = closePopup;
+    overlay.onclick = (e) => {
+      if (e.target === overlay) closePopup();
+    };
+  }
+
+  function renderUrgentBroadcastBanner(payload) {
+    showGlobalBroadcastPopup(payload);
   }
 
   function triggerOwnerFireEdgeGlow(data) {
@@ -4321,6 +4416,13 @@
 
   function closeModal(id) {
     $(id)?.classList.add('hidden');
+    if (id === 'adminModal') {
+      try {
+        window.AsilAdminPanel?.stopLiveRadar?.();
+      } catch {
+        // ignore
+      }
+    }
     if (id === 'quickUserModal' || id === 'customizeModal') {
       stopProfileMusic();
     }
@@ -4672,6 +4774,7 @@
                 <button type="button" id="quBottomRankSaveBtn" class="btn-primary btn-xs"><i class="fa-solid fa-angles-up"></i> ترقية</button>
               </div>
             ` : ''}
+            <div id="quBottomSmartBanBox" class="qu-inline-action-box hidden" style="margin-top:8px;"></div>
           </div>
         ` : ''}
       </div>
@@ -4905,19 +5008,79 @@
       }
     };
 
+    const openSmartBanPrompt = (defaultType = 'device', useBottomBox = false) => {
+      const targetBox = useBottomBox && $('quBottomSmartBanBox') ? $('quBottomSmartBanBox') : $('quAdminInlineActionBox');
+      if (!targetBox) return;
+      let selectedType = ['account', 'device', 'xban'].includes(defaultType) ? defaultType : 'device';
+      const renderChoicesHtml = () => `
+        <div class="qu-inline-action-box-head">
+          <span><i class="fa-solid fa-shield-halved" style="color:#ef4444;"></i> نظام الحظر الذكي المحصّن لـ "${escapeHtml(u.name)}"</span>
+          <button type="button" class="btn-secondary btn-xs qu-sb-close" style="min-height:24px;padding:2px 7px;">✕</button>
+        </div>
+        <div class="smart-ban-choice-grid">
+          <button type="button" class="smart-ban-choice-btn ${selectedType === 'account' ? 'active' : ''}" data-ban-type="account">
+            <span><i class="fa-solid fa-user-lock"></i> حظر الحساب</span>
+            <small>يحظر هذا الحساب فقط دون التأثير على الأجهزة أو الشبكات المشتركة.</small>
+          </button>
+          <button type="button" class="smart-ban-choice-btn ${selectedType === 'device' ? 'active' : ''}" data-ban-type="device">
+            <span><i class="fa-solid fa-mobile-screen-button"></i> حظر الجهاز والمتصفح</span>
+            <small>بصمة الجهاز والمتصفح في Firestore لمنع الدخول كزائر أو بحساب جديد.</small>
+          </button>
+          <button type="button" class="smart-ban-choice-btn ${selectedType === 'xban' ? 'active' : ''}" data-ban-type="xban">
+            <span><i class="fa-solid fa-shield-virus"></i> إكس باند شامل</span>
+            <small>حظر الحساب + الجهاز والمتصفح + عنوان الشبكة معاً.</small>
+          </button>
+        </div>
+        <input type="text" id="quSmartBanReasonInput" maxlength="200" placeholder="سبب الحظر (مثال: مخالفة متكررة)..." />
+        <div class="inline-row" style="justify-content:flex-end;margin-top:6px;">
+          <button type="button" class="btn-secondary btn-xs qu-sb-close">إلغاء</button>
+          <button type="button" id="quSmartBanConfirmBtn" class="btn-danger btn-xs"><i class="fa-solid fa-ban"></i> تنفيذ الحظر الذكي</button>
+        </div>
+      `;
+      targetBox.classList.remove('hidden');
+      targetBox.innerHTML = renderChoicesHtml();
+      const bindHandlers = () => {
+        targetBox.querySelectorAll('.qu-sb-close').forEach((b) =>
+          b.addEventListener('click', () => {
+            targetBox.classList.add('hidden');
+            targetBox.innerHTML = '';
+          })
+        );
+        targetBox.querySelectorAll('.smart-ban-choice-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedType = btn.dataset.banType || 'device';
+            targetBox.querySelectorAll('.smart-ban-choice-btn').forEach((b) =>
+              b.classList.toggle('active', b.dataset.banType === selectedType)
+            );
+          });
+        });
+        targetBox.querySelector('#quSmartBanConfirmBtn')?.addEventListener('click', async () => {
+          const reasonVal = (targetBox.querySelector('#quSmartBanReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/ban', {
+              method: 'POST',
+              body: { targetKey: u.key, banType: selectedType, reason: reasonVal }
+            });
+            const labelMap = {
+              account: 'حظر الحساب بنجاح.',
+              device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
+              xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
+            };
+            showToast(`تم ${labelMap[selectedType] || 'تنفيذ الحظر.'}`);
+            closeModal('quickUserModal');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      };
+      bindHandlers();
+    };
+
     $('quBottomMuteBtn')?.addEventListener('click', () => executeMuteAction(false));
     $('quBottomUnmuteBtn')?.addEventListener('click', () => executeMuteAction(true));
     $('quBottomKickBtn')?.addEventListener('click', executeKickAction);
     $('quBottomRoomBanBtn')?.addEventListener('click', executeRoomBanAction);
-    $('quBottomBanBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/ban', { method: 'POST', body: { targetKey: u.key, banType: 'ban' } });
-        showToast('تم حظر العضو نهائياً.');
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    $('quBottomBanBtn')?.addEventListener('click', () => openSmartBanPrompt('device', true));
     $('quBottomMicKickBtn')?.addEventListener('click', async () => {
       const slotObj = (state.mics || []).find((m) => m && m.holderKey === u.key);
       try {
@@ -5099,25 +5262,9 @@
       });
     });
 
-    $('quXBanBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/ban', { method: 'POST', body: { targetKey: u.key, banType: 'xban' } });
-        showToast('تم تنفيذ إكس باند وحظر الجهاز نهائياً.');
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    $('quXBanBtn')?.addEventListener('click', () => openSmartBanPrompt('xban', false));
 
-    $('quBanBtn')?.addEventListener('click', async () => {
-      try {
-        await api('/api/mod/ban', { method: 'POST', body: { targetKey: u.key, banType: 'ban' } });
-        showToast('تم حظر العضو نهائياً.');
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    $('quBanBtn')?.addEventListener('click', () => openSmartBanPrompt('device', false));
 
     $('quDeleteAccountBtn')?.addEventListener('click', () => {
       if (!targetUserId) return;
@@ -7861,13 +8008,13 @@
         onWebRtcSignal(sig) {
           handleWebRtcSignal(sig);
         },
-        onBanned() {
-          showBanBlockedScreen();
+        onBanned(payload) {
+          showBanBlockedScreen(payload || { reason: 'تم حظرك من الشات' });
           logoutUser({ keepBanOverlay: true });
         },
-        onKicked({ reason, banned }) {
+        onKicked({ reason, banned, banType }) {
           if (banned) {
-            showBanBlockedScreen();
+            showBanBlockedScreen({ reason: reason || 'تم حظرك من الشات', banType });
             logoutUser({ keepBanOverlay: true });
             return;
           }
@@ -7892,7 +8039,7 @@
         },
         onGlobalBroadcast(payload) {
           if (!payload || !payload.content) return;
-          renderUrgentBroadcastBanner(payload);
+          showGlobalBroadcastPopup(payload);
         },
         onForcedRoomMove(rid) {
           if (rid && rid !== state.currentRoom?.id) joinRoomWithPrompt(rid);
@@ -7900,7 +8047,7 @@
       }
     }).catch((err) => {
       if (err?.status === 403 && err?.banned) {
-        showBanBlockedScreen();
+        showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
         logoutUser({ keepBanOverlay: true });
       }
     });
@@ -9355,13 +9502,23 @@
         renderUserIdentity();
       }
     }
+    let isDeviceBannedOnBoot = false;
     try {
       const pub = await api('/api/settings/public');
+      if (pub?.deviceBan?.banned) {
+        isDeviceBannedOnBoot = true;
+        clearPersistedSession();
+        state.token = '';
+        state.user = null;
+        showBanBlockedScreen(pub.deviceBan);
+        return;
+      }
       if (pub?.settings) applySiteSettings(pub.settings);
       if (pub?.firebaseWebConfig) state.firebaseWebConfig = pub.firebaseWebConfig;
     } catch {
       // ignore
     }
+    if (isDeviceBannedOnBoot) return;
 
     const restoreSessionWithRetry = async () => {
       if (!state.token) return false;
@@ -9379,7 +9536,7 @@
           state.user = null;
           $('appView')?.classList.add('hidden');
           if (err?.banned) {
-            showBanBlockedScreen();
+            showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
           } else if (err?.status === 403 && err?.message) {
             showToast(err.message, true);
             $('authView')?.classList.remove('hidden');

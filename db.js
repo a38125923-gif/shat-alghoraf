@@ -158,6 +158,17 @@ function enforceSupremeOwnerUser(u) {
       enqueueDelete('bans', safeDocId(bk));
     }
   }
+  for (const [did, bd] of [...store.bannedDevicesById.entries()]) {
+    if (
+      isSupremeOwnerEmail(bd?.email) ||
+      bd?.target_key === targetKey ||
+      (u.last_device_id && (bd?.device_id === u.last_device_id || bd?.device_token === u.last_device_id)) ||
+      (u.last_fingerprint && bd?.fingerprint === u.last_fingerprint)
+    ) {
+      store.bannedDevicesById.delete(did);
+      enqueueDelete('banned_devices', did);
+    }
+  }
   for (const [mk, m] of [...store.mutesByKey.entries()]) {
     if (m.target_key === targetKey) {
       store.mutesByKey.delete(mk);
@@ -166,6 +177,18 @@ function enforceSupremeOwnerUser(u) {
     }
   }
   return u;
+}
+
+function isProtectedSupremeOwnerDevice(deviceId = '', fingerprint = '') {
+  const cleanDev = String(deviceId || '').trim();
+  const cleanFp = String(fingerprint || '').trim();
+  if (!cleanDev && !cleanFp) return false;
+  for (const u of store.usersById.values()) {
+    if (!u || (!isSupremeOwnerEmail(u.email) && u.role !== 'site_owner')) continue;
+    if (cleanDev && u.last_device_id && String(u.last_device_id).trim() === cleanDev) return true;
+    if (cleanFp && u.last_fingerprint && String(u.last_fingerprint).trim() === cleanFp) return true;
+  }
+  return false;
 }
 
 const ALL_RANK_PERMISSIONS = [
@@ -832,6 +855,7 @@ function buildOrganizedJsonBuckets() {
     'moderation.json': {
       updatedAt: nowIso(),
       bans: Array.from(store.bansByKey.values()),
+      bannedDevices: Array.from(store.bannedDevicesById.values()),
       mutes: Array.from(store.mutesByKey.values()),
       reports: Array.from(store.reportsById.values()),
       adminLogs: Array.from(store.adminLogsById.values()),
@@ -1040,6 +1064,12 @@ function hydrateMissingStoreFromOrganizedJson({ hasSiteSettings = false } = {}) 
   if (modJson) {
     for (const b of modJson.bans || []) {
       if (b?.target_key && !store.bansByKey.has(b.target_key)) store.bansByKey.set(b.target_key, b);
+    }
+    for (const bd of modJson.bannedDevices || []) {
+      const did = String(bd?.id || '').trim();
+      if (did && !store.bannedDevicesById.has(did) && !isProtectedSupremeOwnerDevice(bd?.device_id, bd?.fingerprint)) {
+        store.bannedDevicesById.set(did, bd);
+      }
     }
     const nowTs = Date.now();
     for (const m of modJson.mutes || []) {
@@ -1391,6 +1421,7 @@ const store = {
   messagesById: new Map(),
   mutesByKey: new Map(),
   bansByKey: new Map(),
+  bannedDevicesById: new Map(),
   customEmojisById: new Map(),
   customFramesById: new Map(),
   privateMessagesById: new Map(),
@@ -2008,6 +2039,30 @@ function attachRealtimeListeners() {
   );
 
   unsubscribers.push(
+    fsListen('banned_devices', (changes) => {
+      for (const ch of changes) {
+        const d = ch.data || {};
+        const docId = String(ch.id || d.id || '').trim();
+        if (!docId) continue;
+        if (ch.type === 'removed') {
+          store.bannedDevicesById.delete(docId);
+        } else {
+          if (
+            isSupremeOwnerEmail(d.email) ||
+            isProtectedOwnerAccountKey(d.target_key) ||
+            isProtectedSupremeOwnerDevice(d.device_id || d.device_token, d.fingerprint)
+          ) {
+            store.bannedDevicesById.delete(docId);
+            enqueueDelete('banned_devices', docId);
+            continue;
+          }
+          store.bannedDevicesById.set(docId, { id: docId, ...d });
+        }
+      }
+    })
+  );
+
+  unsubscribers.push(
     fsListen('muted_users', (changes) => {
       for (const ch of changes) {
         const d = ch.data || {};
@@ -2231,7 +2286,8 @@ async function init(eventHooks = {}) {
         fsGetAll('user_sessions'),
         fsGetAll('admin_secrets'),
         fsGetAll('scheduled_messages'),
-        fsGetAll('staff_activity')
+        fsGetAll('staff_activity'),
+        fsGetAll('banned_devices')
       ]);
 
     let loadedCollections;
@@ -2271,7 +2327,8 @@ async function init(eventHooks = {}) {
       sessionsDocs,
       adminSecretsDocs,
       scheduledMsgDocs,
-      staffActivityDocs
+      staffActivityDocs,
+      bannedDevicesDocs
     ] = loadedCollections;
 
     for (const c of counterDocs) {
@@ -2369,6 +2426,12 @@ async function init(eventHooks = {}) {
     }
     for (const d of bannedUsersDocs) {
       if (d.data?.target_key) store.bansByKey.set(String(d.data.target_key), d.data);
+    }
+    for (const d of bannedDevicesDocs || []) {
+      const docId = String(d.id || d.data?.id || '').trim();
+      if (docId && d.data && !isProtectedSupremeOwnerDevice(d.data.device_id || d.data.device_token, d.data.fingerprint)) {
+        store.bannedDevicesById.set(docId, { id: docId, ...d.data });
+      }
     }
 
     const nowInitTs = Date.now();
@@ -2682,6 +2745,7 @@ function getStorageStatus() {
       news: store.newsById.size,
       gifts: store.giftsById.size,
       bans: store.bansByKey.size,
+      bannedDevices: store.bannedDevicesById.size,
       sessions: store.sessionsById.size,
       media: store.profileMediaById.size
     }
@@ -5474,7 +5538,7 @@ function toggleMessageReaction(msgId, reactionKey, actorKey) {
 // MUTES & BANS (muted_users & banned_users)
 // ==========================================
 function setMute(targetKey, roomId, durationMs, mutedBy, reason = '', extra = {}) {
-  if (isProtectedSupremeOwnerKey(targetKey)) return null;
+  if (isProtectedSupremeOwnerKey(targetKey) || isProtectedOwnerAccountKey(targetKey)) return null;
   const expiresAt = Date.now() + durationMs;
   const rid = roomId || '*';
   const key = `${targetKey}::${rid}`;
@@ -5572,6 +5636,13 @@ function isLoopbackIp(ip) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || ip === 'localhost';
 }
 
+function normalizeBanType(rawType) {
+  const t = String(rawType || '').trim().toLowerCase();
+  if (t === 'xban') return 'xban';
+  if (t === 'device' || t === 'smart_device' || t === 'browser') return 'device';
+  return 'account';
+}
+
 function banTarget({
   targetKey,
   targetName,
@@ -5579,30 +5650,55 @@ function banTarget({
   ipAddress,
   deviceId,
   fingerprint = '',
-  banType = 'ban',
+  banType = 'account',
   reason,
   bannedBy,
   bannedByKey = ''
 }) {
-  if (isProtectedOwnerAccountKey(targetKey) || isSupremeOwnerEmail(email)) {
+  if (isProtectedSupremeOwnerKey(targetKey) || isProtectedOwnerAccountKey(targetKey) || isSupremeOwnerEmail(email)) {
     return false;
   }
+  const normalizedType = normalizeBanType(banType);
   const prev = store.bansByKey.get(targetKey) || {};
   const cleanEmail = (email || '').toLowerCase() || prev.email || '';
-  const cleanIp = ipAddress || prev.ip_address || '';
-  const cleanDevice = deviceId || prev.device_id || '';
-  const cleanFingerprint = String(fingerprint || '').trim() || prev.fingerprint || '';
-  const cleanReason =
-    String(reason || '').trim().slice(0, 240) ||
-    (banType === 'xban' ? 'إكس باند (حظر جهاز وعنوان)' : 'حظر نهائي من الإدارة');
+
+  let rawDevice = String(deviceId || '').trim();
+  let rawFingerprint = String(fingerprint || '').trim();
+  // Absolute immunity for the Supreme Owner's own device/browser even if another account/guest was tested on it
+  if (isProtectedSupremeOwnerDevice(rawDevice, rawFingerprint)) {
+    rawDevice = '';
+    rawFingerprint = '';
+  }
+
+  const effectiveBanType =
+    (normalizedType === 'device' || normalizedType === 'xban') && !rawDevice && !rawFingerprint && normalizedType === 'device'
+      ? 'account'
+      : normalizedType;
+
+  // 'account' ban targets only the account/email (never blocks shared IPs or devices)
+  // 'device' ban targets device_token + browser fingerprint (never blocks shared IPs/VPNs)
+  // 'xban' targets account + device_token + browser fingerprint + IP
+  const cleanIp = effectiveBanType === 'xban' ? (String(ipAddress || '').trim() || prev.ip_address || '') : '';
+  const cleanDevice = effectiveBanType === 'device' || effectiveBanType === 'xban' ? rawDevice : '';
+  const cleanFingerprint = effectiveBanType === 'device' || effectiveBanType === 'xban' ? rawFingerprint : '';
+
+  const defaultReason =
+    effectiveBanType === 'xban'
+      ? 'حظر شامل (حساب + جهاز + IP)'
+      : effectiveBanType === 'device'
+        ? 'حظر ذكي للجهاز والمتصفح'
+        : 'حظر الحساب من الإدارة';
+  const cleanReason = String(reason || '').trim().slice(0, 240) || defaultReason;
+
   const docObj = {
     target_key: targetKey,
     target_name: targetName || targetKey,
     email: cleanEmail,
     ip_address: cleanIp,
     device_id: cleanDevice,
+    device_token: cleanDevice,
     fingerprint: cleanFingerprint,
-    ban_type: banType === 'xban' ? 'xban' : 'ban',
+    ban_type: effectiveBanType,
     reason: cleanReason,
     banned_by: bannedBy || 'الإدارة',
     banned_by_key: String(bannedByKey || ''),
@@ -5613,6 +5709,56 @@ function banTarget({
   enqueueSet('banned_users', safeDocId(targetKey), docObj);
   enqueueDelete('bans', safeDocId(targetKey));
 
+  // If Smart Device Ban or X-Ban, store dedicated token/fingerprint record in Firestore `banned_devices`
+  if (effectiveBanType === 'device' || effectiveBanType === 'xban') {
+    if (cleanDevice) {
+      const devDocId = safeDocId(`dev:${cleanDevice}`);
+      const devRecord = {
+        id: devDocId,
+        target_key: targetKey,
+        target_name: targetName || targetKey,
+        email: cleanEmail,
+        device_id: cleanDevice,
+        device_token: cleanDevice,
+        fingerprint: cleanFingerprint,
+        ban_type: effectiveBanType,
+        reason: cleanReason,
+        banned_by: bannedBy || 'الإدارة',
+        banned_by_key: String(bannedByKey || ''),
+        created_at: docObj.created_at
+      };
+      store.bannedDevicesById.set(devDocId, devRecord);
+      enqueueSet('banned_devices', devDocId, devRecord);
+    }
+    if (cleanFingerprint) {
+      const fpDocId = safeDocId(`fp:${cleanFingerprint}`);
+      const fpRecord = {
+        id: fpDocId,
+        target_key: targetKey,
+        target_name: targetName || targetKey,
+        email: cleanEmail,
+        device_id: cleanDevice,
+        device_token: cleanDevice,
+        fingerprint: cleanFingerprint,
+        ban_type: effectiveBanType,
+        reason: cleanReason,
+        banned_by: bannedBy || 'الإدارة',
+        banned_by_key: String(bannedByKey || ''),
+        created_at: docObj.created_at
+      };
+      store.bannedDevicesById.set(fpDocId, fpRecord);
+      enqueueSet('banned_devices', fpDocId, fpRecord);
+    }
+  } else {
+    // Switching an existing ban to account-only should clear any prior banned_devices entries for this targetKey
+    for (const [did, bd] of [...store.bannedDevicesById.entries()]) {
+      if (bd?.target_key === targetKey) {
+        store.bannedDevicesById.delete(did);
+        enqueueDelete('banned_devices', did);
+      }
+    }
+  }
+
   if (String(targetKey).startsWith('user:')) {
     const uid = Number(String(targetKey).replace('user:', ''));
     const u = store.usersById.get(uid);
@@ -5620,7 +5766,8 @@ function banTarget({
       u.is_banned = 1;
       u.isBanned = true;
       u.ban_reason = cleanReason;
-      enqueueSet('users', String(uid), { is_banned: 1, isBanned: true, ban_reason: cleanReason }, true);
+      u.ban_type = effectiveBanType;
+      enqueueSet('users', String(uid), { is_banned: 1, isBanned: true, ban_reason: cleanReason, ban_type: effectiveBanType }, true);
       syncUserStateDoc(u);
     }
   }
@@ -5629,9 +5776,27 @@ function banTarget({
 }
 
 function unbanTarget(targetKey) {
+  const existingBan = store.bansByKey.get(targetKey) || null;
   store.bansByKey.delete(targetKey);
   enqueueDelete('banned_users', safeDocId(targetKey));
   enqueueDelete('bans', safeDocId(targetKey));
+
+  const devIdsToDelete = [];
+  for (const [did, bd] of [...store.bannedDevicesById.entries()]) {
+    if (
+      bd?.target_key === targetKey ||
+      did === targetKey ||
+      (existingBan?.device_id && (bd?.device_id === existingBan.device_id || bd?.device_token === existingBan.device_id)) ||
+      (existingBan?.fingerprint && bd?.fingerprint === existingBan.fingerprint)
+    ) {
+      store.bannedDevicesById.delete(did);
+      devIdsToDelete.push(did);
+    }
+  }
+  if (devIdsToDelete.length > 0) {
+    enqueueBatchDelete('banned_devices', devIdsToDelete);
+  }
+
   if (String(targetKey).startsWith('user:')) {
     const uid = Number(String(targetKey).replace('user:', ''));
     const u = store.usersById.get(uid);
@@ -5639,16 +5804,90 @@ function unbanTarget(targetKey) {
       u.is_banned = 0;
       u.isBanned = false;
       u.ban_reason = '';
-      enqueueSet('users', String(uid), { is_banned: 0, isBanned: false, ban_reason: '' }, true);
+      u.ban_type = '';
+      enqueueSet('users', String(uid), { is_banned: 0, isBanned: false, ban_reason: '', ban_type: '' }, true);
       syncUserStateDoc(u);
     }
   }
 }
 
-function getAllBans() {
-  return [...store.bansByKey.values()].sort((a, b) =>
+function unbanDeviceById(docId) {
+  const did = String(docId || '').trim();
+  if (!did) return false;
+  const bd = store.bannedDevicesById.get(did);
+  if (bd?.target_key) {
+    unbanTarget(bd.target_key);
+    return true;
+  }
+  if (store.bannedDevicesById.has(did)) {
+    store.bannedDevicesById.delete(did);
+    enqueueDelete('banned_devices', did);
+    return true;
+  }
+  return false;
+}
+
+function getAllBannedDevices() {
+  return [...store.bannedDevicesById.values()].sort((a, b) =>
     String(b.created_at || '').localeCompare(String(a.created_at || ''))
   );
+}
+
+function getAllBans() {
+  return [...store.bansByKey.values()]
+    .map((b) => ({
+      ...b,
+      ban_type: normalizeBanType(b.ban_type)
+    }))
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+}
+
+function isDeviceBannedOnly({ deviceId = '', fingerprint = '', ipAddress = '' } = {}) {
+  const cleanDev = String(deviceId || '').trim();
+  const cleanFp = String(fingerprint || '').trim();
+  const cleanIp = String(ipAddress || '').trim();
+
+  if (isProtectedSupremeOwnerDevice(cleanDev, cleanFp)) {
+    return null;
+  }
+
+  if (cleanDev) {
+    for (const bd of store.bannedDevicesById.values()) {
+      if ((bd.device_id && bd.device_id === cleanDev) || (bd.device_token && bd.device_token === cleanDev)) {
+        return { ...bd, ban_type: normalizeBanType(bd.ban_type || 'device') };
+      }
+    }
+    for (const b of store.bansByKey.values()) {
+      const bt = normalizeBanType(b.ban_type);
+      if ((bt === 'device' || bt === 'xban') && b.device_id && b.device_id === cleanDev) {
+        return { ...b, ban_type: bt };
+      }
+    }
+  }
+
+  if (cleanFp) {
+    for (const bd of store.bannedDevicesById.values()) {
+      if (bd.fingerprint && bd.fingerprint === cleanFp) {
+        return { ...bd, ban_type: normalizeBanType(bd.ban_type || 'device') };
+      }
+    }
+    for (const b of store.bansByKey.values()) {
+      const bt = normalizeBanType(b.ban_type);
+      if ((bt === 'device' || bt === 'xban') && b.fingerprint && b.fingerprint === cleanFp) {
+        return { ...b, ban_type: bt };
+      }
+    }
+  }
+
+  if (cleanIp && !isLoopbackIp(cleanIp)) {
+    for (const b of store.bansByKey.values()) {
+      if (normalizeBanType(b.ban_type) === 'xban' && b.ip_address && b.ip_address === cleanIp) {
+        return { ...b, ban_type: 'xban' };
+      }
+    }
+  }
+
+  return null;
 }
 
 function isTargetBanned(input) {
@@ -5664,7 +5903,7 @@ function isTargetBanned(input) {
 
   if (targetKey) {
     const banRow = store.bansByKey.get(targetKey);
-    if (banRow) return { ...banRow };
+    if (banRow) return { ...banRow, ban_type: normalizeBanType(banRow.ban_type) };
     if (targetKey.startsWith('user:')) {
       const uid = Number(targetKey.replace('user:', ''));
       const u = Number.isNaN(uid) ? null : findUserById(uid);
@@ -5675,6 +5914,7 @@ function isTargetBanned(input) {
         return {
           target_key: targetKey,
           target_name: getEffectiveName(u),
+          ban_type: normalizeBanType(u.ban_type || 'account'),
           reason: u.ban_reason || 'حظر نهائي',
           banned_by: 'الإدارة'
         };
@@ -5684,27 +5924,12 @@ function isTargetBanned(input) {
 
   if (email) {
     for (const b of store.bansByKey.values()) {
-      if ((b.email || '').toLowerCase() === email) return { ...b };
+      if ((b.email || '').toLowerCase() === email) return { ...b, ban_type: normalizeBanType(b.ban_type) };
     }
   }
 
-  if (deviceId) {
-    for (const b of store.bansByKey.values()) {
-      if (b.device_id && b.device_id === deviceId) return { ...b };
-    }
-  }
-
-  if (fingerprint) {
-    for (const b of store.bansByKey.values()) {
-      if (b.fingerprint && b.fingerprint === fingerprint) return { ...b };
-    }
-  }
-
-  if (ipAddress && !isLoopbackIp(ipAddress)) {
-    for (const b of store.bansByKey.values()) {
-      if (b.ip_address === ipAddress) return { ...b };
-    }
-  }
+  const deviceMatch = isDeviceBannedOnly({ deviceId, fingerprint, ipAddress });
+  if (deviceMatch) return deviceMatch;
 
   return null;
 }
@@ -6927,8 +7152,12 @@ module.exports = {
   getAllActiveMutes,
   banTarget,
   unbanTarget,
+  unbanDeviceById,
   getAllBans,
+  getAllBannedDevices,
   isTargetBanned,
+  isDeviceBannedOnly,
+  isProtectedSupremeOwnerDevice,
   addNewsPost,
   getAllNews,
   deleteNewsPost,
@@ -7100,6 +7329,7 @@ module.exports = {
       messages: Array.from(store.messagesById.values()),
       customEmojis: Array.from(store.customEmojisById.values()),
       bans: Array.from(store.bansByKey.values()),
+      bannedDevices: Array.from(store.bannedDevicesById.values()),
       mutes: Array.from(store.mutesByKey.values()),
       privateMessages: Array.from(store.privateMessagesById.values()),
       friendships: Array.from(store.friendshipsByKey.values()),
@@ -7227,6 +7457,15 @@ module.exports = {
       for (const bn of b.bans) {
         if (bn?.target_key && !isSupremeOwnerEmail(bn.email) && !isProtectedOwnerAccountKey(bn.target_key)) {
           store.bansByKey.set(String(bn.target_key), bn);
+        }
+      }
+    }
+    if (Array.isArray(b.bannedDevices)) {
+      store.bannedDevicesById.clear();
+      for (const bd of b.bannedDevices) {
+        const did = String(bd?.id || '').trim();
+        if (did && !isSupremeOwnerEmail(bd?.email) && !isProtectedOwnerAccountKey(bd?.target_key) && !isProtectedSupremeOwnerDevice(bd?.device_id, bd?.fingerprint)) {
+          store.bannedDevicesById.set(did, bd);
         }
       }
     }
@@ -7388,6 +7627,7 @@ module.exports = {
         fsBatchSet('messages', Array.from(store.messagesById.values()).map((m) => ({ docId: String(m.doc_id || m.id), data: m, merge: false }))),
         fsBatchSet('custom_emojis', Array.from(store.customEmojisById.values()).map((e) => ({ docId: String(e.id), data: e, merge: false }))),
         fsBatchSet('banned_users', Array.from(store.bansByKey.values()).map((bn) => ({ docId: safeDocId(bn.target_key), data: bn, merge: false }))),
+        fsBatchSet('banned_devices', Array.from(store.bannedDevicesById.values()).map((bd) => ({ docId: String(bd.id), data: bd, merge: false }))),
         fsBatchSet('muted_users', Array.from(store.mutesByKey.values()).map((mt) => ({ docId: safeDocId(`${mt.target_key}::${mt.room_id || '*'}`), data: mt, merge: false }))),
         fsBatchSet('private_messages', Array.from(store.privateMessagesById.values()).map((pm) => ({ docId: String(pm.id), data: pm, merge: false }))),
         fsBatchSet('friendships', Array.from(store.friendshipsByKey.values()).map((fr) => ({ docId: safeDocId(`${fr.user_key}::${fr.friend_key}`), data: fr, merge: false }))),

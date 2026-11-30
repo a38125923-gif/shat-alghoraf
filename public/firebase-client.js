@@ -26,6 +26,9 @@
     hasSocketJoinedOnce: false,
     unsubs: [],
     roomUnsubs: [],
+    radarUnsubs: [],
+    radarActive: false,
+    radarSocketCleanup: null,
     heartbeatTimer: null,
     socialTimer: null,
     typingInRoom: '',
@@ -39,6 +42,17 @@
     lastForcedNameAt: 0,
     lastAvatarClearedAt: 0
   };
+
+  function getClientTokensForSocket() {
+    try {
+      return {
+        deviceId: String(globalScope.localStorage?.getItem('arabic_chat_device_id_v1') || '').trim(),
+        fingerprint: String(globalScope.localStorage?.getItem('arabic_chat_fp_v1') || '').trim()
+      };
+    } catch {
+      return { deviceId: '', fingerprint: '' };
+    }
+  }
 
   function safeFirestoreDocId(raw) {
     return String(raw || '').replace(/[^a-zA-Z0-9:_-]/g, '_');
@@ -526,7 +540,7 @@
     }
 
     const sock = globalScope.io({
-      auth: { token: session.token, roomId: session.roomId },
+      auth: { token: session.token, roomId: session.roomId, ...getClientTokensForSocket() },
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 1000,
@@ -538,7 +552,7 @@
       if (!session.active || session.socket !== sock) return;
       session.socketConnected = true;
       const targetRoomId = session.roomId || 'general';
-      sock.auth = { token: session.token, roomId: targetRoomId };
+      sock.auth = { token: session.token, roomId: targetRoomId, ...getClientTokensForSocket() };
       sock.emit('join_room', { roomId: targetRoomId, silent: Boolean(session.hasSocketJoinedOnce) }, (ack) => {
         if (!session.active || session.socket !== sock) return;
         if (ack && ack.ok) {
@@ -822,7 +836,7 @@
         ? Number(res.messages[res.messages.length - 1]?.id) || 0
         : 0;
       if (session.socket) {
-        session.socket.auth = { token: session.token, roomId: session.roomId };
+        session.socket.auth = { token: session.token, roomId: session.roomId, ...getClientTokensForSocket() };
       }
       attachFirestoreRoomListeners(session.roomId);
     }
@@ -836,7 +850,7 @@
       attachFirestoreRoomListeners(targetRoomId);
     }
     if (session.socket) {
-      session.socket.auth = { token: session.token, roomId: targetRoomId };
+      session.socket.auth = { token: session.token, roomId: targetRoomId, ...getClientTokensForSocket() };
       if (!session.socket.connected) {
         try {
           session.socket.connect();
@@ -939,7 +953,175 @@
     session.user = nextUser || session.user;
   }
 
+  function stopMultiRoomRadar() {
+    session.radarActive = false;
+    clearUnsubs(session.radarUnsubs);
+    if (typeof session.radarSocketCleanup === 'function') {
+      try {
+        session.radarSocketCleanup();
+      } catch {
+        // ignore
+      }
+      session.radarSocketCleanup = null;
+    }
+  }
+
+  function startMultiRoomRadar(roomIds = [], callbacks = {}) {
+    stopMultiRoomRadar();
+    if (!session.active) return () => {};
+    session.radarActive = true;
+    const cleanIds = [...new Set((Array.isArray(roomIds) ? roomIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
+    const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
+
+    // 1. Firestore real-time per-room listeners (limit 30 messages per room + mics + presence)
+    if (session.firestoreActive && sdkState.db && sdkState.mods?.fsMod) {
+      const fsDb = sdkState.db;
+      const { collection, doc, limit, onSnapshot, orderBy, query, where } = sdkState.mods.fsMod;
+
+      const emitRadarRoomSnap = (rid, snap) => {
+        if (!session.active || !session.radarActive) return;
+        const msgs = snap.docs
+          .map((d) => d.data())
+          .filter((m) => m && m.id)
+          .sort((a, b) => Number(a.id) - Number(b.id))
+          .slice(-30);
+        if (typeof cb.onRoomMessages === 'function') cb.onRoomMessages(rid, msgs);
+      };
+
+      cleanIds.forEach((rid) => {
+        const attachUnordered = () => {
+          if (!session.active || !session.radarActive) return;
+          try {
+            session.radarUnsubs.push(
+              onSnapshot(
+                query(collection(fsDb, 'messages'), where('room_id', '==', rid), limit(30)),
+                (snap) => emitRadarRoomSnap(rid, snap),
+                () => {}
+              )
+            );
+          } catch {
+            // ignore
+          }
+        };
+
+        try {
+          session.radarUnsubs.push(
+            onSnapshot(
+              query(collection(fsDb, 'messages'), where('room_id', '==', rid), orderBy('id', 'desc'), limit(30)),
+              (snap) => emitRadarRoomSnap(rid, snap),
+              () => attachUnordered()
+            )
+          );
+          session.radarUnsubs.push(
+            onSnapshot(
+              doc(fsDb, 'room_mics', safeFirestoreDocId(rid)),
+              (snap) => {
+                if (!session.active || !session.radarActive || !snap.exists()) return;
+                const d = snap.data();
+                if (Array.isArray(d?.slots) && typeof cb.onRoomMics === 'function') {
+                  cb.onRoomMics(rid, d.slots);
+                }
+              },
+              () => {}
+            )
+          );
+        } catch {
+          // ignore
+        }
+      });
+
+      try {
+        session.radarUnsubs.push(
+          onSnapshot(
+            collection(fsDb, 'online_presence'),
+            (snap) => {
+              if (!session.active || !session.radarActive) return;
+              const nowMs = Date.now();
+              const byRoom = {};
+              cleanIds.forEach((rid) => { byRoom[rid] = []; });
+              snap.docs.forEach((d) => {
+                const p = d.data();
+                if (!p || !p.roomId) return;
+                if (p.lastSeenMs && nowMs - Number(p.lastSeenMs) > 900000) return;
+                if (!byRoom[p.roomId]) byRoom[p.roomId] = [];
+                byRoom[p.roomId].push(p);
+              });
+              if (typeof cb.onPresenceMap === 'function') cb.onPresenceMap(byRoom);
+            },
+            () => {}
+          )
+        );
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Owner-only Socket.IO radar channel for zero-latency updates across all rooms
+    const sock = session.socket;
+    if (sock) {
+      const onMsg = (msg) => {
+        if (!session.active || !session.radarActive || !msg || !msg.room_id) return;
+        if (typeof cb.onNewMessage === 'function') cb.onNewMessage(msg);
+      };
+      const onMsgUpd = (msg) => {
+        if (!session.active || !session.radarActive || !msg || !msg.room_id) return;
+        if (typeof cb.onMessageUpdated === 'function') cb.onMessageUpdated(msg);
+      };
+      const onMsgDel = (data) => {
+        if (!session.active || !session.radarActive || !data?.id) return;
+        if (typeof cb.onMessageDeleted === 'function') cb.onMessageDeleted(data.roomId, data.id);
+      };
+      const onRoomClr = (data) => {
+        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (typeof cb.onRoomCleared === 'function') cb.onRoomCleared(data.roomId);
+      };
+      const onMics = (data) => {
+        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (typeof cb.onRoomMics === 'function') cb.onRoomMics(data.roomId, data.slots || []);
+      };
+      const onRoomUsers = (data) => {
+        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomId, data.users || []);
+      };
+      const onRooms = (data) => {
+        if (!session.active || !session.radarActive || !Array.isArray(data?.rooms)) return;
+        if (typeof cb.onRooms === 'function') cb.onRooms(data.rooms);
+      };
+
+      sock.on('radar_message', onMsg);
+      sock.on('radar_message_updated', onMsgUpd);
+      sock.on('radar_message_deleted', onMsgDel);
+      sock.on('radar_room_cleared', onRoomClr);
+      sock.on('radar_room_mics', onMics);
+      sock.on('radar_room_users', onRoomUsers);
+      sock.on('radar_rooms', onRooms);
+      try {
+        sock.emit('owner_radar_subscribe', { enabled: true });
+      } catch {
+        // ignore
+      }
+
+      session.radarSocketCleanup = () => {
+        try {
+          sock.off('radar_message', onMsg);
+          sock.off('radar_message_updated', onMsgUpd);
+          sock.off('radar_message_deleted', onMsgDel);
+          sock.off('radar_room_cleared', onRoomClr);
+          sock.off('radar_room_mics', onMics);
+          sock.off('radar_room_users', onRoomUsers);
+          sock.off('radar_rooms', onRooms);
+          sock.emit('owner_radar_subscribe', { enabled: false });
+        } catch {
+          // ignore
+        }
+      };
+    }
+
+    return stopMultiRoomRadar;
+  }
+
   function stop({ keepServerPresence = false } = {}) {
+    stopMultiRoomRadar();
     if (!keepServerPresence && session.active && session.apiFetch && session.token) {
       session.apiFetch('/api/chat/logout', { method: 'POST', body: {} }).catch(() => {});
     }
@@ -981,6 +1163,8 @@
     sendMessage,
     setTyping,
     updateUser,
+    startMultiRoomRadar,
+    stopMultiRoomRadar,
     stop,
     isSocketConnected: () => session.socketConnected,
     isFirestoreSdkActive: () => session.firestoreActive
