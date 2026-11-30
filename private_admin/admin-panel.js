@@ -459,6 +459,19 @@
       }
     }
 
+    async function processAdminMediaFile(file, preset = 'chat_image') {
+      if (!file) throw new Error('لم يتم اختيار صورة.');
+      if (window.AsilMediaResizer?.processImage) {
+        const res = await window.AsilMediaResizer.processImage(file, preset);
+        return { file: res.file || file, isGif: Boolean(res.isGif), mimeType: res.mimeType || '' };
+      }
+      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
+      if (isGif && file.size >= 700 * 1024) {
+        throw new Error('حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.');
+      }
+      return { file, isGif, mimeType: file.type || '' };
+    }
+
     function countryFlagEmoji(rawCountry) {
       const c = String(rawCountry || '').trim();
       if (!c) return '🌐';
@@ -1050,19 +1063,22 @@
       };
       $('rkImgUrl')?.addEventListener('input', (e) => updateRkPreview(e.target.value.trim()));
       $('rkIconFile')?.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
+        const rawFile = e.target.files?.[0];
+        if (!rawFile) return;
         try {
+          const processed = await processAdminMediaFile(rawFile, 'rank_icon');
           const fd = new FormData();
-          fd.append('file', file);
+          fd.append('file', processed.file);
           const up = await api('/api/upload/rank-icon', { method: 'POST', body: fd });
           if (up?.url) {
             if ($('rkImgUrl')) $('rkImgUrl').value = up.url;
             updateRkPreview(up.url);
-            showToast('تم رفع أيقونة الرتبة بنجاح! اضغط حفظ لتطبيقها.');
+            showToast('تم تجهيز ورفع أيقونة الرتبة بنجاح! اضغط حفظ لتطبيقها.');
           }
         } catch (err) {
           showToast(err.message || 'تعذر رفع أيقونة الرتبة.', true);
+        } finally {
+          e.target.value = '';
         }
       });
       $('rkSaveBtn')?.addEventListener('click', async () => {
@@ -1333,15 +1349,22 @@
         renderProtectionTab(body, ov, suite, isOwner);
       });
       $('admSaveRoomBtn')?.addEventListener('click', async () => {
+        const saveRoomBtn = $('admSaveRoomBtn');
+        const prevRoomBtnHtml = saveRoomBtn ? saveRoomBtn.innerHTML : '';
+        if (saveRoomBtn) {
+          saveRoomBtn.disabled = true;
+          saveRoomBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
         try {
           let wallpaperUrl = $('admRoomWallpaperUrl').value.trim();
           if (wallpaperUrl && !isSafeHttpsOrLocalUrlClient(wallpaperUrl, true)) {
             return showToast('رابط خلفية الغرفة يجب أن يبدأ بـ https:// أو يكون رابطاً محلياً.', true);
           }
-          const wpFile = $('admRoomWallpaperFile').files[0];
+          const wpFile = $('admRoomWallpaperFile')?.files?.[0];
           if (wpFile) {
+            const processed = await processAdminMediaFile(wpFile, 'wallpaper');
             const fd = new FormData();
-            fd.append('file', wpFile);
+            fd.append('file', processed.file);
             const up = await api('/api/upload/wallpaper', { method: 'POST', body: fd });
             wallpaperUrl = up.url;
           }
@@ -1378,8 +1401,16 @@
             await api('/api/admin/rooms', { method: 'POST', body: payload });
             showToast('تمت إضافة الغرفة!');
           }
+          if ($('admRoomWallpaperFile')) $('admRoomWallpaperFile').value = '';
           refreshPanel('protection', null, 'rooms');
-        } catch (err) { showToast(err.message, true); }
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          if (saveRoomBtn && document.body.contains(saveRoomBtn)) {
+            saveRoomBtn.disabled = false;
+            saveRoomBtn.innerHTML = prevRoomBtnHtml || '💾 حفظ تعديلات الغرفة';
+          }
+        }
       });
       $('admAddRoomStaffBtn')?.addEventListener('click', async () => {
         if (!editRm) return;
@@ -1492,7 +1523,7 @@
               <label for="sfImgFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-mobile-screen-button"></i> رفع إطار من الجوال (PNG / SVG / GIF)</label>
               <input type="file" id="sfImgFile" accept="image/png,image/svg+xml,image/gif,image/webp,image/*" style="display:none;" />
               <span id="sfFileNameLbl" class="muted" style="font-size:11px;"></span>
-              <button type="button" id="sfAddFrameBtn" class="btn-primary btn-sm"><i class="fa-solid fa-plus"></i> إضافة الإطار</button>
+              <button type="button" id="sfAddFrameBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ الإطار 💾</button>
             </div>
           </div>
 
@@ -1583,41 +1614,105 @@
         }
       });
 
-      $('sfImgFile')?.addEventListener('change', (e) => {
+      let pendingFrameProcessed = null;
+      let sfPreviewObjUrl = '';
+      const revokeSfPreview = () => {
+        if (sfPreviewObjUrl) {
+          try { URL.revokeObjectURL(sfPreviewObjUrl); } catch { /* ignore */ }
+          sfPreviewObjUrl = '';
+        }
+      };
+
+      $('sfImgFile')?.addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         const prev = $('sfFramePreviewImg');
         const lbl = $('sfFileNameLbl');
-        if (lbl) lbl.textContent = f ? f.name : '';
-        if (prev && f) {
-          prev.src = URL.createObjectURL(f);
-          prev.classList.remove('hidden');
+        pendingFrameProcessed = null;
+        revokeSfPreview();
+        if (!f) {
+          if (lbl) lbl.textContent = '';
+          if (prev) prev.classList.add('hidden');
+          return;
+        }
+        try {
+          if (lbl) lbl.textContent = 'جاري تجهيز الإطار...';
+          const processed = await processAdminMediaFile(f, 'frame');
+          pendingFrameProcessed = processed;
+          const kb = Math.max(1, Math.round((processed.file.size || 0) / 1024));
+          if (lbl) lbl.textContent = `${f.name} (${kb}KB)`;
+          if (prev) {
+            sfPreviewObjUrl = URL.createObjectURL(processed.file);
+            prev.src = sfPreviewObjUrl;
+            prev.classList.remove('hidden');
+          }
+        } catch (err) {
+          if (lbl) lbl.textContent = '';
+          if (prev) prev.classList.add('hidden');
+          e.target.value = '';
+          showToast(err.message || 'تعذر تجهيز صورة الإطار.', true);
         }
       });
 
       $('sfAddFrameBtn')?.addEventListener('click', async () => {
+        const saveFrameBtn = $('sfAddFrameBtn');
+        const prevBtnHtml = saveFrameBtn ? saveFrameBtn.innerHTML : '';
+        if (saveFrameBtn) {
+          saveFrameBtn.disabled = true;
+          saveFrameBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري حفظ الإطار...';
+        }
         try {
+          const labelVal = String($('sfLabel')?.value || '').trim();
+          if (labelVal.length < 2) {
+            return showToast('أدخل اسم الإطار (حرفان على الأقل).', true);
+          }
           let imageUrl = ($('sfImgUrl')?.value || '').trim();
-          const file = $('sfImgFile')?.files?.[0];
-          if (file) {
+          const rawFile = $('sfImgFile')?.files?.[0];
+          if (pendingFrameProcessed?.file || rawFile) {
+            const uploadTarget = pendingFrameProcessed?.file
+              ? pendingFrameProcessed
+              : await processAdminMediaFile(rawFile, 'frame');
             const fd = new FormData();
-            fd.append('file', file);
+            fd.append('file', uploadTarget.file);
             const up = await api('/api/upload/frame', { method: 'POST', body: fd });
             imageUrl = up.url;
           }
+          if (!imageUrl) {
+            return showToast('اختر صورة الإطار من استوديو الجوال أو أدخل رابطاً أولاً.', true);
+          }
           const isFree = $('sfFrameMode')?.value === 'free';
-          await api('/api/admin/store/frames', {
+          const res = await api('/api/admin/store/frames', {
             method: 'POST',
             body: {
-              label: $('sfLabel').value,
+              label: labelVal,
               isFree,
-              price: isFree ? 0 : (Number($('sfPrice').value) || 0),
-              durationType: $('sfDuration').value,
+              price: isFree ? 0 : (Number($('sfPrice')?.value) || 0),
+              durationType: $('sfDuration')?.value || 'permanent',
               imageUrl
             }
           });
-          showToast('تمت إضافة الإطار وحفظه بنجاح!');
+          if (Array.isArray(res?.framesCatalog)) {
+            if (state.shopItems) state.shopItems.frames = res.framesCatalog;
+            if (state.adminOverview) {
+              state.adminOverview.framesCatalog = res.framesCatalog;
+              state.adminOverview.customFrames = res.framesCatalog.filter((x) => x.isCustom);
+            }
+            if (typeof rawCtx.onFramesCatalog === 'function') {
+              rawCtx.onFramesCatalog(res.framesCatalog);
+            }
+          }
+          pendingFrameProcessed = null;
+          revokeSfPreview();
+          if ($('sfImgFile')) $('sfImgFile').value = '';
+          showToast('تم حفظ الإطار وتطبيقه في المتجر بنجاح! 💾');
           refreshPanel('store_gifts', null, 'frames');
-        } catch (err) { showToast(err.message, true); }
+        } catch (err) {
+          showToast(err.message || 'تعذر حفظ الإطار.', true);
+        } finally {
+          if (saveFrameBtn && document.body.contains(saveFrameBtn)) {
+            saveFrameBtn.disabled = false;
+            saveFrameBtn.innerHTML = prevBtnHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ الإطار 💾';
+          }
+        }
       });
 
       body.querySelectorAll('.sf-del-frame-btn').forEach((btn) => {
@@ -1909,8 +2004,9 @@
       };
       const uploadBotAvatarFile = async (file) => {
         if (!file) return null;
+        const processed = await processAdminMediaFile(file, 'bot_avatar');
         const form = new FormData();
-        form.append('file', file);
+        form.append('file', processed.file);
         const up = await api('/api/upload/bot-avatar', { method: 'POST', body: form });
         return up.url || null;
       };
@@ -1926,6 +2022,7 @@
           const url = await uploadBotAvatarFile(file);
           if (url) { draft.avatar = url; renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride); showToast('تم رفع صورة البوت!'); }
         } catch (err) { showToast(err.message, true); }
+        finally { e.target.value = ''; }
       });
       $('wbClearAvatarBtn')?.addEventListener('click', () => {
         syncInputsIntoDraft();
@@ -1939,6 +2036,7 @@
           const url = await uploadBotAvatarFile(file);
           if (url && $('wbNewVmAvatar')) { $('wbNewVmAvatar').value = url; showToast('تم رفع الصورة!'); }
         } catch (err) { showToast(err.message, true); }
+        finally { e.target.value = ''; }
       });
       body.querySelectorAll('.wbot-color-pill').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -2433,25 +2531,29 @@
             const file = e.target.files?.[0];
             if (!file) return;
             try {
+              const processed = await processAdminMediaFile(file, 'avatar');
               const fd = new FormData();
               fd.append('kind', 'avatar');
-              fd.append('file', file);
+              fd.append('file', processed.file);
               await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
               showToast('تم رفع وتحديث الصورة الشخصية للعضو.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
+            finally { e.target.value = ''; }
           });
           box.querySelector('.adm-fe-cover-file')?.addEventListener('change', async (e) => {
             const file = e.target.files?.[0];
             if (!file) return;
             try {
+              const processed = await processAdminMediaFile(file, 'cover');
               const fd = new FormData();
               fd.append('kind', 'cover');
-              fd.append('file', file);
+              fd.append('file', processed.file);
               await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
               showToast('تم رفع وتحديث صورة الغلاف للعضو.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
+            finally { e.target.value = ''; }
           });
           box.querySelectorAll('.adm-fe-save-media-btn').forEach((mbtn) => {
             mbtn.addEventListener('click', async () => {
@@ -2648,8 +2750,9 @@
         const file = e.target.files?.[0];
         if (!file) return;
         try {
+          const processed = await processAdminMediaFile(file, 'logo');
           const fd = new FormData();
-          fd.append('file', file);
+          fd.append('file', processed.file);
           const up = await api('/api/upload/site-logo', { method: 'POST', body: fd });
           if (up?.url) {
             if ($('cmsSiteLogo')) $('cmsSiteLogo').value = up.url;
@@ -2657,7 +2760,7 @@
             showToast('تم رفع الشعار! اضغط حفظ وتحديث المظهر لتطبيقه.');
           }
         } catch (err) { showToast(err.message, true); }
-        e.target.value = '';
+        finally { e.target.value = ''; }
       });
 
       $('cmsSaveBtn')?.addEventListener('click', async () => {
@@ -2731,19 +2834,33 @@
       }, 'تم حفظ وتطبيق المؤثرات للجميع!', 'members_control', 'appearance'));
 
       $('admNewsPublishBtn')?.addEventListener('click', async () => {
+        const pubBtn = $('admNewsPublishBtn');
+        const prevHtml = pubBtn ? pubBtn.innerHTML : '';
+        if (pubBtn) {
+          pubBtn.disabled = true;
+          pubBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري النشر...';
+        }
         try {
           let imageUrl = '';
-          const file = $('admNewsFile')?.files[0];
+          const file = $('admNewsFile')?.files?.[0];
           if (file) {
+            const processed = await processAdminMediaFile(file, 'news');
             const fd = new FormData();
-            fd.append('file', file);
+            fd.append('file', processed.file);
             const up = await api('/api/upload/news', { method: 'POST', body: fd });
             imageUrl = up.url;
           }
           await api('/api/news', { method: 'POST', body: { title: $('admNewsTitle').value, content: $('admNewsContent').value, imageUrl } });
+          if ($('admNewsFile')) $('admNewsFile').value = '';
           showToast('تم نشر الخبر!');
           refreshPanel('members_control', null, 'appearance');
         } catch (err) { showToast(err.message, true); }
+        finally {
+          if (pubBtn && document.body.contains(pubBtn)) {
+            pubBtn.disabled = false;
+            pubBtn.innerHTML = prevHtml || 'نشر الخبر';
+          }
+        }
       });
       body.querySelectorAll('.adm-del-news-btn').forEach((b) => {
         b.addEventListener('click', async () => {
@@ -2756,17 +2873,24 @@
         if ($('admEmojiFilesLbl')) $('admEmojiFilesLbl').textContent = count ? `تم اختيار ${count} ملف` : '';
       });
       $('admAddEmojiBtn')?.addEventListener('click', async () => {
+        const addBtn = $('admAddEmojiBtn');
+        const prevBtnHtml = addBtn ? addBtn.innerHTML : '';
+        if (addBtn) {
+          addBtn.disabled = true;
+          addBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الرفع...';
+        }
         try {
           const files = Array.from($('admEmojiFile')?.files || []);
           if (!files.length) return showToast('اختر صورة أو ملف GIF للملصق أولاً.', true);
           const customCode = ($('admEmojiCode')?.value || '').trim();
           let uploadedCount = 0;
           for (let i = 0; i < files.length; i += 1) {
-            const file = files[i];
+            const rawFile = files[i];
+            const processed = await processAdminMediaFile(rawFile, 'emoji');
             const fd = new FormData();
-            fd.append('file', file);
+            fd.append('file', processed.file);
             const up = await api('/api/upload/emoji', { method: 'POST', body: fd });
-            const baseName = String(file.name || `sticker_${Date.now()}_${i + 1}`)
+            const baseName = String(rawFile.name || `sticker_${Date.now()}_${i + 1}`)
               .replace(/\.[^.]+$/, '')
               .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
               .slice(0, 18) || `stk_${i + 1}`;
@@ -2775,16 +2899,24 @@
               : `:${customCode ? `${customCode.replace(/^:+|:+$/g, '')}_${i + 1}` : baseName}:`;
             const resEm = await api('/api/admin/emojis', {
               method: 'POST',
-              body: { code: codeVal, imageUrl: up.url, isAnimated: Boolean(up.isAnimated) }
+              body: { code: codeVal, imageUrl: up.url, isAnimated: Boolean(up.isAnimated || processed.isGif) }
             });
             if (resEm?.emoji && Array.isArray(state.emojis)) {
               state.emojis.unshift(resEm.emoji);
             }
             uploadedCount += 1;
           }
+          if ($('admEmojiFile')) $('admEmojiFile').value = '';
+          if ($('admEmojiFilesLbl')) $('admEmojiFilesLbl').textContent = '';
           showToast(uploadedCount > 1 ? `تم رفع وإضافة ${uploadedCount} فيسات/ملصقات بنجاح!` : 'تمت إضافة الملصق بنجاح!');
           refreshPanel('members_control', null, 'appearance');
         } catch (err) { showToast(err.message, true); }
+        finally {
+          if (addBtn && document.body.contains(addBtn)) {
+            addBtn.disabled = false;
+            addBtn.innerHTML = prevBtnHtml || 'رفع وإضافة';
+          }
+        }
       });
       body.querySelectorAll('.del-em-btn').forEach((b) => {
         b.addEventListener('click', async () => {
@@ -3138,7 +3270,8 @@
         const senderKey = String(m.sender_key || '');
         const isOwnerSender = m.sender_role === 'site_owner' || senderKey === state.user?.key;
         let textPreview = String(m.content || '').trim();
-        if (!textPreview && m.msg_type === 'image') textPreview = '[صورة]';
+        if (m.msg_type === 'youtube') textPreview = `📺 فيديو يوتيوب: ${textPreview || m.video_meta?.title || 'فيديو'}`;
+        else if (!textPreview && m.msg_type === 'image') textPreview = '[صورة]';
         else if (!textPreview && m.msg_type === 'audio') textPreview = '[رسالة صوتية]';
         else if (!textPreview && m.msg_type === 'sticker') textPreview = '[ملصق]';
         else if (m.msg_type === 'image' && textPreview) textPreview = `🖼️ ${textPreview}`;

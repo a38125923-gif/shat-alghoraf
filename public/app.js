@@ -566,6 +566,10 @@
     activeCustomizeTab: 'info',
     pendingAvatarDataUrl: undefined,
     pendingCoverDataUrl: undefined,
+    pendingAvatarBlob: null,
+    pendingCoverBlob: null,
+    activeChatYtCardEl: null,
+    chatYtSearchTimer: null,
     nameStyleMode: 'solid',
     activeNameStyleTab: 'color',
     activeLeaderboardTab: 'rich',
@@ -3658,13 +3662,64 @@
   // ==========================================
   // CHAT FEED RENDERING (MOBILE-FIRST CHARCOAL & WHITE)
   // ==========================================
+  function stopActiveChatVideoCard(exceptCard = null) {
+    const active = state.activeChatYtCardEl;
+    if (!active || active === exceptCard) {
+      if (active && !document.body.contains(active)) state.activeChatYtCardEl = null;
+      return;
+    }
+    const slot = active.querySelector('.chat-yt-media-slot');
+    const stopBtn = active.querySelector('.chat-yt-card-stop-btn');
+    const vid = String(active.dataset.ytId || '').trim();
+    const thumb = String(active.dataset.ytThumb || (vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : '')).trim();
+    const dur = String(active.dataset.ytDuration || 'فيديو').trim();
+    if (slot && vid) {
+      slot.innerHTML = `
+        <div class="chat-yt-thumb-wrap" data-yt-play-trigger="1">
+          <img src="${escapeHtml(thumb)}" class="chat-yt-thumb-img" loading="lazy" decoding="async" alt="" />
+          <button type="button" class="chat-yt-play-overlay-btn" title="تشغيل الفيديو" aria-label="تشغيل الفيديو">
+            <span class="chat-yt-play-circle"><i class="fa-solid fa-play"></i></span>
+          </button>
+          ${dur ? `<span class="chat-yt-duration-badge">${escapeHtml(dur)}</span>` : ''}
+        </div>
+      `;
+    }
+    if (stopBtn) stopBtn.classList.add('hidden');
+    state.activeChatYtCardEl = null;
+  }
+
+  function playChatVideoCard(cardEl) {
+    if (!cardEl) return;
+    const vid = String(cardEl.dataset.ytId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) return;
+    stopActiveChatVideoCard(cardEl);
+    const slot = cardEl.querySelector('.chat-yt-media-slot');
+    const stopBtn = cardEl.querySelector('.chat-yt-card-stop-btn');
+    if (!slot) return;
+    slot.innerHTML = `
+      <div class="chat-yt-iframe-wrap">
+        <iframe
+          src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0"
+          title="YouTube video player"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen
+          loading="eager"
+        ></iframe>
+      </div>
+    `;
+    if (stopBtn) stopBtn.classList.remove('hidden');
+    state.activeChatYtCardEl = cardEl;
+  }
+
   function setReplyTarget(msg) {
     if (!msg) return;
-    const rawSnippet = msg.msg_type === 'image'
-      ? '🖼️ صورة'
-      : msg.msg_type === 'audio'
-        ? '🎙️ رسالة صوتية'
-        : String(msg.content || '').trim();
+    const rawSnippet = msg.msg_type === 'youtube'
+      ? `📺 فيديو: ${String(msg.video_meta?.title || msg.content || 'يوتيوب').trim()}`
+      : msg.msg_type === 'image'
+        ? '🖼️ صورة'
+        : msg.msg_type === 'audio'
+          ? '🎙️ رسالة صوتية'
+          : String(msg.content || '').trim();
     state.replyTo = {
       id: msg.id ? String(msg.id) : null,
       senderName: String(msg.sender_name || 'عضو').slice(0, 60),
@@ -3785,7 +3840,35 @@
       return row;
     }
 
-    if (msg.msg_type === 'image' && msg.media_url) {
+    if (msg.msg_type === 'youtube' && msg.video_meta?.videoId) {
+      const vm = msg.video_meta;
+      const vid = String(vm.videoId || '').trim();
+      const ytTitle = String(vm.title || msg.content || 'فيديو يوتيوب').trim();
+      const ytAuthor = String(vm.author || 'YouTube').trim();
+      const ytDur = String(vm.duration || 'فيديو').trim();
+      const ytThumb = String(vm.thumbnail || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`).trim();
+      inlineTextHtml = `<span class="msg-text-inline ${rowIsDarkSurface ? 'msg-auto-color' : ''}" style="font-size:12.5px;opacity:0.86;">📺 مشاركة فيديو يوتيوب</span>`;
+      mediaBelowHtml = `
+        <div class="chat-yt-video-card" data-yt-id="${escapeHtml(vid)}" data-yt-thumb="${escapeHtml(ytThumb)}" data-yt-duration="${escapeHtml(ytDur)}">
+          <div class="chat-yt-media-slot">
+            <div class="chat-yt-thumb-wrap" data-yt-play-trigger="1">
+              <img src="${escapeHtml(ytThumb)}" class="chat-yt-thumb-img" loading="lazy" decoding="async" alt="" />
+              <button type="button" class="chat-yt-play-overlay-btn" title="تشغيل الفيديو" aria-label="تشغيل الفيديو">
+                <span class="chat-yt-play-circle"><i class="fa-solid fa-play"></i></span>
+              </button>
+              ${ytDur ? `<span class="chat-yt-duration-badge">${escapeHtml(ytDur)}</span>` : ''}
+            </div>
+          </div>
+          <div class="chat-yt-card-footer">
+            <div class="chat-yt-card-info">
+              <div class="chat-yt-card-title">${escapeHtml(ytTitle)}</div>
+              <div class="chat-yt-card-author">${escapeHtml(ytAuthor)}</div>
+            </div>
+            <button type="button" class="chat-yt-card-stop-btn hidden" title="إيقاف الفيديو">إيقاف</button>
+          </div>
+        </div>
+      `;
+    } else if (msg.msg_type === 'image' && msg.media_url) {
       mediaBelowHtml = `<img src="${escapeHtml(msg.media_url)}" class="msg-media-img" alt="صورة" onclick="window.open(this.src,'_blank')" />`;
     } else if (msg.msg_type === 'audio' && msg.media_url) {
       mediaBelowHtml = `<audio controls src="${escapeHtml(msg.media_url)}" class="msg-audio-player"></audio>`;
@@ -3956,9 +4039,24 @@
       });
     });
 
+    const ytCard = row.querySelector('.chat-yt-video-card');
+    if (ytCard) {
+      ytCard.addEventListener('click', (e) => {
+        if (e.target.closest('.chat-yt-card-stop-btn')) {
+          e.stopPropagation();
+          stopActiveChatVideoCard();
+          return;
+        }
+        if (e.target.closest('[data-yt-play-trigger="1"]') || e.target.closest('.chat-yt-play-overlay-btn')) {
+          e.stopPropagation();
+          playChatVideoCard(ytCard);
+        }
+      });
+    }
+
     const clickBar = row.querySelector('.msg-click-action-bar');
     row.addEventListener('click', (e) => {
-      if (e.target.closest('button, a, img, audio, .msg-avatar-trigger, .msg-name-trigger, .mention-inline-badge, .mention-plain-name, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) {
+      if (e.target.closest('button, a, img, audio, iframe, .chat-yt-video-card, .msg-avatar-trigger, .msg-name-trigger, .mention-inline-badge, .mention-plain-name, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) {
         return;
       }
       if (!clickBar) return;
@@ -3974,7 +4072,7 @@
     let touchSwiping = false;
     row.addEventListener('touchstart', (e) => {
       if (!e.touches || e.touches.length !== 1) return;
-      if (e.target.closest('button, a, audio, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) return;
+      if (e.target.closest('button, a, audio, iframe, .chat-yt-video-card, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) return;
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
       touchLastDx = 0;
@@ -4154,6 +4252,7 @@
   function renderAllMessages() {
     const feed = $('chatFeed');
     if (!feed) return;
+    state.activeChatYtCardEl = null;
     const maxDom = window.innerWidth <= 900 ? 90 : 150;
     const list = (state.messages || []).slice(-maxDom);
     const frag = document.createDocumentFragment();
@@ -5401,9 +5500,10 @@
       const sendOwnerMediaUpload = async (kind, file) => {
         if (!file) return;
         try {
+          const processed = await processAppImageFile(file, kind === 'cover' ? 'cover' : 'avatar');
           const fd = new FormData();
           fd.append('kind', kind);
-          fd.append('file', file);
+          fd.append('file', processed.file);
           const res = await api(`/api/admin/users/${targetUserId}/media`, { method: 'POST', body: fd });
           applyTargetUserMediaUpdate(res?.user);
           showToast(kind === 'cover' ? 'تم تحديث صورة الغلاف للعضو.' : 'تم تحديث الصورة الشخصية للعضو.');
@@ -5659,8 +5759,14 @@
     }
 
     const u = state.user;
-    state.pendingAvatarDataUrl = undefined;
-    state.pendingCoverDataUrl = undefined;
+    if (typeof clearPendingProfileMediaPreviews === 'function') {
+      clearPendingProfileMediaPreviews();
+    } else {
+      state.pendingAvatarDataUrl = undefined;
+      state.pendingCoverDataUrl = undefined;
+      state.pendingAvatarBlob = null;
+      state.pendingCoverBlob = null;
+    }
     $('saveCustomizeBtn')?.classList.remove('has-pending-media');
     syncProfileUploadControlsForRole(u);
     $('custCoverHero')?.classList.remove('cover-preview-clean');
@@ -6243,7 +6349,7 @@
     if ($('custDeleteCoverBtn')) {
       $('custDeleteCoverBtn').classList.toggle('hidden', !canCov || !effectiveCoverUrl);
     }
-    const hasPendingMedia = state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined;
+    const hasPendingMedia = state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined || Boolean(state.pendingAvatarBlob || state.pendingCoverBlob);
     $('saveCustomizeBtn')?.classList.toggle('has-pending-media', hasPendingMedia);
 
     const card = document.querySelector('#customizeModal .profile-luxury-card');
@@ -6384,12 +6490,32 @@
         vipWings: $('custVipWingsToggle').checked,
         customFields
       };
-      if (state.pendingAvatarDataUrl !== undefined) {
+      if (state.pendingAvatarBlob) {
+        const fdAv = new FormData();
+        fdAv.append('file', state.pendingAvatarBlob);
+        const avUp = await api('/api/upload/avatar', { method: 'POST', body: fdAv });
+        if (avUp?.user) {
+          state.user = avUp.user;
+        } else if (avUp?.url && state.user) {
+          state.user.avatarUrl = avUp.url;
+        }
+      } else if (state.pendingAvatarDataUrl !== undefined) {
         bodyPayload.avatarUrl = state.pendingAvatarDataUrl;
       }
-      if (state.pendingCoverDataUrl !== undefined) {
+
+      if (state.pendingCoverBlob) {
+        const fdCov = new FormData();
+        fdCov.append('file', state.pendingCoverBlob);
+        const covUp = await api('/api/upload/cover', { method: 'POST', body: fdCov });
+        if (covUp?.user) {
+          state.user = covUp.user;
+        } else if (covUp?.url && state.user) {
+          state.user.coverUrl = covUp.url;
+        }
+      } else if (state.pendingCoverDataUrl !== undefined) {
         bodyPayload.coverUrl = state.pendingCoverDataUrl;
       }
+
       if (!$('custDisplayNameWrap')?.classList.contains('hidden') && $('custDisplayName')) {
         bodyPayload.displayName = $('custDisplayName').value;
       }
@@ -6397,8 +6523,14 @@
         method: 'POST',
         body: bodyPayload
       });
-      state.pendingAvatarDataUrl = undefined;
-      state.pendingCoverDataUrl = undefined;
+      if (typeof clearPendingProfileMediaPreviews === 'function') {
+        clearPendingProfileMediaPreviews();
+      } else {
+        state.pendingAvatarDataUrl = undefined;
+        state.pendingCoverDataUrl = undefined;
+        state.pendingAvatarBlob = null;
+        state.pendingCoverBlob = null;
+      }
       state.user = res.user;
       patchUserInLists(state.user);
       persistSessionState(state.user, state.token);
@@ -6414,7 +6546,7 @@
       if (saveBtn) {
         saveBtn.disabled = false;
         saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات';
-        saveBtn.classList.toggle('has-pending-media', state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined);
+        saveBtn.classList.toggle('has-pending-media', state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined || Boolean(state.pendingAvatarBlob || state.pendingCoverBlob));
       }
     }
   }
@@ -7507,7 +7639,16 @@
         RANK_ICON_PRESETS,
         RANK_BADGE_STYLES,
         BUILT_IN_RANK_SVGS,
-        openAdminPanel
+        openAdminPanel,
+        onFramesCatalog: (catalog) => {
+          if (!Array.isArray(catalog)) return;
+          state.shopItems.frames = catalog;
+          renderUserIdentity();
+          renderRoomUsers();
+          if (!$('customizeModal')?.classList.contains('hidden')) {
+            updateCustomizePreview();
+          }
+        }
       };
       return await panel.openModal(ctx, effectiveTab, preselectRoomId, subOverride);
     } catch (err) {
@@ -8638,12 +8779,13 @@
     $('rmSettingsWpUploadBtn')?.addEventListener('click', () => $('rmSettingsWpFile')?.click());
     $('rmSettingsWpClearBtn')?.addEventListener('click', () => syncRoomWpPreview(''));
     $('rmSettingsWpFile')?.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
+      const rawFile = e.target.files?.[0];
       const r = state.editingTargetRoom || state.currentRoom;
-      if (!file || !r) return;
+      if (!rawFile || !r) return;
       try {
+        const processed = await processAppImageFile(rawFile, 'wallpaper');
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', processed.file);
         const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(r.id)}`, {
           method: 'POST',
           body: fd
@@ -8652,8 +8794,9 @@
         showToast('تم رفع الخلفية؛ اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        e.target.value = '';
       }
-      e.target.value = '';
     });
     $('rmSettingsSaveBtn')?.addEventListener('click', async () => {
       const r = state.editingTargetRoom || state.currentRoom;
@@ -8864,11 +9007,12 @@
     });
 
     $('chatImageFileInput').addEventListener('change', async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
+      const rawFile = e.target.files[0];
+      if (!rawFile) return;
       try {
+        const processed = await processAppImageFile(rawFile, 'chat_image');
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', processed.file);
         const up = await api('/api/upload/image', { method: 'POST', body: fd });
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'
@@ -8878,8 +9022,140 @@
         if (savedImg) appendOrReconcileMessage(savedImg);
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        e.target.value = '';
       }
-      e.target.value = '';
+    });
+
+    // Bottom (+) Menu & Independent Chat YouTube (Search-only, NO URL input, independent of mics)
+    const closeChatPlusMenu = () => {
+      $('chatPlusPopover')?.classList.add('hidden');
+      $('chatPlusMenuBtn')?.classList.remove('is-open');
+      $('chatPlusMenuBtn')?.setAttribute('aria-expanded', 'false');
+    };
+    const closeChatYoutubePopover = () => {
+      $('chatYtSearchPopover')?.classList.add('hidden');
+    };
+
+    async function performChatYoutubeSearch(rawQ) {
+      const q = String(rawQ || '').trim();
+      const resBox = $('chatYtSearchResults');
+      if (!resBox) return;
+      if (!q) {
+        resBox.innerHTML = '<div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>';
+        return;
+      }
+      resBox.innerHTML = '<div class="chat-yt-empty"><i class="fa-solid fa-spinner fa-spin"></i> جاري البحث في يوتيوب...</div>';
+      try {
+        const data = await api(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+        const results = Array.isArray(data?.results) ? data.results : [];
+        if (!results.length) {
+          resBox.innerHTML = '<div class="chat-yt-empty">لم يتم العثور على نتائج مطابقة.</div>';
+          return;
+        }
+        resBox.innerHTML = results.map((v, idx) => `
+          <button type="button" class="chat-yt-result-item" data-yt-idx="${idx}">
+            <img src="${escapeHtml(v.thumbnail)}" class="chat-yt-result-thumb" loading="lazy" decoding="async" alt="" />
+            <div class="chat-yt-result-meta">
+              <div class="chat-yt-result-title">${escapeHtml(v.title)}</div>
+              <div class="chat-yt-result-sub">${escapeHtml(v.author)} • ${escapeHtml(v.duration)}</div>
+            </div>
+            <i class="fa-solid fa-paper-plane" style="color:#ef4444;font-size:15px;"></i>
+          </button>
+        `).join('');
+        resBox.querySelectorAll('.chat-yt-result-item').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const v = results[Number(btn.dataset.ytIdx)];
+            if (!v || !v.videoId || !state.currentRoom?.id) return;
+            btn.disabled = true;
+            try {
+              const ytPayload = {
+                roomId: state.currentRoom.id,
+                msgType: 'youtube',
+                content: v.title,
+                videoMeta: {
+                  videoId: v.videoId,
+                  title: v.title,
+                  author: v.author,
+                  duration: v.duration,
+                  thumbnail: v.thumbnail
+                },
+                clientMsgId: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+              };
+              const res = typeof window.AsilRealtime?.sendMessage === 'function'
+                ? await window.AsilRealtime.sendMessage(ytPayload)
+                : await api('/api/chat/messages', { method: 'POST', body: ytPayload });
+              if (res?.error) throw new Error(res.error);
+              const savedMsg = res?.message || res?.msg;
+              if (savedMsg) appendOrReconcileMessage(savedMsg);
+              if ($('chatYtSearchInput')) $('chatYtSearchInput').value = '';
+              closeChatYoutubePopover();
+              showToast('تمت مشاركة فيديو يوتيوب في الدردشة 📺');
+            } catch (err) {
+              showToast(err.message || 'تعذر إرسال فيديو يوتيوب.', true);
+              btn.disabled = false;
+            }
+          });
+        });
+      } catch (err) {
+        resBox.innerHTML = `<div class="chat-yt-empty" style="color:#fca5a5;">${escapeHtml(err.message || 'فشل البحث في يوتيوب.')}</div>`;
+      }
+    }
+
+    $('chatPlusMenuBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = $('chatPlusPopover');
+      if (!pop) return;
+      const willOpen = pop.classList.contains('hidden');
+      $('emojiPopover')?.classList.add('hidden');
+      closeChatYoutubePopover();
+      pop.classList.toggle('hidden', !willOpen);
+      $('chatPlusMenuBtn')?.classList.toggle('is-open', willOpen);
+      $('chatPlusMenuBtn')?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    $('plusImageBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeChatPlusMenu();
+      $('quickImageUploadBtn')?.click();
+    });
+
+    $('plusYoutubeBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeChatPlusMenu();
+      if (Number(state.settings?.feat_youtube) === 0 && state.user?.role !== 'site_owner') {
+        return showToast('ميزة اليوتيوب متوقفة مؤقتاً من قبل المالك.', true);
+      }
+      if (state.user?.role !== 'site_owner' && !hasPerm('youtube')) {
+        return showToast('مشاركة يوتيوب في الدردشة غير متاحة لرتبتك الحالية.', true);
+      }
+      $('chatYtSearchPopover')?.classList.remove('hidden');
+      $('chatYtSearchInput')?.focus();
+    });
+
+    $('chatYtSearchCloseBtn')?.addEventListener('click', closeChatYoutubePopover);
+    $('chatYtSearchGoBtn')?.addEventListener('click', () => {
+      performChatYoutubeSearch($('chatYtSearchInput')?.value || '');
+    });
+    $('chatYtSearchInput')?.addEventListener('input', () => {
+      clearTimeout(state.chatYtSearchTimer);
+      const q = ($('chatYtSearchInput')?.value || '').trim();
+      if (!q) {
+        if ($('chatYtSearchResults')) {
+          $('chatYtSearchResults').innerHTML = '<div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>';
+        }
+        return;
+      }
+      if (q.length >= 2) {
+        state.chatYtSearchTimer = setTimeout(() => performChatYoutubeSearch(q), 380);
+      }
+    });
+    $('chatYtSearchInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(state.chatYtSearchTimer);
+        performChatYoutubeSearch($('chatYtSearchInput')?.value || '');
+      }
     });
 
     $('adminNoticeModePill').addEventListener('click', () => {
@@ -8890,6 +9166,8 @@
     // Emoji Popover (positioned directly above bottomBar)
     $('emojiPickerBtn').addEventListener('click', (e) => {
       e.stopPropagation();
+      closeChatPlusMenu();
+      closeChatYoutubePopover();
       const pop = $('emojiPopover');
       if (!pop) return;
       const willOpen = pop.classList.contains('hidden');
@@ -9067,116 +9345,39 @@
       $('custNeonColor').dataset.cleared = '1';
       updateCustomizePreview();
     });
+    function revokeBlobUrlSafe(url) {
+      if (typeof url === 'string' && url.startsWith('blob:')) {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      }
+    }
+
+    function clearPendingProfileMediaPreviews() {
+      revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+      revokeBlobUrlSafe(state.pendingCoverDataUrl);
+      state.pendingAvatarDataUrl = undefined;
+      state.pendingCoverDataUrl = undefined;
+      state.pendingAvatarBlob = null;
+      state.pendingCoverBlob = null;
+    }
+
     async function isGifUploadFile(file) {
+      if (window.AsilMediaResizer?.isGifFile) {
+        return window.AsilMediaResizer.isGifFile(file);
+      }
       if (!file) return false;
-      if (String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '')) {
-        return true;
-      }
-      try {
-        const headerBytes = new Uint8Array(await file.slice(0, 6).arrayBuffer());
-        const sig = String.fromCharCode(...headerBytes);
-        return sig === 'GIF87a' || sig === 'GIF89a';
-      } catch {
-        return false;
-      }
+      return String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
     }
 
-    function readFileAsDataUrl(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
-        reader.readAsDataURL(file);
-      });
-    }
-
-    function loadImageElementFromFile(file) {
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        let objUrl = '';
-        try {
-          objUrl = URL.createObjectURL(file);
-        } catch {
-          objUrl = '';
-        }
-        img.onload = () => {
-          if (objUrl) URL.revokeObjectURL(objUrl);
-          resolve(img);
-        };
-        img.onerror = async () => {
-          if (objUrl) URL.revokeObjectURL(objUrl);
-          try {
-            const fallbackUrl = await readFileAsDataUrl(file);
-            const img2 = new Image();
-            img2.onload = () => resolve(img2);
-            img2.onerror = () => reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
-            img2.src = fallbackUrl;
-          } catch {
-            reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
-          }
-        };
-        if (objUrl) {
-          img.src = objUrl;
-        } else {
-          readFileAsDataUrl(file).then((u) => { img.src = u; }).catch(reject);
-        }
-      });
-    }
-
-    async function compressImageToBase64UnderLimit(file, kind, maxBase64Bytes = 78 * 1024) {
+    async function processAppImageFile(file, preset = 'chat_image') {
       if (!file) throw new Error('لم يتم اختيار صورة.');
+      if (window.AsilMediaResizer?.processImage) {
+        return window.AsilMediaResizer.processImage(file, preset);
+      }
       const isGif = await isGifUploadFile(file);
-      if (isGif) {
-        if (!canUploadAnimatedGif(state.user)) {
-          throw new Error('رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.');
-        }
-        if (file.size <= 55 * 1024) {
-          const gifDataUrl = await readFileAsDataUrl(file);
-          if (gifDataUrl && gifDataUrl.length <= maxBase64Bytes) return gifDataUrl;
-        }
+      if (isGif && file.size >= 700 * 1024) {
+        throw new Error('حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.');
       }
-
-      const img = await loadImageElementFromFile(file);
-      const natW = img.naturalWidth || img.width || 1;
-      const natH = img.naturalHeight || img.height || 1;
-      const initialMaxDim = kind === 'cover' ? 960 : 360;
-      const dimScaleSteps = [1, 0.78, 0.58, 0.42];
-      const qualitySteps = [0.85, 0.76, 0.66, 0.56, 0.46, 0.36];
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور.');
-
-      let bestResult = '';
-      for (const dimFactor of dimScaleSteps) {
-        const targetMax = Math.max(96, Math.round(initialMaxDim * dimFactor));
-        const scale = Math.min(1, targetMax / Math.max(natW, natH));
-        const w = Math.max(1, Math.round(natW * scale));
-        const h = Math.max(1, Math.round(natH * scale));
-        canvas.width = w;
-        canvas.height = h;
-        ctx.clearRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-
-        for (const q of qualitySteps) {
-          let dataUrl = canvas.toDataURL('image/webp', q);
-          if (!/^data:image\/webp;base64,/i.test(dataUrl)) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'destination-over';
-            ctx.fillStyle = '#0f172a';
-            ctx.fillRect(0, 0, w, h);
-            ctx.restore();
-            dataUrl = canvas.toDataURL('image/jpeg', q);
-          }
-          if (!bestResult || dataUrl.length < bestResult.length) {
-            bestResult = dataUrl;
-          }
-          if (dataUrl.length <= maxBase64Bytes) {
-            return dataUrl;
-          }
-        }
-      }
-      if (bestResult && bestResult.length <= 80 * 1024) return bestResult;
-      throw new Error('تعذر ضغط الصورة تحت 80KB — اختر صورة أصغر.');
+      return { file, blob: file, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
     }
 
     $('custUploadAvatarBtn')?.addEventListener('click', (e) => {
@@ -9206,11 +9407,17 @@
         if (!canAv) {
           throw new Error('تغيير الصورة الشخصية مقيّد حالياً لرتبة أعلى من رتبتك.');
         }
-        const base64DataUrl = await compressImageToBase64UnderLimit(rawFile, 'avatar');
-        state.pendingAvatarDataUrl = base64DataUrl;
+        const isGif = await isGifUploadFile(rawFile);
+        if (isGif && !canUploadAnimatedGif(state.user)) {
+          throw new Error('رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.');
+        }
+        const processed = await processAppImageFile(rawFile, 'avatar');
+        revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+        state.pendingAvatarBlob = processed.file;
+        state.pendingAvatarDataUrl = URL.createObjectURL(processed.file);
         updateCustomizePreview();
-        const kbSize = Math.max(1, Math.round(base64DataUrl.length / 1024));
-        showToast(`تم ضغط الصورة الشخصية (${kbSize}KB) ومعاينتها — اضغط "حفظ جميع التغييرات" للتثبيت.`);
+        const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
+        showToast(`تم تجهيز الصورة الشخصية (${kbSize}KB) — اضغط "حفظ جميع التغييرات" للتثبيت في Firebase.`);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -9218,7 +9425,9 @@
       }
     });
     $('custDeleteAvatarBtn')?.addEventListener('click', async () => {
-      if (state.pendingAvatarDataUrl && state.pendingAvatarDataUrl !== (state.user?.avatarUrl || '')) {
+      if (state.pendingAvatarBlob || (state.pendingAvatarDataUrl && state.pendingAvatarDataUrl !== (state.user?.avatarUrl || ''))) {
+        revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+        state.pendingAvatarBlob = null;
         state.pendingAvatarDataUrl = state.user?.avatarUrl ? undefined : '';
         updateCustomizePreview();
         showToast('تم إلغاء معاينة الصورة المختارة.');
@@ -9227,6 +9436,8 @@
       if (!confirm('حذف صورتك الشخصية الحالية؟')) return;
       try {
         const res = await api('/api/profile/avatar', { method: 'DELETE' });
+        revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+        state.pendingAvatarBlob = null;
         state.pendingAvatarDataUrl = undefined;
         if (res?.user) state.user = res.user;
         else state.user.avatarUrl = '';
@@ -9266,11 +9477,17 @@
         if (!canCov) {
           throw new Error('تغيير صورة الغلاف مقيّد حالياً لرتبة أعلى من رتبتك.');
         }
-        const base64DataUrl = await compressImageToBase64UnderLimit(rawFile, 'cover');
-        state.pendingCoverDataUrl = base64DataUrl;
+        const isGif = await isGifUploadFile(rawFile);
+        if (isGif && !canUploadAnimatedGif(state.user)) {
+          throw new Error('رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.');
+        }
+        const processed = await processAppImageFile(rawFile, 'cover');
+        revokeBlobUrlSafe(state.pendingCoverDataUrl);
+        state.pendingCoverBlob = processed.file;
+        state.pendingCoverDataUrl = URL.createObjectURL(processed.file);
         updateCustomizePreview();
-        const kbSize = Math.max(1, Math.round(base64DataUrl.length / 1024));
-        showToast(`تم ضغط صورة الغلاف (${kbSize}KB) ومعاينتها — اضغط "حفظ جميع التغييرات" للتثبيت.`);
+        const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
+        showToast(`تم تجهيز صورة الغلاف (${kbSize}KB) — اضغط "حفظ جميع التغييرات" للتثبيت في Firebase.`);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -9278,7 +9495,9 @@
       }
     });
     $('custDeleteCoverBtn')?.addEventListener('click', async () => {
-      if (state.pendingCoverDataUrl && state.pendingCoverDataUrl !== (state.user?.coverUrl || '')) {
+      if (state.pendingCoverBlob || (state.pendingCoverDataUrl && state.pendingCoverDataUrl !== (state.user?.coverUrl || ''))) {
+        revokeBlobUrlSafe(state.pendingCoverDataUrl);
+        state.pendingCoverBlob = null;
         state.pendingCoverDataUrl = state.user?.coverUrl ? undefined : '';
         updateCustomizePreview();
         showToast('تم إلغاء معاينة صورة الغلاف المختارة.');
@@ -9287,6 +9506,8 @@
       if (!confirm('حذف صورة الغلاف الحالية؟')) return;
       try {
         const res = await api('/api/profile/cover', { method: 'DELETE' });
+        revokeBlobUrlSafe(state.pendingCoverDataUrl);
+        state.pendingCoverBlob = null;
         state.pendingCoverDataUrl = undefined;
         if (res?.user) state.user = res.user;
         else state.user.coverUrl = '';
@@ -9418,12 +9639,15 @@
       $('newsComposerForm').classList.toggle('hidden');
     });
     $('submitNewsBtn').addEventListener('click', async () => {
+      const btn = $('submitNewsBtn');
+      if (btn) btn.disabled = true;
       try {
         let imageUrl = $('newsImageUrl').value.trim();
         const file = $('newsImageFile').files[0];
         if (file) {
+          const processed = await processAppImageFile(file, 'news');
           const fd = new FormData();
-          fd.append('file', file);
+          fd.append('file', processed.file);
           const up = await api('/api/upload/news', { method: 'POST', body: fd });
           imageUrl = up.url;
         }
@@ -9434,11 +9658,14 @@
         $('newsTitleInput').value = '';
         $('newsContentInput').value = '';
         $('newsImageUrl').value = '';
+        if ($('newsImageFile')) $('newsImageFile').value = '';
         $('newsComposerForm').classList.add('hidden');
         showToast('تم نشر الخبر للجميع!');
         openNewsModal();
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 
@@ -9459,6 +9686,8 @@
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.profile-trigger-wrap')) $('profileDropdown').classList.add('hidden');
       if (!e.target.closest('#emojiPopover') && !e.target.closest('#emojiPickerBtn')) $('emojiPopover').classList.add('hidden');
+      if (!e.target.closest('#chatPlusPopover') && !e.target.closest('#chatPlusWrap')) closeChatPlusMenu();
+      if (!e.target.closest('#chatYtSearchPopover') && !e.target.closest('#plusYoutubeBtn')) closeChatYoutubePopover();
       if (!e.target.closest('#radioPopover') && !e.target.closest('#footerRadioSwitchBtn')) $('radioPopover')?.classList.add('hidden');
       if (!e.target.closest('#micSlotActionMenu') && !e.target.closest('.mic-slot-btn')) closeMicSlotActionMenu();
       if (!e.target.closest('.msg-actions-wrap') && !e.target.closest('.wall-post-menu-wrap')) {

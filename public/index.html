@@ -386,6 +386,11 @@
         </div>
 
         <div class="input-left-tools">
+          <div class="plus-menu-wrap" id="chatPlusWrap">
+            <button type="button" id="chatPlusMenuBtn" class="input-tool-btn chat-plus-btn" title="المزيد (يوتيوب وصور)" aria-haspopup="true" aria-expanded="false">
+              <i class="fa-solid fa-plus"></i>
+            </button>
+          </div>
           <button type="button" id="quickImageUploadBtn" class="input-tool-btn" title="رفع صورة أو GIF">
             <i class="fa-regular fa-image"></i>
           </button>
@@ -448,6 +453,39 @@
           <button type="button" class="ep-tab" data-ep-tab="custom" title="مخصصة"><i class="fa-solid fa-icons"></i> مخصصة</button>
         </div>
         <div id="emojiPopoverGrid" class="emoji-pop-grid"></div>
+      </div>
+
+      <!-- BOTTOM (+) QUICK MENU POPOVER -->
+      <div id="chatPlusPopover" class="cody-plus-popover hidden" role="menu">
+        <button type="button" id="plusYoutubeBtn" class="cody-plus-item" role="menuitem">
+          <span class="cpi-ico cpi-yt"><i class="fa-brands fa-youtube"></i></span>
+          <span class="cpi-text">
+            <strong>يوتيوب 📺</strong>
+            <small>ابحث وأرسل فيديو للدردشة</small>
+          </span>
+        </button>
+        <button type="button" id="plusImageBtn" class="cody-plus-item" role="menuitem">
+          <span class="cpi-ico cpi-img"><i class="fa-regular fa-image"></i></span>
+          <span class="cpi-text">
+            <strong>صورة / GIF 🖼️</strong>
+            <small>مشاركة صورة من الاستوديو</small>
+          </span>
+        </button>
+      </div>
+
+      <!-- INDEPENDENT CHAT YOUTUBE SEARCH SHEET (NO URL INPUT) -->
+      <div id="chatYtSearchPopover" class="chat-yt-popover hidden" role="dialog" aria-label="يوتيوب الدردشة">
+        <div class="chat-yt-pop-head">
+          <span><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> يوتيوب الدردشة 📺</span>
+          <button type="button" id="chatYtSearchCloseBtn" class="yt-mini-btn" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="chat-yt-search-row">
+          <input type="text" id="chatYtSearchInput" placeholder="اكتب اسم الأغنية أو الفيديو للبحث..." maxlength="100" autocomplete="off" />
+          <button type="button" id="chatYtSearchGoBtn" class="btn-primary btn-xs">بحث</button>
+        </div>
+        <div id="chatYtSearchResults" class="chat-yt-results">
+          <div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>
+        </div>
       </div>
 
       <!-- SLIDE DRAWER MENU -->
@@ -1199,6 +1237,7 @@
     <div id="toastContainer" class="toast-container"></div>
 
     <script src="/socket.io/socket.io.js"></script>
+    <script src="/media-resizer.js"></script>
     <script src="/firebase-client.js"></script>
     <script src="/app.js"></script>
   </body>

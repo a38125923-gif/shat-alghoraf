@@ -1643,6 +1643,19 @@ function normalizeGuestDoc(docId, data = {}) {
   };
 }
 
+function normalizeVideoMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const videoId = String(raw.videoId || raw.video_id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+  return {
+    videoId,
+    title: sanitizePlainText(String(raw.title || 'فيديو يوتيوب'), 120) || 'فيديو يوتيوب',
+    author: sanitizePlainText(String(raw.author || 'YouTube'), 60) || 'YouTube',
+    duration: sanitizePlainText(String(raw.duration || 'فيديو'), 24) || 'فيديو',
+    thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+  };
+}
+
 function normalizeMessageDoc(docId, data) {
   const numericId = Number(data.id) || Number(docId) || 0;
   return {
@@ -1684,6 +1697,7 @@ function normalizeMessageDoc(docId, data) {
     msg_type: String(data.msg_type || 'text'),
     content: String(data.content || ''),
     media_url: String(data.media_url || ''),
+    video_meta: normalizeVideoMeta(data.video_meta),
     reply_to: data.reply_to && typeof data.reply_to === 'object'
       ? {
           id: String(data.reply_to.id || '').slice(0, 60),
@@ -5404,6 +5418,7 @@ function addMessage({
   msgType,
   content,
   mediaUrl,
+  videoMeta,
   replyTo,
   mentionedUserId,
   mentionedUserName,
@@ -5414,12 +5429,13 @@ function addMessage({
   const id = nextSeq('messages');
   const tsMs = Number(createdAtMs) || Date.now();
   const iso = createdAt || new Date(tsMs).toISOString();
-  const persistedMsgType = ['text', 'image', 'audio', 'sticker'].includes(msgType) ? msgType : 'text';
+  const persistedMsgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(msgType) ? msgType : 'text';
   const cleanMentionId = mentionedUserId ? String(mentionedUserId).trim().slice(0, 80) : null;
   const cleanMentionName = mentionedUserName ? sanitizePlainText(mentionedUserName, 60) : '';
   const cleanSenderName = sanitizePlainText(senderName || '', 40) || 'مستخدم';
   const cleanContent = isGift || isAdminNotice ? String(content || '').slice(0, 2000) : sanitizePlainText(content || '', 2000);
   const cleanMediaUrl = sanitizeSafeUrl(mediaUrl || '', { allowDataImage: true, maxLen: 1500 });
+  const cleanVideoMeta = persistedMsgType === 'youtube' ? normalizeVideoMeta(videoMeta) : null;
   const cleanReplyTo = replyTo && typeof replyTo === 'object' && replyTo.id
     ? {
         id: String(replyTo.id).slice(0, 60),
@@ -5469,6 +5485,7 @@ function addMessage({
     msg_type: persistedMsgType,
     content: cleanContent,
     media_url: cleanMediaUrl,
+    video_meta: cleanVideoMeta,
     reply_to: cleanReplyTo,
     reactions: { heart: [], ok: [], broken: [], laugh: [], fire: [] },
     mentioned_user_id: cleanMentionId,

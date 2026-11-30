@@ -2421,6 +2421,7 @@ async function persistUploadedProfileImage(req, kind) {
       if (ok) {
         finalUrl = `/api/profile-media/${mediaId}`;
         savedInFirebase = true;
+        fs.promises.unlink(req.file.path).catch(() => {});
       }
     }
   } catch {
@@ -2520,7 +2521,10 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
         kind: 'chat_image',
         userId: req.authUser.userId || null
       });
-      if (ok) finalUrl = `/api/profile-media/${mediaId}`;
+      if (ok) {
+        finalUrl = `/api/profile-media/${mediaId}`;
+        fs.promises.unlink(req.file.path).catch(() => {});
+      }
     }
   } catch {
     // fallback to disk url
@@ -2549,7 +2553,10 @@ app.post('/api/upload/audio', requireAuth, (req, res, next) => {
         kind: 'chat_audio',
         userId: req.authUser.userId || null
       });
-      if (ok) finalUrl = `/api/profile-media/${mediaId}`;
+      if (ok) {
+        finalUrl = `/api/profile-media/${mediaId}`;
+        fs.promises.unlink(req.file.path).catch(() => {});
+      }
     }
   } catch {
     // fallback to disk url
@@ -2626,12 +2633,17 @@ app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), as
 
 app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
+  const isGif = await isUploadedGifFile(req.file);
+  if (isGif && (req.file.size || 0) >= 700 * 1024) {
+    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+    return res.status(400).json({ error: 'حجم إطار GIF المتحرك يجب أن يكون أقل من 700 كيلوبايت.' });
+  }
   const fallbackUrl = `/uploads/frames/${req.file.filename}`;
   let finalUrl = fallbackUrl;
   let savedInFirebase = false;
   try {
     const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+    if (buf.length > 0 && buf.length <= 720 * 1024) {
       const mediaId = `frame_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
         mimeType: req.file.mimetype || 'image/png',
@@ -2823,6 +2835,7 @@ app.post('/api/upload/bot-avatar', requireBotAccess, uploadAvatar.single('file')
       if (ok) {
         finalUrl = `/api/profile-media/${mediaId}`;
         savedInFirebase = true;
+        fs.promises.unlink(req.file.path).catch(() => {});
       }
     }
   } catch {
@@ -4609,7 +4622,10 @@ app.post('/api/admin/users/:id/media', requireOwner, uploadAvatar.single('file')
           kind,
           userId: target.id
         });
-        if (ok) finalUrl = `/api/profile-media/${mediaId}`;
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
     } catch {
       // keep disk fallback URL
@@ -7307,7 +7323,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
     }
   }
 
-  const msgType = ['text', 'image', 'audio', 'sticker'].includes(payload.msgType) ? payload.msgType : 'text';
+  const msgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(payload.msgType) ? payload.msgType : 'text';
   let content = db.sanitizePlainText(String(payload.content || ''), 1000);
   const mediaUrlRaw = String(payload.mediaUrl || '').trim().slice(0, 500);
   let mediaUrl = mediaUrlRaw;
@@ -7335,6 +7351,32 @@ async function processIncomingChatMessage(entry, payload = {}) {
     if (!canPassSettingThreshold(entry, 'min_rank_chat_media', 'member')) {
       return { status: 403, error: 'إرسال الصور والملصقات والصوتيات مقيّد لرتبة أعلى من رتبتك.' };
     }
+  }
+  let videoMeta = null;
+  if (msgType === 'youtube') {
+    if (Number(siteSettings.feat_youtube) === 0 && entry.role !== 'site_owner') {
+      return { status: 403, error: 'ميزة اليوتيوب متوقفة مؤقتاً من قبل المالك.' };
+    }
+    if (entry.role !== 'site_owner' && !canDo(entry.role, 'youtube')) {
+      return { status: 403, error: 'مشاركة مقاطع يوتيوب في الدردشة غير متاحة لرتبتك الحالية.' };
+    }
+    const rawVid = String(payload.videoMeta?.videoId || payload.videoId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(rawVid)) {
+      return { status: 400, error: 'معرف فيديو اليوتيوب غير صالح.' };
+    }
+    const ytTitle = db.sanitizePlainText(String(payload.videoMeta?.title || content || 'فيديو يوتيوب'), 120) || 'فيديو يوتيوب';
+    const ytAuthor = db.sanitizePlainText(String(payload.videoMeta?.author || 'YouTube'), 60) || 'YouTube';
+    const ytDuration = db.sanitizePlainText(String(payload.videoMeta?.duration || 'فيديو'), 24) || 'فيديو';
+    const ytThumb = `https://i.ytimg.com/vi/${rawVid}/hqdefault.jpg`;
+    videoMeta = {
+      videoId: rawVid,
+      title: ytTitle,
+      author: ytAuthor,
+      duration: ytDuration,
+      thumbnail: ytThumb
+    };
+    content = ytTitle;
+    mediaUrl = ytThumb;
   }
   if (msgType === 'text' && !content) {
     return { status: 400, error: 'الرسالة فارغة.' };
@@ -7443,6 +7485,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
     msgType,
     content,
     mediaUrl,
+    videoMeta,
     mentionedUserId,
     mentionedUserName,
     replyTo,

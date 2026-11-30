@@ -98,6 +98,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="/media-resizer.js"></script>
   <script src="/firebase-client.js"></script>
   <script>
     (function () {
@@ -208,7 +209,10 @@
           const pubRes = await fetch('/api/settings/public');
           const pub = await pubRes.json().catch(() => ({}));
           if (!window.AsilRealtime?.signInWithGoogle) throw new Error('تسجيل Google غير متاح حالياً.');
-          const idToken = await window.AsilRealtime.signInWithGoogle(pub.firebaseWebConfig);
+          const gRes = await window.AsilRealtime.signInWithGoogle(pub.firebaseWebConfig);
+          if (!gRes || gRes.error) throw new Error(gRes?.error || 'تم إلغاء تسجيل Google.');
+          const idToken = typeof gRes === 'string' ? gRes : String(gRes.idToken || '').trim();
+          if (!idToken) throw new Error('تعذر الحصول على رمز التحقق من Google.');
           const authRes = await fetch('/api/auth/firebase', {
             method: 'POST',
             headers: {
@@ -216,7 +220,13 @@
               'X-Device-Id': deviceId,
               'X-Client-Fingerprint': deviceId
             },
-            body: JSON.stringify({ idToken })
+            body: JSON.stringify({
+              idToken,
+              firebaseUid: gRes.firebaseUid || '',
+              email: gRes.email || '',
+              displayName: gRes.displayName || '',
+              avatarUrl: gRes.photoURL || ''
+            })
           });
           const authData = await authRes.json().catch(() => ({}));
           if (!authRes.ok || !authData.token) throw new Error(authData.error || 'فشل تسجيل Google.');
