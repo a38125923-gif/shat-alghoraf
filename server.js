@@ -1241,6 +1241,12 @@ function containsUrl(text) {
   return /(?:https?:\/\/|www\.|t\.me\/|wa\.me\/|\b[a-z0-9-]{2,}\.(?:com|net|org|io|me|tv|gg|ly|tk|xyz|app|sa|ae|eg)\b)/i.test(s);
 }
 
+function extractFirstUrl(text) {
+  const s = String(text || '');
+  const m = s.match(/(?:https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|wa\.me\/[^\s]+|\b[a-z0-9-]{2,}\.(?:com|net|org|io|me|tv|gg|ly|tk|xyz|app|sa|ae|eg)(?:\/[^\s]*)?)/i);
+  return m ? String(m[0]).trim().slice(0, 160) : s.trim().slice(0, 160);
+}
+
 function ensureRoomMicSlots(roomId) {
   if (!roomMics.has(roomId)) {
     roomMics.set(
@@ -1488,7 +1494,66 @@ function buildPersistentMembersList(viewerIsOwner = false) {
     };
   });
 
-  return [...registered]
+  const guestRank = db.getRankByKey('guest');
+  const registeredKeys = new Set(registered.map((m) => m.key));
+  const guests = db.getAllGuests()
+    .filter((g) => g && g.key && !registeredKeys.has(g.key))
+    .slice(0, 200)
+    .map((g) => {
+      const live = onlineByKey.get(g.key);
+      return {
+        key: g.key,
+        userId: null,
+        isGuest: true,
+        username: g.name || 'زائر',
+        name: g.name || 'زائر',
+        displayName: g.display_name || g.name || 'زائر',
+        role: 'guest',
+        rank: guestRank,
+        avatarUrl: g.avatar_url || '',
+        coverUrl: '',
+        avatarFrame: g.avatar_frame || 'none',
+        nameplateStyle: g.nameplate_style || 'default',
+        nameShine: g.name_shine || 'none',
+        nameAnim: normalizeNameAnim(g.name_anim),
+        nameAnimSpeed: normalizeNameAnimSpeed(g.name_anim_speed),
+        profileBgEffect: 'none',
+        vipWings: false,
+        profileMusic: '',
+        bio: g.bio || '',
+        statusText: '',
+        age: '',
+        gender: '',
+        country: g.country || '',
+        allowCalls: true,
+        allowPm: true,
+        likesCount: 0,
+        ratingAvg: 5.0,
+        ratingCount: 0,
+        isGhosted: false,
+        isStealth: false,
+        isHidden: false,
+        level: Number(guestRank?.power || 1),
+        nameColor: g.name_bg_color ? g.name_color || '#0f172a' : ensureDarkReadableColor(g.name_color, '#0f172a'),
+        nameBgColor: g.name_bg_color || '',
+        neonColor: g.neon_color || '',
+        fontFamily: normalizeProfileFont(g.font_family),
+        fontStyle: normalizeFontStyle(g.font_style),
+        nameFontStyle: normalizeFontStyle(g.font_style),
+        nameFontSize: Math.max(13, Math.min(18, Number(g.name_font_size) || 14)),
+        nameStyleMode: ['solid', 'gradient', 'glow'].includes(String(g.name_style_mode)) ? String(g.name_style_mode) : 'solid',
+        nameGradient: g.name_gradient || 'gold_royal',
+        vipFamily: '',
+        coins: 0,
+        activityPoints: 0,
+        giftsReceived: 0,
+        lastSeenAt: g.last_seen_at || g.created_at || '',
+        roomId: live?.roomId || null,
+        online: Boolean(live)
+      };
+    });
+
+  return [...registered, ...guests]
     .filter((m) => viewerIsOwner || !m.isStealth)
     .sort(
       (a, b) =>
@@ -1941,6 +2006,9 @@ function notifyOwnersModerationEvent({
   if (actionType === 'banned_word_mute') {
     title = `🚫 كتم تلقائي: كلمة محظورة من "${targetName}"`;
     body = `تم كتم "${targetName}" تلقائياً في (${roomName}) لمدة ${durationMins} د — السبب: ${cleanReason} • الكلمة: "${violatingWord}" • المنفّذ: ${actorName}`;
+  } else if (actionType === 'blocked_link_mute') {
+    title = `🔗 كتم تلقائي: رابط غير مسموح من "${targetName}"`;
+    body = `تم كتم "${targetName}" تلقائياً في (${roomName}) لمدة ${durationMins} د — السبب: ${cleanReason} • الرابط: "${violatingWord}" • المنفّذ: ${actorName}`;
   } else if (actionType === 'antiflood_mute') {
     title = `⚡ كتم تلقائي (Anti-Flood): "${targetName}"`;
     body = `تم كتم "${targetName}" تلقائياً في (${roomName}) لمدة ${durationMins} د — السبب: ${cleanReason} • المنفّذ: ${actorName}`;
@@ -1952,7 +2020,7 @@ function notifyOwnersModerationEvent({
     body = `قام "${actorName}" بحظر "${targetName}" نهائياً — السبب: ${cleanReason}`;
   } else {
     title = `🔇 إشعار كتم من (${actorName})`;
-    body = `قام "${actorName}" بكتم "${targetName}" لمدة ${durationMins || '؟'} د في (${roomName}) — السبب: ${cleanReason}`;
+    body = `قام "${actorName}" بكتم "${targetName}" لمدة ${durationMins || '؟'} د في (${roomName}) — السبب: ${cleanReason}${violatingWord ? ` • المخالفة: "${violatingWord}"` : ''}`;
   }
 
   const ownerUsers = db
@@ -2686,9 +2754,9 @@ app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), as
 app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
   const isGif = await isUploadedGifFile(req.file);
-  if (isGif && (req.file.size || 0) >= 700 * 1024) {
+  if (isGif && (req.file.size || 0) > Math.round(2.5 * 1024 * 1024)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'حجم إطار GIF المتحرك يجب أن يكون أقل من 700 كيلوبايت.' });
+    return res.status(400).json({ error: 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.' });
   }
   const fallbackUrl = `/uploads/frames/${req.file.filename}`;
   let finalUrl = fallbackUrl;
@@ -7440,17 +7508,49 @@ async function processIncomingChatMessage(entry, payload = {}) {
     return { status: 400, error: 'الرسالة فارغة.' };
   }
   if (msgType === 'text' && entry.role !== 'site_owner' && !canDo(entry.role, 'send_links') && containsUrl(content)) {
+    const matchedLink = extractFirstUrl(content);
+    const linkMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 10);
+    const muteReason = 'محاولة إرسال رابط غير مسموح في الغرفة';
+    db.setMute(entry.key, targetRoomId, linkMuteMins * 60 * 1000, 'نظام الحماية التلقائي', muteReason, {
+      targetName: entry.name,
+      mutedByKey: 'system:linkfilter',
+      violatingWord: matchedLink
+    });
+    activeMutedKeysTracker.add(entry.key);
+    releaseUserMicsInRoom(entry.key, targetRoomId);
+    emitMuteStateToUser(entry.key, targetRoomId);
+    notifyUserMutedNotification(entry.key, linkMuteMins);
     db.addViolationLog({
       offenderKey: entry.key,
       offenderName: entry.name,
       offenderRole: entry.role,
       penaltyType: 'blocked_link',
-      reason: 'محاولة إرسال رابط غير مسموح في الغرفة',
-      violatingDetail: content.slice(0, 220),
+      reason: muteReason,
+      violatingDetail: matchedLink,
       roomId: targetRoomId
     });
+    db.addAdminLog({
+      actorKey: 'system:linkfilter',
+      actorName: '🔗 فلتر الروابط المحظورة',
+      actorRole: 'site_owner',
+      action: 'منع رابط + كتم تلقائي',
+      targetKey: entry.key,
+      targetName: entry.name,
+      details: `كتم ${linkMuteMins} دقيقة • الرابط: "${matchedLink}" • الغرفة: ${targetRoomId}`
+    });
+    notifyOwnersModerationEvent({
+      actorName: '🔗 فلتر الروابط المحظورة',
+      actorKey: 'system:linkfilter',
+      targetName: entry.name,
+      targetKey: entry.key,
+      actionType: 'blocked_link_mute',
+      reason: muteReason,
+      durationMins: linkMuteMins,
+      roomId: targetRoomId,
+      violatingWord: matchedLink
+    });
     await db.flushWrites();
-    return { status: 403, error: 'إرسال الروابط غير مسموح لرتبتك الحالية.' };
+    return { status: 403, error: `إرسال الروابط غير مسموح لرتبتك الحالية. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.`, autoMuted: true, muteMins: linkMuteMins };
   }
 
   if (msgType !== 'text') {
@@ -7560,7 +7660,8 @@ async function processIncomingChatMessage(entry, payload = {}) {
     const safeGenericReason = 'مخالفة قواعد الدردشة التلقائية';
     db.setMute(entry.key, targetRoomId, banWordMuteMins * 60 * 1000, 'نظام الحماية التلقائي', safeGenericReason, {
       targetName: entry.name,
-      mutedByKey: 'system:wordfilter'
+      mutedByKey: 'system:wordfilter',
+      violatingWord: matchedBannedWord
     });
     activeMutedKeysTracker.add(entry.key);
     releaseUserMicsInRoom(entry.key, targetRoomId);
@@ -8052,12 +8153,6 @@ app.post('/api/chat/youtube', requireAuth, async (req, res) => {
   const pub = db.sanitizeRoomForPublic(updated);
   if (io && pub) io.to(targetRoomId).emit('room_updated', pub);
   broadcastRoomsList();
-  if (videoId) {
-    emitRoomNoticeMessage(
-      targetRoomId,
-      `🎵 شارك "${entry.name}" مقطع يوتيوب: ${cleanTitle}${resolvedMiniMode ? ' (شريط صوتي تحت المايك)' : ''}`
-    );
-  }
   await db.flushWrites();
   return res.json({ ok: true, room: pub });
 });
@@ -8129,16 +8224,50 @@ app.post('/api/pm/send', requireAuth, async (req, res) => {
     });
   }
   if (entry.role !== 'site_owner' && !canDo(entry.role, 'send_links') && containsUrl(clean)) {
+    const matchedLink = extractFirstUrl(clean);
+    const linkMuteMins = Math.max(1, Number(settings.banned_word_mute_mins) || 10);
+    const muteReason = 'محاولة إرسال رابط غير مسموح في الخاص';
+    const muteRoomId = entry.roomId || 'general';
+    db.setMute(entry.key, muteRoomId, linkMuteMins * 60 * 1000, 'نظام الحماية التلقائي', muteReason, {
+      targetName: entry.name,
+      mutedByKey: 'system:linkfilter',
+      violatingWord: matchedLink
+    });
+    activeMutedKeysTracker.add(entry.key);
+    releaseUserMicsInRoom(entry.key, muteRoomId);
+    emitMuteStateToUser(entry.key, muteRoomId);
+    notifyUserMutedNotification(entry.key, linkMuteMins);
     db.addViolationLog({
       offenderKey: entry.key,
       offenderName: entry.name,
       offenderRole: entry.role,
       penaltyType: 'pm_blocked_link',
-      reason: 'محاولة إرسال رابط غير مسموح في الخاص',
-      violatingDetail: clean.slice(0, 220)
+      reason: muteReason,
+      violatingDetail: matchedLink,
+      roomId: muteRoomId
+    });
+    db.addAdminLog({
+      actorKey: 'system:linkfilter',
+      actorName: '🔗 فلتر الروابط المحظورة',
+      actorRole: 'site_owner',
+      action: 'منع رابط بالخاص + كتم تلقائي',
+      targetKey: entry.key,
+      targetName: entry.name,
+      details: `كتم ${linkMuteMins} دقيقة • الرابط: "${matchedLink}"`
+    });
+    notifyOwnersModerationEvent({
+      actorName: '🔗 فلتر الروابط المحظورة',
+      actorKey: 'system:linkfilter',
+      targetName: entry.name,
+      targetKey: entry.key,
+      actionType: 'blocked_link_mute',
+      reason: muteReason,
+      durationMins: linkMuteMins,
+      roomId: muteRoomId,
+      violatingWord: matchedLink
     });
     await db.flushWrites();
-    return res.status(403).json({ error: 'إرسال الروابط في الرسائل الخاصة غير مسموح لرتبتك.' });
+    return res.status(403).json({ error: `إرسال الروابط في الرسائل الخاصة غير مسموح لرتبتك. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.` });
   }
   if (entry.role !== 'site_owner' && containsBannedWord(clean)) {
     const matched = maskBannedWords(clean).matchedWord || 'كلمة محظورة';
@@ -8332,7 +8461,7 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
     return res.json({ ok: true });
   }
 
-  const minsNum = Number(req.body?.minutes) || 15;
+  const minsNum = Number(req.body?.minutes ?? req.body?.durationMinutes) || 15;
   const cleanReason = String(req.body?.reason || '').trim().slice(0, 240);
   const effectiveReason = cleanReason || (isOwner ? 'بقرار من المالك' : 'بقرار إداري');
   const mins = Math.max(1, Math.min(1440, Math.floor(minsNum)));

@@ -286,7 +286,7 @@
             id="ytIframe"
             src="about:blank"
             title="مشغل يوتيوب الغرفة"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
             allowfullscreen
           ></iframe>
         </div>
@@ -366,6 +366,10 @@
 
       <!-- BOTTOM INPUT BAR -->
       <section id="bottomBar" class="cody-input-bar">
+        <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال">
+          <i class="fa-solid fa-paper-plane"></i>
+        </button>
+
         <div class="input-pill-wrap">
           <span id="adminNoticeModePill" class="admin-mode-pill hidden" title="إلغاء وضع إشعار الإدارة">
             <i class="fa-solid fa-bullhorn"></i> إشعار <i class="fa-solid fa-xmark"></i>
@@ -396,9 +400,6 @@
           </button>
           <button type="button" id="voiceRecordBtn" class="input-tool-btn" title="المايك الصوتي (تسجيل)">
             <i class="fa-solid fa-microphone"></i>
-          </button>
-          <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال">
-            <i class="fa-solid fa-paper-plane"></i>
           </button>
         </div>
 
@@ -1231,6 +1232,56 @@
         <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
           <i class="fa-solid fa-check"></i> إغلاق
         </button>
+      </div>
+    </div>
+
+    <!-- CUSTOM MODERATION REASON & DURATION MODAL -->
+    <div id="modReasonModal" class="mod-reason-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modReasonTitle">
+      <div class="mod-reason-card">
+        <div class="mod-reason-head">
+          <div class="mod-reason-title-wrap">
+            <span id="modReasonIcon" class="mod-reason-icon"><i class="fa-solid fa-shield-halved"></i></span>
+            <h3 id="modReasonTitle">إجراء إداري</h3>
+          </div>
+          <button type="button" id="modReasonCloseX" class="mod-reason-close-btn" title="إغلاق" aria-label="إغلاق">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div id="modReasonTargetBox" class="mod-reason-target hidden"></div>
+        <div id="modReasonDurationWrap" class="mod-reason-field hidden">
+          <label for="modReasonDurationSelect"><i class="fa-regular fa-clock"></i> مدة الكتم</label>
+          <select id="modReasonDurationSelect">
+            <option value="5">5 دقائق</option>
+            <option value="10">10 دقائق</option>
+            <option value="15" selected>15 دقيقة</option>
+            <option value="30">30 دقيقة</option>
+            <option value="60">ساعة واحدة (60 دقيقة)</option>
+            <option value="180">3 ساعات</option>
+            <option value="1440">24 ساعة</option>
+          </select>
+        </div>
+        <div id="modReasonBanTypeWrap" class="mod-reason-field hidden">
+          <label for="modReasonBanTypeSelect"><i class="fa-solid fa-ban"></i> نوع الحظر الذكي</label>
+          <select id="modReasonBanTypeSelect">
+            <option value="device" selected>حظر الحساب + الجهاز والمتصفح (Smart Ban - موصى به)</option>
+            <option value="account">حظر الحساب فقط</option>
+            <option value="xban">إكس باند شامل (الحساب + الجهاز + IP)</option>
+          </select>
+        </div>
+        <div class="mod-reason-field">
+          <label for="modReasonInput"><i class="fa-solid fa-pen-to-square"></i> السبب (اختياري — يظهر في السجل والتنبيهات)</label>
+          <div id="modReasonPresets" class="mod-reason-presets">
+            <button type="button" class="mod-reason-preset-chip" data-reason="إزعاج وتكرار غير مرغوب">إزعاج وتكرار</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="إساءة أو ألفاظ مخالفة">إساءة وألفاظ</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="نشر روابط أو إعلانات">روابط وإعلانات</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="مخالفة قوانين الغرفة">مخالفة القوانين</button>
+          </div>
+          <textarea id="modReasonInput" rows="2" maxlength="240" placeholder="اكتب سبب الإجراء الإداري هنا..."></textarea>
+        </div>
+        <div class="mod-reason-actions">
+          <button type="button" id="modReasonConfirmBtn" class="mod-reason-confirm-btn">تأكيد التنفيذ</button>
+          <button type="button" id="modReasonCancelBtn" class="mod-reason-cancel-btn">إلغاء</button>
+        </div>
       </div>
     </div>
 

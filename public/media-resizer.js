@@ -2,6 +2,7 @@
   'use strict';
 
   const MAX_GIF_BYTES = 700 * 1024;
+  const MAX_FRAME_GIF_BYTES = Math.round(2.5 * 1024 * 1024);
   const MAX_STATIC_BYTES = 300 * 1024;
 
   function isSvgFile(file) {
@@ -345,8 +346,13 @@
     if (!file) throw new Error('لم يتم اختيار أي ملف.');
     const isGif = await isGifFile(file);
     if (isGif) {
-      if (file.size >= MAX_GIF_BYTES) {
-        throw new Error('حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.');
+      const gifLimit = presetName === 'frame' ? MAX_FRAME_GIF_BYTES : MAX_GIF_BYTES;
+      if (file.size > gifLimit) {
+        throw new Error(
+          presetName === 'frame'
+            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
+            : 'حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+        );
       }
       return {
         file,
@@ -400,6 +406,7 @@
 
   global.AsilMediaResizer = {
     MAX_GIF_BYTES,
+    MAX_FRAME_GIF_BYTES,
     MAX_STATIC_BYTES,
     isGifFile,
     processImage,

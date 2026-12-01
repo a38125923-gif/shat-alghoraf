@@ -466,8 +466,13 @@
         return { file: res.file || file, isGif: Boolean(res.isGif), mimeType: res.mimeType || '' };
       }
       const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
-      if (isGif && file.size >= 700 * 1024) {
-        throw new Error('حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.');
+      const gifCap = preset === 'frame' ? Math.round(2.5 * 1024 * 1024) : 700 * 1024;
+      if (isGif && file.size > gifCap) {
+        throw new Error(
+          preset === 'frame'
+            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
+            : 'حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+        );
       }
       return { file, isGif, mimeType: file.type || '' };
     }
@@ -2425,7 +2430,21 @@
         });
       });
       body.querySelectorAll('.owner-ban-ip-btn').forEach((b) => {
-        b.addEventListener('click', () => runOwnerCmdAction({ action: 'ban_ip', ipAddress: b.dataset.ip, deviceId: b.dataset.dev, targetKey: b.dataset.tk }, 'تم حظر IP والجهاز نهائياً!', 'members_control', 'detector'));
+        b.addEventListener('click', async () => {
+          let reason = '';
+          if (typeof window.AsilOpenModerationReasonModal === 'function') {
+            const modalRes = await window.AsilOpenModerationReasonModal({
+              title: 'حظر IP والجهاز نهائياً',
+              targetName: b.dataset.tk || b.dataset.ip || '',
+              iconHtml: '<i class="fa-solid fa-shield-virus"></i>',
+              confirmText: 'تأكيد الحظر',
+              danger: true
+            });
+            if (!modalRes) return;
+            reason = modalRes.reason || '';
+          }
+          runOwnerCmdAction({ action: 'ban_ip', ipAddress: b.dataset.ip, deviceId: b.dataset.dev, targetKey: b.dataset.tk, reason }, 'تم حظر IP والجهاز نهائياً!', 'members_control', 'detector');
+        });
       });
       const openInlineUserBox = (uid, title, bodyHtml, confirmText, danger, onConfirm) => {
         body.querySelectorAll('.adm-user-inline-box').forEach((b) => { b.innerHTML = ''; b.classList.add('hidden'); });
@@ -2627,8 +2646,26 @@
         });
       });
       body.querySelectorAll('.adm-xban-user-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const uid = Number(btn.dataset.uid);
+          if (typeof window.AsilOpenModerationReasonModal === 'function') {
+            const modalRes = await window.AsilOpenModerationReasonModal({
+              title: 'إكس باند شامل (X-Ban)',
+              targetName: btn.dataset.uname || `user:${uid}`,
+              iconHtml: '<i class="fa-solid fa-shield-virus"></i>',
+              confirmText: 'تأكيد إكس باند',
+              danger: true
+            });
+            if (!modalRes) return;
+            const reason = modalRes.reason || '';
+            if (!isOwner && reason.length < 2) return showToast('يرجى كتابة السبب.', true);
+            try {
+              await api('/api/admin/ban', { method: 'POST', body: { targetKey: `user:${uid}`, reason, banType: 'xban' } });
+              showToast('تم تنفيذ الإكس باند الشامل بنجاح.');
+              refreshPanel('members_control', null, 'detector');
+            } catch (err) { showToast(err.message, true); }
+            return;
+          }
           openInlineUserBox(uid, `إكس باند شامل "${escapeHtml(btn.dataset.uname)}"`, `<input type="text" class="adm-inline-ban-reason" placeholder="سبب الإكس باند..." />`, 'تأكيد إكس باند', true, async (box) => {
             const reason = (box.querySelector('.adm-inline-ban-reason')?.value || '').trim();
             if (!isOwner && reason.length < 2) return showToast('يرجى كتابة السبب.', true);
@@ -2641,8 +2678,29 @@
         });
       });
       body.querySelectorAll('.adm-ban-user-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const uid = Number(btn.dataset.uid);
+          if (typeof window.AsilOpenModerationReasonModal === 'function') {
+            const modalRes = await window.AsilOpenModerationReasonModal({
+              title: 'نظام الحظر الذكي',
+              targetName: btn.dataset.uname || `user:${uid}`,
+              iconHtml: '<i class="fa-solid fa-ban"></i>',
+              showBanType: true,
+              defaultBanType: 'device',
+              confirmText: 'تأكيد الحظر',
+              danger: true
+            });
+            if (!modalRes) return;
+            const banType = modalRes.banType || 'device';
+            const reason = modalRes.reason || '';
+            if (!isOwner && reason.length < 2) return showToast('يرجى كتابة السبب.', true);
+            try {
+              await api('/api/admin/ban', { method: 'POST', body: { targetKey: `user:${uid}`, reason, banType } });
+              showToast(banType === 'device' ? 'تم تنفيذ حظر الجهاز والمتصفح الذكي بنجاح.' : banType === 'xban' ? 'تم تنفيذ الحظر الشامل (X-Ban).' : 'تم حظر الحساب بنجاح.');
+              refreshPanel('members_control', null, 'detector');
+            } catch (err) { showToast(err.message, true); }
+            return;
+          }
           const html = `
             <select class="adm-inline-ban-type" style="margin-bottom:6px;">
               <option value="device">📱 حظر ذكي للجهاز والمتصفح (يمنع الزائر والحساب الجديد حتى مع VPN)</option>
@@ -3118,7 +3176,7 @@
                 <div class="admin-list-card">
                   <div style="min-width:0;flex:1;">
                     <div><strong>${escapeHtml(m.target_name || m.target_key)}</strong></div>
-                    <div class="muted" style="margin-top:4px;"><strong>المنفّذ:</strong> ${escapeHtml(m.muted_by || 'الإدارة')} • <strong>السبب:</strong> ${escapeHtml(m.reason || 'بدون سبب')} • المتبقي: ${formatRemainingMmSs(m.remaining_ms ?? m.remainingMs ?? Math.max(0, Number(m.expires_at || m.expires_at_ms || 0) - Date.now()))}</div>
+                    <div class="muted" style="margin-top:4px;"><strong>المنفّذ:</strong> ${escapeHtml(m.muted_by || 'الإدارة')} • <strong>السبب:</strong> ${escapeHtml(m.reason || 'بدون سبب')}${m.violating_word ? ` • <strong style="color:#fda4af;">المخالفة: "${escapeHtml(m.violating_word)}"</strong>` : ''} • المتبقي: ${formatRemainingMmSs(m.remaining_ms ?? m.remainingMs ?? Math.max(0, Number(m.expires_at || m.expires_at_ms || 0) - Date.now()))}</div>
                   </div>
                   <button type="button" class="btn-primary btn-xs owner-unmute-tab-btn" data-mk="${escapeHtml(m.target_key)}"><i class="fa-solid fa-volume-high"></i> فك الكتم</button>
                 </div>
@@ -3145,14 +3203,30 @@
 
       const execBan = async (banType) => {
         const targetKey = $('bmTargetSel')?.value || '';
-        const reason = ($('bmReasonInput')?.value || '').trim();
         if (!targetKey) return showToast('اختر العضو أو الزائر المستهدف أولاً.', true);
+        let reason = ($('bmReasonInput')?.value || '').trim();
+        let chosenType = banType;
+        if (!reason && typeof window.AsilOpenModerationReasonModal === 'function') {
+          const targetLabel = $('bmTargetSel')?.selectedOptions?.[0]?.textContent || targetKey;
+          const modalRes = await window.AsilOpenModerationReasonModal({
+            title: banType === 'xban' ? 'تنفيذ X-Ban شامل' : 'تنفيذ حظر من الشات',
+            targetName: targetLabel,
+            iconHtml: '<i class="fa-solid fa-ban"></i>',
+            showBanType: banType !== 'xban',
+            defaultBanType: banType,
+            confirmText: 'تنفيذ الحظر',
+            danger: true
+          });
+          if (!modalRes) return;
+          reason = modalRes.reason || '';
+          if (banType !== 'xban' && modalRes.banType) chosenType = modalRes.banType;
+        }
         if (!isOwner && reason.length < 2) return showToast('يرجى كتابة سبب الإجراء.', true);
         try {
-          await api('/api/mod/ban', { method: 'POST', body: { targetKey, reason, banType } });
-          const msg = banType === 'xban'
+          await api('/api/mod/ban', { method: 'POST', body: { targetKey, reason, banType: chosenType } });
+          const msg = chosenType === 'xban'
             ? 'تم تنفيذ X-Ban الشامل بنجاح!'
-            : banType === 'device'
+            : chosenType === 'device'
               ? 'تم تنفيذ حظر الجهاز والمتصفح الذكي بنجاح!'
               : 'تم حظر الحساب بنجاح!';
           showToast(msg);
@@ -3163,9 +3237,24 @@
       $('bmExecXBanBtn')?.addEventListener('click', () => execBan('xban'));
       $('bmExecMuteBtn')?.addEventListener('click', async () => {
         const targetKey = $('bmTargetSel')?.value || '';
-        const reason = ($('bmReasonInput')?.value || '').trim();
-        const durationMinutes = Math.max(1, Number($('bmMuteDurationSel')?.value) || 15);
         if (!targetKey) return showToast('اختر العضو أو الزائر المستهدف أولاً.', true);
+        let reason = ($('bmReasonInput')?.value || '').trim();
+        let durationMinutes = Math.max(1, Number($('bmMuteDurationSel')?.value) || 15);
+        if (!reason && typeof window.AsilOpenModerationReasonModal === 'function') {
+          const targetLabel = $('bmTargetSel')?.selectedOptions?.[0]?.textContent || targetKey;
+          const modalRes = await window.AsilOpenModerationReasonModal({
+            title: 'كتم مؤقت',
+            targetName: targetLabel,
+            iconHtml: '<i class="fa-solid fa-volume-xmark"></i>',
+            showDuration: true,
+            defaultDuration: durationMinutes,
+            confirmText: 'تأكيد الكتم',
+            warning: true
+          });
+          if (!modalRes) return;
+          reason = modalRes.reason || '';
+          durationMinutes = modalRes.durationMinutes || durationMinutes;
+        }
         if (!isOwner && reason.length < 2) return showToast('يرجى كتابة سبب الكتم.', true);
         try {
           await api('/api/mod/mute', { method: 'POST', body: { targetKey, reason, durationMinutes } });
@@ -3415,9 +3504,26 @@
           const uk = muteBtn.dataset.uk;
           const uname = muteBtn.dataset.uname || uk;
           if (!uk) return;
+          let durationMinutes = 15;
+          let reason = 'كتم سريع من رادار الغرف';
+          if (typeof window.AsilOpenModerationReasonModal === 'function') {
+            const modalRes = await window.AsilOpenModerationReasonModal({
+              title: 'كتم من رادار الغرف',
+              targetName: uname,
+              iconHtml: '<i class="fa-solid fa-volume-xmark"></i>',
+              showDuration: true,
+              defaultDuration: 15,
+              defaultReason: 'كتم سريع من رادار الغرف',
+              confirmText: 'تأكيد الكتم',
+              warning: true
+            });
+            if (!modalRes) return;
+            durationMinutes = modalRes.durationMinutes || 15;
+            reason = modalRes.reason || reason;
+          }
           try {
-            await api('/api/mod/mute', { method: 'POST', body: { targetKey: uk, roomId: rid, durationMinutes: 15, reason: 'كتم سريع من رادار الغرف' } });
-            showToast(`تم كتم "${uname}" لمدة 15 دقيقة.`);
+            await api('/api/mod/mute', { method: 'POST', body: { targetKey: uk, roomId: rid, durationMinutes, reason } });
+            showToast(`تم كتم "${uname}" لمدة ${durationMinutes} دقيقة.`);
           } catch (err) { showToast(err.message, true); }
           return;
         }

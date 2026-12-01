@@ -2366,6 +2366,21 @@ function attachRealtimeListeners() {
       }
     })
   );
+
+  unsubscribers.push(
+    fsListen('guests', (changes) => {
+      for (const ch of changes) {
+        if (!ch.id) continue;
+        const d = ch.data || {};
+        const g = normalizeGuestDoc(ch.id, d);
+        if (ch.type === 'removed') {
+          store.guestsByKey.delete(g.key);
+        } else if (g.key) {
+          store.guestsByKey.set(g.key, g);
+        }
+      }
+    })
+  );
 }
 
 async function init(eventHooks = {}) {
@@ -2408,7 +2423,8 @@ async function init(eventHooks = {}) {
         fsGetAll('staff_activity', { fromServer: true }),
         fsGetAll('banned_devices', { fromServer: true }),
         fsGetAll('custom_frames', { fromServer: true }),
-        fsGetAll('gifts_catalog', { fromServer: true })
+        fsGetAll('gifts_catalog', { fromServer: true }),
+        fsGetAll('guests', { fromServer: true })
       ]);
 
     let loadedCollections;
@@ -2459,7 +2475,8 @@ async function init(eventHooks = {}) {
       staffActivityDocs,
       bannedDevicesDocs,
       customFramesDocs,
-      giftsCatalogDocs
+      giftsCatalogDocs,
+      guestsDocs
     ] = loadedCollections;
 
     for (const c of counterDocs) {
@@ -2474,6 +2491,11 @@ async function init(eventHooks = {}) {
       const u = normalizeUserDoc(d.id, d.data);
       store.usersById.set(u.id, u);
       store.counters.users = Math.max(store.counters.users, u.id);
+    }
+
+    for (const d of guestsDocs || []) {
+      const g = normalizeGuestDoc(d.id, d.data || {});
+      if (g.key) store.guestsByKey.set(g.key, g);
     }
 
     for (const d of ranksDocs) {
@@ -2746,9 +2768,9 @@ async function init(eventHooks = {}) {
 
     ensureSupremeOwnersInStore();
 
-    // Zero-Reset Policy for 15-rank hierarchy:
-    // Seed DEFAULT_RANKS ONLY if `ranks` collection is completely empty on Firestore server.
-    // Never overwrite existing custom labels, icons, permissions, power, or limits on startup.
+    // Zero-Reset Policy for 15-rank hierarchy + one-time canonical restoration:
+    // Restore canonical 15 rank names, order, colors, and permissions once while
+    // strictly preserving any uploaded rank icons (`image_url` / custom `icon`) and member roles.
     const legacyKeysToDelete = [];
     for (const k of [...store.ranksByKey.keys()]) {
       if (Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, k)) {
@@ -2760,15 +2782,42 @@ async function init(eventHooks = {}) {
       await fsBatchDelete('ranks', legacyKeysToDelete);
     }
 
-    if (store.ranksByKey.size === 0) {
+    const shouldRestoreCanonicalRanks =
+      store.ranksByKey.size === 0 || !store.siteSettings.ranks_15_canonical_restored_v1;
+    if (shouldRestoreCanonicalRanks) {
+      const isUploadedRankIcon = (val) => {
+        const s = String(val || '').trim();
+        return (
+          s.startsWith('data:image/') ||
+          s.startsWith('/uploads/') ||
+          s.startsWith('/api/profile-media/') ||
+          s.startsWith('https://') ||
+          s.startsWith('http://')
+        );
+      };
       const rankSeedBatch = [];
       for (const dr of DEFAULT_RANKS) {
-        const norm = normalizeRankDoc(dr.key, dr);
+        const existing = store.ranksByKey.get(dr.key) || {};
+        const preservedIcon = isUploadedRankIcon(existing.icon) ? existing.icon : dr.icon;
+        const preservedImageUrl = sanitizeSafeUrl(existing.image_url || '') || dr.image_url || '';
+        const merged = {
+          ...existing,
+          ...dr,
+          icon: preservedIcon,
+          image_url: preservedImageUrl,
+          assignable_roles: Array.isArray(existing.assignable_roles) ? existing.assignable_roles : dr.assignable_roles,
+          created_at: existing.created_at || dr.created_at || nowIso()
+        };
+        const norm = normalizeRankDoc(dr.key, merged);
         store.ranksByKey.set(norm.key, norm);
         rankSeedBatch.push({ docId: norm.key, data: norm, merge: true });
       }
       if (rankSeedBatch.length > 0) {
         await fsBatchSet('ranks', rankSeedBatch);
+      }
+      if (!store.siteSettings.ranks_15_canonical_restored_v1) {
+        store.siteSettings.ranks_15_canonical_restored_v1 = 1;
+        await fsSetDoc('settings', 'site', { ranks_15_canonical_restored_v1: 1 }, true);
       }
     }
 
@@ -5051,6 +5100,7 @@ function upsertGuest({ key, name, ipAddress = '', deviceId = '', fingerprint = '
     created_at: existing?.created_at || now
   });
   store.guestsByKey.set(docObj.key, docObj);
+  enqueueSet('guests', safeDocId(docObj.key), docObj, true);
   return { ...docObj };
 }
 
@@ -5768,7 +5818,7 @@ function setMute(targetKey, roomId, durationMs, mutedBy, reason = '', extra = {}
     muted_by: String(mutedBy || 'الإدارة').trim().slice(0, 60),
     muted_by_key: String(extra?.mutedByKey || '').trim().slice(0, 60),
     reason: String(reason || '').trim().slice(0, 240),
-    violating_word: String(extra?.violatingWord || '').trim().slice(0, 80),
+    violating_word: String(extra?.violatingWord || '').trim().slice(0, 160),
     created_at: nowIso()
   };
   store.mutesByKey.set(key, docObj);
@@ -7920,6 +7970,10 @@ module.exports = {
         fsBatchSet(
           'gifts_catalog',
           Array.from(store.giftsCatalogById.values()).map((gf) => ({ docId: String(gf.id), data: gf, merge: false }))
+        ),
+        fsBatchSet(
+          'guests',
+          Array.from(store.guestsByKey.values()).map((g) => ({ docId: safeDocId(g.key), data: g, merge: false }))
         ),
         fsSetDoc('counters', 'sequences', store.counters, true)
       ]);
