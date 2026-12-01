@@ -1026,7 +1026,7 @@
       clearInterval(state.muteTimer);
       state.muteTimer = null;
     }
-    const expiresAtMs = Number(muteObj?.expiresAtMs || 0);
+    const expiresAtMs = Number(muteObj?.expiresAtMs || muteObj?.expiresAt || 0);
     if (!muteObj || !muteObj.muted || expiresAtMs <= Date.now()) {
       state.activeMute = null;
       $('mutedAlertBanner')?.classList.add('hidden');
@@ -1035,6 +1035,10 @@
       return;
     }
     state.activeMute = { ...muteObj, muted: true, expiresAtMs };
+    if (state.localStream || (state.micPeers && state.micPeers.size)) {
+      stopLocalMicStream();
+      closeAllMicPeers();
+    }
     const renderMuteBanner = () => {
       const rem = (state.activeMute?.expiresAtMs || 0) - Date.now();
       if (rem <= 0) {
@@ -2961,7 +2965,22 @@
       const streamKey = `${r.youtube_video_id}|${r.youtube_updated_at || ''}`;
       const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
       const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}${state.listenerYtMuted ? '&mute=1' : ''}`;
-      if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
+      const isPendingSameVideo = Boolean(
+        ytIframe &&
+        ytIframe.dataset.videoId === r.youtube_video_id &&
+        String(ytIframe.dataset.streamKey || '').startsWith('pending:')
+      );
+      if (ytIframe && isPendingSameVideo) {
+        ytIframe.dataset.streamKey = streamKey;
+        delete ytIframe.dataset.pendingAt;
+        if (state.listenerYtMuted) {
+          sendYoutubeCommand('mute');
+        } else {
+          sendYoutubeCommand('setVolume', [100]);
+          sendYoutubeCommand('unMute');
+          if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
+        }
+      } else if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
         state.ytMicPaused = false;
         ytIframe.src = targetSrc;
         ytIframe.dataset.videoId = r.youtube_video_id;
@@ -3039,7 +3058,32 @@
           if (!isUserHoldingAnyMic()) {
             return showToast('تشغيل أغنية يوتيوب متاح لحامل المايك فقط.', true);
           }
+          // Unmute & load iframe synchronously inside user gesture so broadcaster device plays audio immediately on mobile & desktop
+          state.listenerYtMuted = false;
+          state.ytLocalMuted = false;
+          localStorage.setItem('asil_mute_yt', '0');
+          state.ytForceVideo = false;
+          state.ytLocalClosedVideoId = '';
+          state.ytMicPaused = false;
           unlockMobileAudioPlayback();
+
+          const ytPlayerEl = $('ytPlayerContainer');
+          const ytIframeEl = $('ytIframe');
+          if (ytPlayerEl) {
+            ytPlayerEl.classList.remove('hidden');
+            ytPlayerEl.classList.add('yt-audio-only-frame');
+          }
+          if (ytIframeEl && videoId) {
+            const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
+            ytIframeEl.src = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}`;
+            ytIframeEl.dataset.videoId = videoId;
+            ytIframeEl.dataset.streamKey = `pending:${videoId}`;
+            ytIframeEl.dataset.pendingAt = String(Date.now());
+            sendYoutubeCommand('setVolume', [100]);
+            sendYoutubeCommand('unMute');
+            sendYoutubeCommand('playVideo');
+          }
+
           try {
             const res = await api('/api/chat/youtube', {
               method: 'POST',
@@ -3052,9 +3096,6 @@
               }
             });
             if (res?.room) state.currentRoom = { ...state.currentRoom, ...res.room };
-            state.ytForceVideo = false;
-            state.ytLocalClosedVideoId = '';
-            state.ytMicPaused = false;
             state.ytBarOpen = false;
             if ($('ytSearchInput')) $('ytSearchInput').value = '';
             resBox.classList.add('hidden');
@@ -3062,6 +3103,13 @@
             renderRoomYoutubeBar();
             showToast(`🎵 تم بث الأغنية للجميع: ${title}`);
           } catch (err) {
+            if (ytIframeEl) {
+              ytIframeEl.src = 'about:blank';
+              delete ytIframeEl.dataset.videoId;
+              delete ytIframeEl.dataset.streamKey;
+              delete ytIframeEl.dataset.pendingAt;
+            }
+            renderRoomYoutubeBar();
             showToast(err.message, true);
           }
         });
@@ -3978,8 +4026,8 @@
           </div>
           <div class="chat-yt-card-footer">
             <div class="chat-yt-card-info">
-              <div class="chat-yt-card-title">${escapeHtml(ytTitle)}</div>
-              <div class="chat-yt-card-author">${escapeHtml(ytAuthor)}</div>
+              <div class="chat-yt-card-title" title="${escapeHtml(ytTitle)}">${escapeHtml(ytTitle)}</div>
+              <div class="chat-yt-card-author" title="${escapeHtml(ytAuthor)}">${escapeHtml(ytAuthor)}</div>
             </div>
             <button type="button" class="chat-yt-card-stop-btn hidden" title="إيقاف الفيديو">إيقاف</button>
           </div>
@@ -4330,87 +4378,62 @@
             }
           }
         } else if (act === 'warn') {
-          const modalRes = await openModerationReasonModal({
-            title: 'توجيه تحذير إداري',
-            targetName: targetObj.name,
-            iconHtml: '<i class="fa-solid fa-triangle-exclamation"></i>',
-            confirmText: 'إرسال التحذير',
-            warning: true
-          });
-          if (!modalRes) return;
-          try {
-            await api('/api/mod/warn', {
-              method: 'POST',
-              body: { targetKey: targetObj.key, roomId: state.currentRoom?.id, reason: modalRes.reason }
-            });
-            showToast(`تم إرسال تحذير إلى ${targetObj.name}.`);
-          } catch (err) {
-            showToast(err.message, true);
+          if (isExclusiveOwnerObj(state.user)) {
+            try {
+              await api('/api/mod/warn', {
+                method: 'POST',
+                body: { targetKey: targetObj.key, roomId: state.currentRoom?.id, reason: 'تنبيه من المالك' }
+              });
+              showToast(`تم إرسال تحذير إلى ${targetObj.name}.`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          } else {
+            openQuickUserModal(targetObj, { initialTab: 'admin', initialAction: 'warn' });
           }
         } else if (act === 'mute') {
-          const modalRes = await openModerationReasonModal({
-            title: 'كتم مؤقت',
-            targetName: targetObj.name,
-            iconHtml: '<i class="fa-solid fa-volume-xmark"></i>',
-            showDuration: true,
-            defaultDuration: 15,
-            confirmText: 'تأكيد الكتم',
-            warning: true
-          });
-          if (!modalRes) return;
-          try {
-            await api('/api/mod/mute', {
-              method: 'POST',
-              body: {
-                targetKey: targetObj.key,
-                minutes: modalRes.durationMinutes,
-                reason: modalRes.reason,
-                roomId: state.currentRoom?.id
-              }
-            });
-            showToast(`تم كتم ${targetObj.name} مؤقتاً (${modalRes.durationMinutes} دقيقة).`);
-          } catch (err) {
-            showToast(err.message, true);
+          if (isExclusiveOwnerObj(state.user)) {
+            try {
+              await api('/api/mod/mute', {
+                method: 'POST',
+                body: { targetKey: targetObj.key, minutes: 15, reason: 'بقرار من المالك', roomId: state.currentRoom?.id }
+              });
+              showToast(`تم كتم ${targetObj.name} مؤقتاً (15 دقيقة).`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          } else {
+            openQuickUserModal(targetObj, { initialTab: 'admin', initialAction: 'mute' });
           }
         } else if (act === 'kick') {
-          const modalRes = await openModerationReasonModal({
-            title: 'طرد من الغرفة',
-            targetName: targetObj.name,
-            iconHtml: '<i class="fa-solid fa-door-open"></i>',
-            confirmText: 'تأكيد الطرد',
-            danger: true
-          });
-          if (!modalRes) return;
-          try {
-            await api('/api/mod/kick', {
-              method: 'POST',
-              body: { targetKey: targetObj.key, roomId: state.currentRoom?.id, reason: modalRes.reason }
-            });
-            showToast(`تم طرد ${targetObj.name} من الغرفة.`);
-          } catch (err) {
-            showToast(err.message, true);
+          if (isExclusiveOwnerObj(state.user)) {
+            try {
+              await api('/api/mod/kick', {
+                method: 'POST',
+                body: { targetKey: targetObj.key, roomId: state.currentRoom?.id, reason: 'بقرار من المالك' }
+              });
+              showToast(`تم طرد ${targetObj.name} من الغرفة فوراً.`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          } else {
+            openQuickUserModal(targetObj, { initialTab: 'admin', initialAction: 'kick' });
           }
         } else if (act === 'rank') {
           openQuickUserModal(targetObj, { initialTab: 'admin' });
         } else if (act === 'ban') {
-          const modalRes = await openModerationReasonModal({
-            title: 'حظر ذكي من الشات',
-            targetName: targetObj.name,
-            iconHtml: '<i class="fa-solid fa-ban"></i>',
-            showBanType: true,
-            defaultBanType: 'device',
-            confirmText: 'تأكيد الحظر',
-            danger: true
-          });
-          if (!modalRes) return;
-          try {
-            await api('/api/mod/ban', {
-              method: 'POST',
-              body: { targetKey: targetObj.key, banType: modalRes.banType, reason: modalRes.reason }
-            });
-            showToast(`تم حظر ${targetObj.name} بنجاح.`);
-          } catch (err) {
-            showToast(err.message, true);
+          if (isExclusiveOwnerObj(state.user)) {
+            try {
+              await api('/api/mod/ban', {
+                method: 'POST',
+                body: { targetKey: targetObj.key, banType: 'device', reason: 'بقرار من المالك' }
+              });
+              showToast(`تم حظر ${targetObj.name} وطرده فوراً.`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          } else {
+            openQuickUserModal(targetObj, { initialTab: 'admin', initialAction: 'ban' });
           }
         }
       });
@@ -5066,6 +5089,8 @@
                     </div>
                   ` : ''}
 
+                  <div id="quAdminInlineActionBox" class="qu-inline-action-box hidden"></div>
+
                   <div class="qu-admin-actions-grid">
                     ${canMod ? '<button type="button" class="qu-admin-grid-btn warning" id="quWarnBtn"><i class="fa-solid fa-triangle-exclamation"></i><span>تحذير</span></button>' : ''}
                     ${canMod ? '<button type="button" class="qu-admin-grid-btn warning" id="quMuteBtn"><i class="fa-solid fa-volume-xmark"></i><span>كتم مؤقت</span></button>' : ''}
@@ -5087,8 +5112,6 @@
                     ${canClearRoom ? '<button type="button" class="qu-admin-grid-btn danger" id="quClearRoomBtn"><i class="fa-solid fa-broom"></i><span>مسح الغرفة</span></button>' : ''}
                     ${isOwner && targetUserId ? '<button type="button" class="qu-admin-grid-btn danger" id="quDeleteAccountBtn"><i class="fa-solid fa-user-slash"></i><span>حذف الحساب</span></button>' : ''}
                   </div>
-
-                  <div id="quAdminInlineActionBox" class="qu-inline-action-box hidden"></div>
                 </div>
               </div>
             ` : ''}
@@ -5298,6 +5321,29 @@
 
     $('quInlineRankSaveBtn')?.addEventListener('click', () => executeRankUpgrade($('quInlineRankSelect')?.value));
 
+    const isSoleOwnerActor = isExclusiveOwnerObj(state.user);
+
+    const bindInlinePresetChips = (box) => {
+      const inp = box?.querySelector('#quInlineReasonInput');
+      box?.querySelectorAll('.qu-inline-preset-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          if (inp) {
+            inp.value = chip.dataset.reason || chip.textContent || '';
+            inp.focus();
+          }
+        });
+      });
+      setTimeout(() => inp?.focus(), 30);
+    };
+
+    const inlinePresetsHtml = `
+      <div class="qu-inline-presets-row">
+        <button type="button" class="qu-inline-preset-chip" data-reason="مخالفة قوانين الغرفة">مخالفة القوانين</button>
+        <button type="button" class="qu-inline-preset-chip" data-reason="إساءة أو تلفظ غير لائق">تلفظ غير لائق</button>
+        <button type="button" class="qu-inline-preset-chip" data-reason="إزعاج وتكرار الرسائل">سبام وإزعاج</button>
+      </div>
+    `;
+
     const executeMuteAction = async (unmute) => {
       if (unmute) {
         try {
@@ -5311,104 +5357,200 @@
         }
         return;
       }
-      const modalRes = await openModerationReasonModal({
-        title: 'كتم مؤقت',
-        targetName: u.name,
-        iconHtml: '<i class="fa-solid fa-volume-xmark"></i>',
-        showDuration: true,
-        defaultDuration: 15,
-        confirmText: 'تأكيد الكتم',
-        warning: true
-      });
-      if (!modalRes) return;
-      try {
-        await api('/api/mod/mute', {
-          method: 'POST',
-          body: {
-            targetKey: u.key,
-            minutes: modalRes.durationMinutes,
-            reason: modalRes.reason,
-            roomId: state.currentRoom?.id
-          }
-        });
-        showToast(`تم كتم ${u.name} مؤقتاً (${modalRes.durationMinutes} دقيقة).`);
-      } catch (err) {
-        showToast(err.message, true);
+      if (isSoleOwnerActor) {
+        try {
+          await api('/api/mod/mute', {
+            method: 'POST',
+            body: {
+              targetKey: u.key,
+              minutes: 15,
+              reason: 'بقرار من المالك',
+              roomId: state.currentRoom?.id
+            }
+          });
+          showToast(`تم كتم ${u.name} مؤقتاً (15 دقيقة).`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
       }
+      showInlinePrompt({
+        title: `<i class="fa-solid fa-volume-xmark" style="color:#f59e0b;"></i> كتم "${escapeHtml(u.name)}" مؤقتاً`,
+        htmlBody: `
+          <select id="quInlineMuteMins">
+            <option value="5">5 دقائق</option>
+            <option value="10">10 دقائق</option>
+            <option value="15" selected>15 دقيقة</option>
+            <option value="30">30 دقيقة</option>
+            <option value="60">ساعة واحدة</option>
+            <option value="180">3 ساعات</option>
+            <option value="1440">24 ساعة</option>
+          </select>
+          <input type="text" id="quInlineReasonInput" maxlength="240" placeholder="اكتب سبب الكتم..." />
+          ${inlinePresetsHtml}
+        `,
+        confirmText: 'تأكيد الكتم',
+        danger: false,
+        onConfirm: async (box, done) => {
+          const mins = Number(box.querySelector('#quInlineMuteMins')?.value) || 15;
+          const reason = (box.querySelector('#quInlineReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/mute', {
+              method: 'POST',
+              body: {
+                targetKey: u.key,
+                minutes: mins,
+                reason,
+                roomId: state.currentRoom?.id
+              }
+            });
+            showToast(`تم كتم ${u.name} مؤقتاً (${mins} دقيقة).`);
+            done();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+      bindInlinePresetChips(inlineBox);
     };
 
     const executeKickAction = async () => {
-      const modalRes = await openModerationReasonModal({
-        title: 'طرد من الغرفة',
-        targetName: u.name,
-        iconHtml: '<i class="fa-solid fa-door-open"></i>',
-        confirmText: 'تأكيد الطرد',
-        danger: true
-      });
-      if (!modalRes) return;
-      try {
-        await api('/api/mod/kick', {
-          method: 'POST',
-          body: { targetKey: u.key, roomId: state.currentRoom?.id, reason: modalRes.reason }
-        });
-        showToast(`تم طرد ${u.name} من الغرفة.`);
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
+      if (isSoleOwnerActor) {
+        try {
+          await api('/api/mod/kick', {
+            method: 'POST',
+            body: { targetKey: u.key, roomId: state.currentRoom?.id, reason: 'بقرار من المالك' }
+          });
+          showToast(`تم طرد ${u.name} من الغرفة فوراً.`);
+          closeModal('quickUserModal');
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
       }
+      showInlinePrompt({
+        title: `<i class="fa-solid fa-door-open" style="color:#dc2626;"></i> طرد "${escapeHtml(u.name)}" من الغرفة`,
+        htmlBody: `
+          <input type="text" id="quInlineReasonInput" maxlength="240" placeholder="اكتب سبب الطرد..." />
+          ${inlinePresetsHtml}
+        `,
+        confirmText: 'تأكيد الطرد',
+        danger: true,
+        onConfirm: async (box, done) => {
+          const reason = (box.querySelector('#quInlineReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/kick', {
+              method: 'POST',
+              body: { targetKey: u.key, roomId: state.currentRoom?.id, reason }
+            });
+            showToast(`تم طرد ${u.name} من الغرفة.`);
+            done();
+            closeModal('quickUserModal');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+      bindInlinePresetChips(inlineBox);
     };
 
     const executeRoomBanAction = async () => {
-      const modalRes = await openModerationReasonModal({
-        title: 'حظر من الغرفة',
-        targetName: u.name,
-        iconHtml: '<i class="fa-solid fa-door-closed"></i>',
-        confirmText: 'تأكيد الحظر من الغرفة',
-        danger: true
-      });
-      if (!modalRes) return;
-      try {
-        await api('/api/mod/room-ban', {
-          method: 'POST',
-          body: { roomId: state.currentRoom?.id, targetKey: u.key, reason: modalRes.reason }
-        });
-        showToast(`تم حظر ${u.name} من الغرفة بنجاح.`);
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
+      if (isSoleOwnerActor) {
+        try {
+          await api('/api/mod/room-ban', {
+            method: 'POST',
+            body: { roomId: state.currentRoom?.id, targetKey: u.key, reason: 'بقرار من المالك' }
+          });
+          showToast(`تم حظر ${u.name} من الغرفة بنجاح.`);
+          closeModal('quickUserModal');
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
       }
+      showInlinePrompt({
+        title: `<i class="fa-solid fa-door-closed" style="color:#dc2626;"></i> حظر "${escapeHtml(u.name)}" من الغرفة`,
+        htmlBody: `
+          <input type="text" id="quInlineReasonInput" maxlength="200" placeholder="اكتب سبب الحظر من الغرفة..." />
+          ${inlinePresetsHtml}
+        `,
+        confirmText: 'تأكيد الحظر من الغرفة',
+        danger: true,
+        onConfirm: async (box, done) => {
+          const reason = (box.querySelector('#quInlineReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/room-ban', {
+              method: 'POST',
+              body: { roomId: state.currentRoom?.id, targetKey: u.key, reason }
+            });
+            showToast(`تم حظر ${u.name} من الغرفة بنجاح.`);
+            done();
+            closeModal('quickUserModal');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+      bindInlinePresetChips(inlineBox);
     };
 
     const openSmartBanPrompt = async (defaultType = 'device') => {
       const selectedDefault = ['account', 'device', 'xban'].includes(defaultType) ? defaultType : 'device';
-      const modalRes = await openModerationReasonModal({
-        title: selectedDefault === 'xban' ? 'تنفيذ إكس باند شامل (X-Ban)' : 'نظام الحظر الذكي المحصّن',
-        targetName: u.name,
-        iconHtml: selectedDefault === 'xban'
-          ? '<i class="fa-solid fa-shield-virus"></i>'
-          : '<i class="fa-solid fa-ban"></i>',
-        showBanType: true,
-        defaultBanType: selectedDefault,
-        confirmText: 'تنفيذ الحظر الذكي',
-        danger: true
-      });
-      if (!modalRes) return;
-      const chosenType = modalRes.banType || selectedDefault;
-      try {
-        await api('/api/mod/ban', {
-          method: 'POST',
-          body: { targetKey: u.key, banType: chosenType, reason: modalRes.reason }
-        });
-        const labelMap = {
-          account: 'حظر الحساب بنجاح.',
-          device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
-          xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
-        };
-        showToast(`تم ${labelMap[chosenType] || 'تنفيذ الحظر.'}`);
-        closeModal('quickUserModal');
-      } catch (err) {
-        showToast(err.message, true);
+      if (isSoleOwnerActor) {
+        try {
+          await api('/api/mod/ban', {
+            method: 'POST',
+            body: { targetKey: u.key, banType: selectedDefault, reason: 'بقرار من المالك' }
+          });
+          const labelMap = {
+            account: 'حظر الحساب بنجاح.',
+            device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
+            xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
+          };
+          showToast(`تم ${labelMap[selectedDefault] || 'تنفيذ الحظر.'}`);
+          closeModal('quickUserModal');
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
       }
+      showInlinePrompt({
+        title: selectedDefault === 'xban'
+          ? `<i class="fa-solid fa-shield-virus" style="color:#dc2626;"></i> إكس باند شامل "${escapeHtml(u.name)}"`
+          : `<i class="fa-solid fa-ban" style="color:#dc2626;"></i> حظر "${escapeHtml(u.name)}"`,
+        htmlBody: `
+          <select id="quInlineBanType">
+            <option value="device" ${selectedDefault === 'device' ? 'selected' : ''}>📱 حظر ذكي للجهاز والمتصفح</option>
+            <option value="account" ${selectedDefault === 'account' ? 'selected' : ''}>👤 حظر الحساب فقط</option>
+            <option value="xban" ${selectedDefault === 'xban' ? 'selected' : ''}>🛡️ إكس باند شامل (X-Ban)</option>
+          </select>
+          <input type="text" id="quInlineReasonInput" maxlength="240" placeholder="اكتب سبب الحظر..." />
+          ${inlinePresetsHtml}
+        `,
+        confirmText: 'تأكيد الحظر',
+        danger: true,
+        onConfirm: async (box, done) => {
+          const chosenType = box.querySelector('#quInlineBanType')?.value || selectedDefault;
+          const reason = (box.querySelector('#quInlineReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/ban', {
+              method: 'POST',
+              body: { targetKey: u.key, banType: chosenType, reason }
+            });
+            const labelMap = {
+              account: 'حظر الحساب بنجاح.',
+              device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
+              xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
+            };
+            showToast(`تم ${labelMap[chosenType] || 'تنفيذ الحظر.'}`);
+            done();
+            closeModal('quickUserModal');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+      bindInlinePresetChips(inlineBox);
     };
 
     $('quMicKickBtn')?.addEventListener('click', async () => {
@@ -5434,23 +5576,41 @@
     });
 
     $('quWarnBtn')?.addEventListener('click', async () => {
-      const modalRes = await openModerationReasonModal({
-        title: 'توجيه تحذير إداري',
-        targetName: u.name,
-        iconHtml: '<i class="fa-solid fa-triangle-exclamation"></i>',
-        confirmText: 'إرسال التحذير',
-        warning: true
-      });
-      if (!modalRes) return;
-      try {
-        await api('/api/mod/warn', {
-          method: 'POST',
-          body: { targetKey: u.key, roomId: state.currentRoom?.id, reason: modalRes.reason }
-        });
-        showToast(`تم إرسال التحذير إلى ${u.name}.`);
-      } catch (err) {
-        showToast(err.message, true);
+      if (isSoleOwnerActor) {
+        try {
+          await api('/api/mod/warn', {
+            method: 'POST',
+            body: { targetKey: u.key, roomId: state.currentRoom?.id, reason: 'تنبيه من المالك' }
+          });
+          showToast(`تم إرسال التحذير إلى ${u.name}.`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
       }
+      showInlinePrompt({
+        title: `<i class="fa-solid fa-triangle-exclamation" style="color:#f59e0b;"></i> تحذير "${escapeHtml(u.name)}"`,
+        htmlBody: `
+          <input type="text" id="quInlineReasonInput" maxlength="240" placeholder="اكتب سبب التحذير..." />
+          ${inlinePresetsHtml}
+        `,
+        confirmText: 'إرسال التحذير',
+        danger: false,
+        onConfirm: async (box, done) => {
+          const reason = (box.querySelector('#quInlineReasonInput')?.value || '').trim();
+          try {
+            await api('/api/mod/warn', {
+              method: 'POST',
+              body: { targetKey: u.key, roomId: state.currentRoom?.id, reason }
+            });
+            showToast(`تم إرسال التحذير إلى ${u.name}.`);
+            done();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+      bindInlinePresetChips(inlineBox);
     });
 
     $('quMuteBtn')?.addEventListener('click', () => executeMuteAction(false));
@@ -8365,8 +8525,9 @@
             renderRoomUsers();
             renderAllMessages();
           }
-          if (st.activeMute) updateMutedStateUI(st.activeMute);
-          else if (state.activeMute) updateMutedStateUI(null);
+          if ('activeMute' in st) {
+            updateMutedStateUI(st.activeMute);
+          }
           if (state.user && typeof st.isFrozen === 'boolean' && state.user.isFrozen !== st.isFrozen) {
             state.user.isFrozen = st.isFrozen;
             syncChatComposerLockState();
@@ -8873,8 +9034,11 @@
     });
 
     $('ytIframe')?.addEventListener('load', () => {
-      if (state.currentRoom?.youtube_video_id && state.currentRoom?.youtube_is_playing) {
-        setTimeout(() => {
+      const iframeEl = $('ytIframe');
+      const hasRoomYt = Boolean(state.currentRoom?.youtube_video_id && state.currentRoom?.youtube_is_playing);
+      const hasPendingYt = Boolean(iframeEl?.dataset?.videoId && String(iframeEl?.dataset?.streamKey || '').startsWith('pending:'));
+      if (hasRoomYt || hasPendingYt) {
+        const syncYtAudioState = () => {
           if (state.listenerYtMuted) {
             sendYoutubeCommand('mute');
           } else {
@@ -8882,7 +9046,9 @@
             sendYoutubeCommand('unMute');
             if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
           }
-        }, 350);
+        };
+        setTimeout(syncYtAudioState, 250);
+        setTimeout(syncYtAudioState, 900);
       }
     });
 

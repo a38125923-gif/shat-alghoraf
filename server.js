@@ -1725,8 +1725,10 @@ function removeOnlinePresence(targetKey) {
   onlinePresenceMap.delete(key);
   recentRoomPresence.delete(key);
   db.removeOnlinePresenceDoc(key);
+  if (typeof releaseAllUserMicsAndYoutube === 'function') {
+    releaseAllUserMicsAndYoutube(key);
+  }
   if (existing?.roomId) {
-    releaseUserMicsInRoom(key, existing.roomId);
     pauseQuizBotIfRoomEmpty(existing.roomId);
     broadcastRoomUsers(existing.roomId);
   }
@@ -1904,13 +1906,16 @@ function buildSanitizedMutePayload(active, fallbackRoomId = '*') {
     return {
       muted: false,
       roomId: fallbackRoomId || '*',
-      expiresAt: 0
+      expiresAt: 0,
+      expiresAtMs: 0
     };
   }
+  const exp = Number(active.expires_at) || 0;
   return {
     muted: true,
     roomId: active.room_id || fallbackRoomId || '*',
-    expiresAt: Number(active.expires_at) || 0
+    expiresAt: exp,
+    expiresAtMs: exp
   };
 }
 
@@ -1927,8 +1932,10 @@ function notifyUserMutedNotification(targetKey, mins) {
 }
 
 function emitMuteStateToUser(targetKey, roomId) {
-  const active = db.getActiveMute(targetKey, roomId);
-  const payload = buildSanitizedMutePayload(active, roomId);
+  const live = onlinePresenceMap.get(String(targetKey || '').trim());
+  const effectiveRoom = (roomId && roomId !== '*') ? roomId : (live?.roomId || '*');
+  const active = db.getActiveMute(targetKey, effectiveRoom);
+  const payload = buildSanitizedMutePayload(active, effectiveRoom);
   db.patchUserStateDoc(targetKey, { activeMute: payload });
   emitToUserKey(targetKey, 'mute_state', payload);
 }
@@ -4782,7 +4789,7 @@ app.post('/api/admin/users/:id/media', requireOwner, uploadAvatar.single('file')
 });
 
 app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
-  const isOwner = req.authUser.role === 'site_owner';
+  const isOwner = req.authUser.role === 'site_owner' || db.isSupremeOwnerEmail(req.authUser.email);
   if (!isOwner && !canDo(req.authUser.role, 'ban')) {
     return res.status(403).json({ error: 'لا تملك صلاحية الحظر.' });
   }
@@ -6990,14 +6997,24 @@ function releaseUserMicsInRoom(userKey, roomId) {
   clearRoomYoutubeIfStartedBy(roomId, userKey);
 }
 
+function releaseAllUserMicsAndYoutube(userKey, exceptRoomId = '') {
+  const key = String(userKey || '').trim();
+  if (!key) return;
+  const rooms = db.getAllRooms();
+  for (const rm of rooms) {
+    if (!rm || !rm.id || (exceptRoomId && rm.id === exceptRoomId)) continue;
+    releaseUserMicsInRoom(key, rm.id);
+  }
+}
+
 function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconnect = false) {
   if (!entry) return { error: 'جلسة غير صالحة.' };
   const room = db.getRoomById(targetRoomId);
   if (!room) return { error: 'الغرفة غير موجودة.' };
 
   const oldRoomId = entry.roomId;
+  releaseAllUserMicsAndYoutube(entry.key, targetRoomId);
   if (oldRoomId && oldRoomId !== targetRoomId) {
-    releaseUserMicsInRoom(entry.key, oldRoomId);
     entry.roomId = null;
     pauseQuizBotIfRoomEmpty(oldRoomId);
   }
@@ -8392,8 +8409,9 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
   const entry = getPresenceOrAuthEntry(req);
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
   const targetKey = String(req.body?.targetKey || '').trim();
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const isMgr =
-    entry.role === 'site_owner' ||
+    isOwner ||
     db.isRoomManager(roomId, entry.userId, entry.role) ||
     canDo(entry.role, 'mute') ||
     canDo(entry.role, 'kick') ||
@@ -8402,7 +8420,7 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
   const check = canModerateWithImmunity(entry, targetKey);
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
-  const cleanReason = String(req.body?.reason || '').trim().slice(0, 240) || 'مخالفة قوانين الغرفة';
+  const cleanReason = String(req.body?.reason || '').trim().slice(0, 240) || (isOwner ? 'تنبيه من المالك' : 'مخالفة قوانين الغرفة');
 
   db.addAdminLog({
     actorKey: entry.key,
@@ -8434,19 +8452,29 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
 
 app.post('/api/mod/mute', requireAuth, async (req, res) => {
   const entry = getPresenceOrAuthEntry(req);
-  const roomId = String(req.body?.roomId || entry.roomId || 'general');
   const targetKey = String(req.body?.targetKey || '').trim();
+  const liveTarget = onlinePresenceMap.get(targetKey);
+  const rawRoomId = String(req.body?.roomId || '').trim();
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  const roomId = rawRoomId || (isOwner ? '*' : (liveTarget?.roomId || entry.roomId || 'general'));
   const unmute = Boolean(req.body?.unmute);
-  const isOwner = entry.role === 'site_owner';
   const isMgr = isOwner || db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'mute');
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية الكتم.' });
   const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: true });
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
   if (unmute) {
-    db.removeMute(targetKey, roomId);
-    emitMuteStateToUser(targetKey, roomId);
-    emitRoomNoticeMessage(roomId, `🔊 قام "${entry.name}" بفك الكتم عن "${check.info.targetName}".`);
+    if (!rawRoomId || roomId === '*') {
+      db.removeMute(targetKey, '*');
+    } else {
+      db.removeMute(targetKey, roomId);
+      if (liveTarget?.roomId && liveTarget.roomId !== roomId) {
+        db.removeMute(targetKey, liveTarget.roomId);
+      }
+    }
+    emitMuteStateToUser(targetKey, liveTarget?.roomId || roomId);
+    const noticeRoomId = liveTarget?.roomId || (roomId !== '*' ? roomId : entry.roomId) || 'general';
+    emitRoomNoticeMessage(noticeRoomId, `🔊 قام "${entry.name}" بفك الكتم عن "${check.info.targetName}".`);
     db.addAdminLog({
       actorKey: entry.key,
       actorName: entry.name,
@@ -8457,7 +8485,7 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
       details: roomId
     });
     await db.flushWrites();
-    emitAdminSyncEvent('unmuted', { targetKey, roomId });
+    emitAdminSyncEvent('unmuted', { targetKey, roomId: noticeRoomId });
     return res.json({ ok: true });
   }
 
@@ -8465,14 +8493,16 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
   const cleanReason = String(req.body?.reason || '').trim().slice(0, 240);
   const effectiveReason = cleanReason || (isOwner ? 'بقرار من المالك' : 'بقرار إداري');
   const mins = Math.max(1, Math.min(1440, Math.floor(minsNum)));
-  db.setMute(targetKey, roomId, mins * 60 * 1000, entry.name, effectiveReason, {
+  const muteRoomId = rawRoomId || (isOwner ? '*' : (liveTarget?.roomId || roomId));
+  db.setMute(targetKey, muteRoomId, mins * 60 * 1000, entry.name, effectiveReason, {
     targetName: check.info.targetName,
     mutedByKey: entry.key
   });
   activeMutedKeysTracker.add(targetKey);
-  releaseUserMicsInRoom(targetKey, roomId);
-  emitMuteStateToUser(targetKey, roomId);
+  releaseAllUserMicsAndYoutube(targetKey);
+  emitMuteStateToUser(targetKey, liveTarget?.roomId || muteRoomId);
   notifyUserMutedNotification(targetKey, mins);
+  const noticeRoomId = liveTarget?.roomId || (muteRoomId !== '*' ? muteRoomId : entry.roomId) || 'general';
   db.addAdminLog({
     actorKey: entry.key,
     actorName: entry.name,
@@ -8490,10 +8520,10 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
     actionType: 'mute',
     reason: effectiveReason,
     durationMins: mins,
-    roomId
+    roomId: noticeRoomId
   });
   await db.flushWrites();
-  emitAdminSyncEvent('muted', { targetKey, roomId, minutes: mins });
+  emitAdminSyncEvent('muted', { targetKey, roomId: noticeRoomId, minutes: mins });
   return res.json({ ok: true });
 });
 
@@ -8501,7 +8531,7 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
   const entry = getPresenceOrAuthEntry(req);
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
   const targetKey = String(req.body?.targetKey || '').trim();
-  const isOwner = entry.role === 'site_owner';
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const isMgr =
     isOwner ||
     db.hasRoomOwnerPermission(roomId, entry.userId, entry.role, 'kick') ||
@@ -8551,7 +8581,7 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
   const rm = db.getRoomById(roomId);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
 
-  const isOwner = entry.role === 'site_owner';
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const canRoomBan =
     isOwner ||
     canDo(entry.role, 'ban') ||
@@ -8624,7 +8654,7 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
   const targetKey = String(req.body?.targetKey || '').trim();
   const rawType = String(req.body?.banType || '').trim().toLowerCase();
   const banType = rawType === 'xban' ? 'xban' : rawType === 'device' ? 'device' : 'account';
-  const isOwner = entry.role === 'site_owner';
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   if (!isOwner && !canDo(entry.role, 'ban')) return res.status(403).json({ error: 'لا تملك صلاحية الحظر.' });
   const check = canModerateWithImmunity(entry, targetKey);
   if (!check.allowed) return res.status(403).json({ error: check.reason });
@@ -9136,6 +9166,7 @@ io.on('connection', (socket) => {
       if (set.size === 0) userSocketsMap.delete(userKey);
     }
     if (!userSocketsMap.has(userKey)) {
+      releaseAllUserMicsAndYoutube(userKey);
       const t = setTimeout(() => {
         socketGraceTimers.delete(userKey);
         const cur = onlinePresenceMap.get(userKey);
