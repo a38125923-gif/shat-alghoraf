@@ -9845,46 +9845,10 @@
     }
     if (isDeviceBannedOnBoot) return;
 
-    const restoreSessionWithRetry = async () => {
-      if (!state.token) return false;
-      try {
-        const me = await api('/api/me');
-        if (me?.user) {
-          const effectiveToken = me.token || state.token;
-          enterApp(me.user, effectiveToken, { sessionId: me.sessionId || state.sessionId });
-          return true;
-        }
-      } catch (err) {
-        if (err?.status === 401 || err?.status === 403) {
-          clearPersistedSession();
-          state.token = '';
-          state.user = null;
-          $('appView')?.classList.add('hidden');
-          if (err?.banned) {
-            showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
-          } else if (err?.status === 403 && err?.message) {
-            showToast(err.message, true);
-            $('authView')?.classList.remove('hidden');
-          } else {
-            $('authView')?.classList.remove('hidden');
-          }
-          return false;
-        }
-        // Transient error: keep session active & silently retry without showing disconnect banner
-        if (cachedUser && cachedUser.key) {
-          enterApp(cachedUser, state.token);
-        }
-        setTimeout(() => {
-          if (state.token && !state.realtimeActive) restoreSessionWithRetry();
-        }, 4500);
+    const tryAutoRecoverViaFirebaseAuth = async () => {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
+        return false;
       }
-      return false;
-    };
-
-    if (state.token) {
-      await restoreSessionWithRetry();
-    } else if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
-      let restoredFb = false;
       try {
         const fbUser = await window.AsilRealtime.tryRestoreFirebaseAuthSession(state.firebaseWebConfig);
         if (fbUser && (fbUser.idToken || fbUser.firebaseUid)) {
@@ -9900,15 +9864,74 @@
           });
           if (authRes?.user && authRes?.token) {
             enterApp(authRes.user, authRes.token, { sessionId: authRes.sessionId });
-            restoredFb = true;
+            return true;
           }
         }
       } catch (fbErr) {
         if (fbErr?.banned) {
+          clearPersistedSession();
+          state.token = '';
+          state.user = null;
+          $('appView')?.classList.add('hidden');
           showBanBlockedScreen({ reason: fbErr.banReason || fbErr.message, banType: fbErr.banType });
-          return;
+          return 'banned';
         }
       }
+      return false;
+    };
+
+    const restoreSessionWithRetry = async () => {
+      if (!state.token) return false;
+      try {
+        const me = await api('/api/me');
+        if (me?.user) {
+          const effectiveToken = me.token || state.token;
+          enterApp(me.user, effectiveToken, { sessionId: me.sessionId || state.sessionId });
+          return true;
+        }
+      } catch (err) {
+        if (err?.status === 401 || err?.status === 403) {
+          if (err?.banned) {
+            clearPersistedSession();
+            state.token = '';
+            state.user = null;
+            $('appView')?.classList.add('hidden');
+            showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
+            return false;
+          }
+          if (err?.status === 401) {
+            const fbRecovered = await tryAutoRecoverViaFirebaseAuth();
+            if (fbRecovered === true) return true;
+            if (fbRecovered === 'banned') return false;
+          }
+          clearPersistedSession();
+          state.token = '';
+          state.user = null;
+          $('appView')?.classList.add('hidden');
+          if (err?.status === 403 && err?.message) {
+            showToast(err.message, true);
+            $('authView')?.classList.remove('hidden');
+          } else {
+            $('authView')?.classList.remove('hidden');
+          }
+          return false;
+        }
+        // Transient error: keep session active & silently retry without wiping persistence
+        if (cachedUser && cachedUser.key) {
+          enterApp(cachedUser, state.token);
+        }
+        setTimeout(() => {
+          if (state.token && !state.realtimeActive) restoreSessionWithRetry();
+        }, 4500);
+      }
+      return false;
+    };
+
+    if (state.token) {
+      await restoreSessionWithRetry();
+    } else if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
+      const restoredFb = await tryAutoRecoverViaFirebaseAuth();
+      if (restoredFb === 'banned') return;
       if (!restoredFb) {
         $('authView')?.classList.remove('hidden');
       }

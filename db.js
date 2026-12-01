@@ -781,6 +781,8 @@ let fsClientDb = null;
 let sqliteDb = null;
 let initialized = false;
 let initPromise = null;
+let lastFirestoreError = null;
+let lastFirestoreSyncAt = null;
 const unsubscribers = [];
 const pendingWrites = new Set();
 const localEmittedMessageIds = new Set();
@@ -1185,6 +1187,18 @@ function createSqliteFallbackDriver() {
   fsMode = 'sqlite';
 }
 
+function isNonRetryableFirestoreError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    code.includes('unauthenticated') ||
+    code.includes('invalid-argument') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
 function createFirestoreDriver() {
   const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -1213,78 +1227,103 @@ function createFirestoreDriver() {
     }
   }
 
+  if (!FIREBASE_WEB_CONFIG?.apiKey || !FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID) {
+    throw new Error('Firebase Firestore configuration is incomplete.');
+  }
+
   const clientApp = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_WEB_CONFIG);
-  fsClientDb = initializeFirestore(
-    clientApp,
-    { experimentalForceLongPolling: true },
-    FIRESTORE_DATABASE_ID
-  );
+  if (!fsClientDb) {
+    fsClientDb = initializeFirestore(
+      clientApp,
+      { experimentalForceLongPolling: true },
+      FIRESTORE_DATABASE_ID
+    );
+  }
   fsMode = 'client';
 }
 
 async function fsGetAll(colName, { fromServer = false } = {}) {
-  if (fsMode === 'sqlite') {
-    const rows = sqliteDb.prepare('SELECT doc_id, data FROM kv_docs WHERE col = ?').all(String(colName));
-    return rows.map((r) => ({ id: r.doc_id, data: JSON.parse(r.data) }));
-  }
   if (fsMode === 'admin') {
     const snap = await fsAdminDb.collection(colName).get();
+    lastFirestoreSyncAt = nowIso();
+    lastFirestoreError = null;
     return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
   }
   const colRef = collection(fsClientDb, colName);
   if (fromServer) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const snap = await getDocsFromServer(colRef);
+        lastFirestoreSyncAt = nowIso();
+        lastFirestoreError = null;
+        return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+      } catch (err) {
+        lastErr = err;
+        if (isNonRetryableFirestoreError(err)) {
+          lastFirestoreError = `${colName}: ${err.message}`;
+          throw err;
+        }
+        if (attempt === 1) await new Promise((r) => setTimeout(r, 250));
+      }
+    }
     try {
-      const snap = await getDocsFromServer(colRef);
+      const snap = await getDocs(colRef);
+      lastFirestoreSyncAt = nowIso();
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
-    } catch {
-      // Fallback to default getDocs if server-forced read hits transient transport error
+    } catch (fallbackErr) {
+      lastFirestoreError = `${colName}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
+      throw fallbackErr || lastErr;
     }
   }
   const snap = await getDocs(colRef);
+  lastFirestoreSyncAt = nowIso();
+  lastFirestoreError = null;
   return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
 }
 
 async function fsGetDoc(colName, docId, { fromServer = false } = {}) {
-  if (fsMode === 'sqlite') {
-    const row = sqliteDb
-      .prepare('SELECT data FROM kv_docs WHERE col = ? AND doc_id = ?')
-      .get(String(colName), String(docId));
-    return row ? JSON.parse(row.data) : null;
-  }
   if (fsMode === 'admin') {
     const snap = await fsAdminDb.collection(colName).doc(String(docId)).get();
+    lastFirestoreSyncAt = nowIso();
+    lastFirestoreError = null;
     return snap.exists ? snap.data() : null;
   }
   const docRef = doc(collection(fsClientDb, colName), String(docId));
   if (fromServer) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const snap = await getDocFromServer(docRef);
+        lastFirestoreSyncAt = nowIso();
+        lastFirestoreError = null;
+        return snap.exists() ? snap.data() : null;
+      } catch (err) {
+        lastErr = err;
+        if (isNonRetryableFirestoreError(err)) {
+          lastFirestoreError = `${colName}/${docId}: ${err.message}`;
+          throw err;
+        }
+        if (attempt === 1) await new Promise((r) => setTimeout(r, 200));
+      }
+    }
     try {
-      const snap = await getDocFromServer(docRef);
+      const snap = await getDoc(docRef);
+      lastFirestoreSyncAt = nowIso();
       return snap.exists() ? snap.data() : null;
-    } catch {
-      // Fallback to default getDoc if server-forced read hits transient transport error
+    } catch (fallbackErr) {
+      lastFirestoreError = `${colName}/${docId}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
+      throw fallbackErr || lastErr;
     }
   }
   const snap = await getDoc(docRef);
+  lastFirestoreSyncAt = nowIso();
+  lastFirestoreError = null;
   return snap.exists() ? snap.data() : null;
 }
 
 async function fsSetDoc(colName, docId, data, merge = false) {
   const cleanData = JSON.parse(JSON.stringify(data));
-  if (fsMode === 'sqlite') {
-    let finalObj = cleanData;
-    if (merge) {
-      const existing = sqliteDb
-        .prepare('SELECT data FROM kv_docs WHERE col = ? AND doc_id = ?')
-        .get(String(colName), String(docId));
-      if (existing) {
-        finalObj = { ...JSON.parse(existing.data), ...cleanData };
-      }
-    }
-    sqliteDb
-      .prepare('INSERT INTO kv_docs (col, doc_id, data) VALUES (?, ?, ?) ON CONFLICT(col, doc_id) DO UPDATE SET data = excluded.data')
-      .run(String(colName), String(docId), JSON.stringify(finalObj));
-    return;
-  }
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       if (fsMode === 'admin') {
@@ -1292,10 +1331,13 @@ async function fsSetDoc(colName, docId, data, merge = false) {
       } else {
         await setDoc(doc(collection(fsClientDb, colName), String(docId)), cleanData, { merge });
       }
+      lastFirestoreSyncAt = nowIso();
+      lastFirestoreError = null;
       return;
     } catch (err) {
-      if (attempt === 3) {
-        console.error(`Firestore setDoc failed [${colName}/${docId}]:`, err.message);
+      if (isNonRetryableFirestoreError(err) || attempt === 3) {
+        lastFirestoreError = `${colName}/${docId}: ${err?.message || err}`;
+        console.error(`Firestore setDoc failed [${colName}/${docId}]:`, err?.message || err);
         throw err;
       }
       await new Promise((r) => setTimeout(r, attempt * 250));
@@ -1304,10 +1346,6 @@ async function fsSetDoc(colName, docId, data, merge = false) {
 }
 
 async function fsDeleteDoc(colName, docId) {
-  if (fsMode === 'sqlite') {
-    sqliteDb.prepare('DELETE FROM kv_docs WHERE col = ? AND doc_id = ?').run(String(colName), String(docId));
-    return;
-  }
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       if (fsMode === 'admin') {
@@ -1315,10 +1353,12 @@ async function fsDeleteDoc(colName, docId) {
       } else {
         await deleteDoc(doc(collection(fsClientDb, colName), String(docId)));
       }
+      lastFirestoreSyncAt = nowIso();
       return;
     } catch (err) {
-      if (attempt === 3) {
-        console.error(`Firestore deleteDoc failed [${colName}/${docId}]:`, err.message);
+      if (isNonRetryableFirestoreError(err) || attempt === 3) {
+        lastFirestoreError = `${colName}/${docId} delete: ${err?.message || err}`;
+        console.error(`Firestore deleteDoc failed [${colName}/${docId}]:`, err?.message || err);
         throw err;
       }
       await new Promise((r) => setTimeout(r, attempt * 250));
@@ -1416,6 +1456,7 @@ function enqueueSet(colName, docId, data, merge = false) {
   scheduleJsonSnapshot();
   return trackWrite(
     fsSetDoc(colName, docId, data, merge).catch((err) => {
+      lastFirestoreError = `enqueueSet(${colName}/${docId}): ${err?.message || err}`;
       console.error(`[Firestore enqueueSet error] ${colName}/${docId}:`, err?.message || err);
     })
   );
@@ -1423,14 +1464,20 @@ function enqueueSet(colName, docId, data, merge = false) {
 
 function enqueueDelete(colName, docId) {
   scheduleJsonSnapshot();
-  return trackWrite(fsDeleteDoc(colName, docId).catch(() => {}));
+  return trackWrite(
+    fsDeleteDoc(colName, docId).catch((err) => {
+      lastFirestoreError = `enqueueDelete(${colName}/${docId}): ${err?.message || err}`;
+      console.error(`[Firestore enqueueDelete error] ${colName}/${docId}:`, err?.message || err);
+    })
+  );
 }
 
 function enqueueBatchDelete(colName, docIds) {
   scheduleJsonSnapshot();
   return trackWrite(
     fsBatchDelete(colName, docIds).catch((err) => {
-      console.error(`Batch delete error [${colName}]:`, err.message);
+      lastFirestoreError = `batchDelete(${colName}): ${err?.message || err}`;
+      console.error(`Batch delete error [${colName}]:`, err?.message || err);
     })
   );
 }
@@ -2365,19 +2412,27 @@ async function init(eventHooks = {}) {
       ]);
 
     let loadedCollections;
-    try {
-      createFirestoreDriver();
+    createFirestoreDriver();
+    let lastInitErr = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        loadedCollections = await withTimeout(fetchAllCollections(), 15000, 'Firestore initial fetch');
-      } catch (firstErr) {
-        console.warn('Firestore initial fetch retry after transient error:', firstErr.message);
-        await new Promise((r) => setTimeout(r, 600));
-        loadedCollections = await withTimeout(fetchAllCollections(), 12000, 'Firestore retry fetch');
+        loadedCollections = await withTimeout(
+          fetchAllCollections(),
+          attempt === 1 ? 15000 : 18000,
+          `Firestore initial fetch (attempt ${attempt})`
+        );
+        lastInitErr = null;
+        break;
+      } catch (err) {
+        lastInitErr = err;
+        console.warn(`Firestore initial fetch attempt ${attempt}/3 failed:`, err?.message || err);
+        if (isNonRetryableFirestoreError(err) || attempt === 3) break;
+        await new Promise((r) => setTimeout(r, attempt * 700));
       }
-    } catch (fsErr) {
-      console.warn('Cloud Firestore unavailable or timed out, falling back to local SQLite/JSON:', fsErr.message);
-      createSqliteFallbackDriver();
-      loadedCollections = await fetchAllCollections();
+    }
+    if (!loadedCollections) {
+      lastFirestoreError = lastInitErr?.message || 'Cloud Firestore connection failed';
+      throw lastInitErr || new Error('Cloud Firestore connection failed during init.');
     }
 
     const [
@@ -2764,14 +2819,13 @@ async function init(eventHooks = {}) {
 
     await fsSetDoc('counters', 'sequences', store.counters, true);
 
-    if (fsMode === 'sqlite') {
-      hydrateMissingStoreFromOrganizedJson({ hasSiteSettings: hasSiteSettingsDoc });
-    }
     ensureSupremeOwnersInStore();
     await writeAllOrganizedJsonFiles();
 
     attachRealtimeListeners();
     initialized = true;
+    lastFirestoreError = null;
+    lastFirestoreSyncAt = nowIso();
     if (!periodicJsonTimer) {
       periodicJsonTimer = setInterval(() => {
         if (initialized && jsonSnapshotDirty) {
@@ -2783,7 +2837,11 @@ async function init(eventHooks = {}) {
     console.log(
       `Cloud Firestore connected (${fsMode} mode) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}`
     );
-  })();
+  })().catch((err) => {
+    initialized = false;
+    initPromise = null;
+    throw err;
+  });
 
   return initPromise;
 }
@@ -2803,8 +2861,11 @@ function getStorageStatus() {
     jsonFiles = [];
   }
   return {
-    provider: fsMode === 'sqlite' ? 'sqlite' : 'firebase-firestore',
+    provider: 'firebase-firestore',
     mode: fsMode,
+    firestoreHealthy: !lastFirestoreError,
+    lastFirestoreError,
+    lastFirestoreSyncAt,
     projectId: FIREBASE_PROJECT_ID,
     databaseId: FIRESTORE_DATABASE_ID,
     jsonDataDir: JSON_DATA_DIR,
@@ -3316,7 +3377,7 @@ function deleteCustomFrame(frameId) {
   if (existing.imageUrl && existing.imageUrl.startsWith('/api/profile-media/')) {
     const mediaId = existing.imageUrl.replace('/api/profile-media/', '').split('?')[0];
     if (mediaId) {
-      Promise.resolve(fsDeleteDoc('profile_media', safeDocId(mediaId))).catch(() => {});
+      Promise.resolve(deleteProfileMedia(mediaId)).catch(() => {});
     }
   }
   store.customFramesById.delete(id);
@@ -3935,6 +3996,76 @@ function findUserById(id) {
   if (!u) return null;
   if (isSupremeOwnerEmail(u.email)) enforceSupremeOwnerUser(u);
   return { ...u };
+}
+
+async function ensureUserLoadedById(id) {
+  const num = Number(id);
+  if (!num || Number.isNaN(num)) return null;
+  const cached = findUserById(num);
+  if (cached) return cached;
+  try {
+    const directDoc = await fsGetDoc('users', String(num), { fromServer: true });
+    if (directDoc) {
+      const norm = normalizeUserDoc(String(num), directDoc);
+      if (norm.id) {
+        store.usersById.set(norm.id, norm);
+        store.counters.users = Math.max(store.counters.users, norm.id);
+        if (isSupremeOwnerEmail(norm.email)) enforceSupremeOwnerUser(norm);
+        return { ...norm };
+      }
+    }
+    const allUsers = await fsGetAll('users', { fromServer: true });
+    for (const d of allUsers || []) {
+      const norm = normalizeUserDoc(d.id, d.data || {});
+      if (norm.id && !store.usersById.has(norm.id)) {
+        store.usersById.set(norm.id, norm);
+        store.counters.users = Math.max(store.counters.users, norm.id);
+      }
+    }
+  } catch (err) {
+    console.warn(`[ensureUserLoadedById ${num}] Firestore lookup error:`, err?.message || err);
+  }
+  return findUserById(num);
+}
+
+async function ensureUserLoadedByEmail(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const cached = findUserByIdentifier(cleanEmail);
+  if (cached) return cached;
+  try {
+    const allUsers = await fsGetAll('users', { fromServer: true });
+    for (const d of allUsers || []) {
+      const norm = normalizeUserDoc(d.id, d.data || {});
+      if (norm.id && !store.usersById.has(norm.id)) {
+        store.usersById.set(norm.id, norm);
+        store.counters.users = Math.max(store.counters.users, norm.id);
+      }
+    }
+  } catch (err) {
+    console.warn(`[ensureUserLoadedByEmail] Firestore lookup error:`, err?.message || err);
+  }
+  return findUserByIdentifier(cleanEmail);
+}
+
+async function ensureSessionLoadedById(sessionId) {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return null;
+  const cached = getUserSession(sid);
+  if (cached) return cached;
+  try {
+    const docData = await fsGetDoc('user_sessions', sid, { fromServer: true });
+    if (docData) {
+      const sess = normalizeSessionDoc(sid, docData);
+      if (sess.id) {
+        store.sessionsById.set(sess.id, sess);
+        return { ...sess };
+      }
+    }
+  } catch (err) {
+    console.warn(`[ensureSessionLoadedById ${sid}] Firestore lookup error:`, err?.message || err);
+  }
+  return getUserSession(sid);
 }
 
 function findUserByFirebaseUid(firebaseUid) {
@@ -7075,14 +7206,46 @@ function getStaffActivityReport(liveOnlineMap = null) {
   return rows;
 }
 
+async function deleteProfileMedia(mediaId) {
+  const rawId = String(mediaId || '').trim();
+  const cleanId = safeDocId(rawId);
+  if (!cleanId) return;
+  store.profileMediaById.delete(cleanId);
+  scheduleJsonSnapshot();
+  const candidateIds = cleanId === rawId ? [cleanId] : [cleanId, rawId];
+  for (const docKey of candidateIds) {
+    try {
+      const existing = await fsGetDoc('profile_media', docKey, { fromServer: true });
+      if (existing && existing.isChunked && Number(existing.totalChunks) > 0) {
+        const total = Number(existing.totalChunks);
+        for (let idx = 0; idx < total; idx++) {
+          await fsDeleteDoc('profile_media', `${docKey}_chunk_${idx}`).catch(() => {});
+        }
+      }
+      if (existing) {
+        await fsDeleteDoc('profile_media', docKey);
+      }
+    } catch {
+      // ignore delete failure
+    }
+  }
+}
+
 module.exports = {
   init,
   flushWrites,
   getStorageStatus,
+  getFirestoreHealth: () => ({
+    mode: fsMode,
+    healthy: !lastFirestoreError,
+    lastError: lastFirestoreError,
+    lastSyncAt: lastFirestoreSyncAt
+  }),
   sanitizePlainText,
   sanitizeSafeUrl,
   createUserSession,
   getUserSession,
+  ensureSessionLoadedById,
   touchUserSession,
   revokeUserSession,
   revokeAllSessionsForUser,
@@ -7135,6 +7298,8 @@ module.exports = {
   registerUser,
   findUserByIdentifier,
   findUserById,
+  ensureUserLoadedById,
+  ensureUserLoadedByEmail,
   findUserByFirebaseUid,
   linkUserFirebaseUid,
   syncUserStateDoc,
@@ -7294,6 +7459,7 @@ module.exports = {
     const chunkSize = 750000;
     const fullRecord = {
       id: cleanId,
+      rawId: String(mediaId || ''),
       mimeType: String(mimeType || 'image/jpeg').slice(0, 80),
       dataBase64: rawB64,
       kind: safeKind,
@@ -7317,6 +7483,7 @@ module.exports = {
       }
       const metaDoc = {
         id: cleanId,
+        rawId: String(mediaId || ''),
         mimeType: fullRecord.mimeType,
         kind: safeKind,
         userId: fullRecord.userId,
@@ -7334,64 +7501,58 @@ module.exports = {
         }, false);
       }
       return true;
-    } catch {
+    } catch (err) {
+      lastFirestoreError = `saveProfileMedia(${cleanId}): ${err?.message || err}`;
+      console.error(`[Firestore saveProfileMedia error] ${mediaId}:`, err?.message || err);
       return false;
     }
   },
   async getProfileMedia(mediaId) {
-    const cleanId = safeDocId(String(mediaId || ''));
+    const rawId = String(mediaId || '').trim();
+    const cleanId = safeDocId(rawId);
     if (!cleanId) return null;
     if (store.profileMediaById.has(cleanId)) return store.profileMediaById.get(cleanId);
-    try {
-      const docData = await fsGetDoc('profile_media', cleanId);
-      if (!docData) return null;
-      if (docData.isChunked && Number(docData.totalChunks) > 0) {
-        const total = Number(docData.totalChunks);
-        const parts = [];
-        for (let idx = 0; idx < total; idx++) {
-          const chDoc = await fsGetDoc('profile_media', `${cleanId}_chunk_${idx}`);
-          if (!chDoc || !chDoc.dataBase64) return null;
-          parts.push(String(chDoc.dataBase64));
+    const candidateIds = cleanId === rawId ? [cleanId] : [cleanId, rawId];
+    for (const docKey of candidateIds) {
+      try {
+        const docData = await fsGetDoc('profile_media', docKey, { fromServer: true });
+        if (!docData) continue;
+        if (docData.isChunked && Number(docData.totalChunks) > 0) {
+          const total = Number(docData.totalChunks);
+          const parts = [];
+          let missingChunk = false;
+          for (let idx = 0; idx < total; idx++) {
+            const chDoc = await fsGetDoc('profile_media', `${docKey}_chunk_${idx}`, { fromServer: true });
+            if (!chDoc || !chDoc.dataBase64) {
+              missingChunk = true;
+              break;
+            }
+            parts.push(String(chDoc.dataBase64));
+          }
+          if (missingChunk) continue;
+          const reassembled = { ...docData, dataBase64: parts.join('') };
+          store.profileMediaById.set(cleanId, reassembled);
+          if (store.profileMediaById.size > 250) {
+            const oldestKey = store.profileMediaById.keys().next().value;
+            if (oldestKey) store.profileMediaById.delete(oldestKey);
+          }
+          return reassembled;
         }
-        const reassembled = { ...docData, dataBase64: parts.join('') };
-        store.profileMediaById.set(cleanId, reassembled);
-        if (store.profileMediaById.size > 250) {
-          const oldestKey = store.profileMediaById.keys().next().value;
-          if (oldestKey) store.profileMediaById.delete(oldestKey);
+        if (docData.dataBase64) {
+          store.profileMediaById.set(cleanId, docData);
+          if (store.profileMediaById.size > 250) {
+            const oldestKey = store.profileMediaById.keys().next().value;
+            if (oldestKey) store.profileMediaById.delete(oldestKey);
+          }
+          return docData;
         }
-        return reassembled;
+      } catch (err) {
+        console.warn(`[getProfileMedia ${docKey}] Firestore read error:`, err?.message || err);
       }
-      if (docData.dataBase64) {
-        store.profileMediaById.set(cleanId, docData);
-        if (store.profileMediaById.size > 250) {
-          const oldestKey = store.profileMediaById.keys().next().value;
-          if (oldestKey) store.profileMediaById.delete(oldestKey);
-        }
-        return docData;
-      }
-    } catch {
-      // ignore read failure
     }
     return null;
   },
-  async deleteProfileMedia(mediaId) {
-    const cleanId = safeDocId(String(mediaId || ''));
-    if (!cleanId) return;
-    store.profileMediaById.delete(cleanId);
-    scheduleJsonSnapshot();
-    try {
-      const existing = await fsGetDoc('profile_media', cleanId);
-      if (existing && existing.isChunked && Number(existing.totalChunks) > 0) {
-        const total = Number(existing.totalChunks);
-        for (let idx = 0; idx < total; idx++) {
-          await fsDeleteDoc('profile_media', `${cleanId}_chunk_${idx}`).catch(() => {});
-        }
-      }
-      await fsDeleteDoc('profile_media', cleanId);
-    } catch {
-      // ignore delete failure
-    }
-  },
+  deleteProfileMedia,
   async exportFullBackup() {
     try {
       const allMediaDocs = await fsGetAll('profile_media');
