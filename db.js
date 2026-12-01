@@ -586,7 +586,7 @@ const DEFAULT_RADIO_STATIONS = [
 
 const DEFAULT_SITE_SETTINGS = {
   id: 1,
-  site_name: 'شات عربي الاصيل',
+  site_name: 'شات العرب الاصيل',
   site_description: 'دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية',
   site_logo: '',
   welcome_message: '',
@@ -4097,6 +4097,32 @@ async function ensureUserLoadedByEmail(email) {
   return findUserByIdentifier(cleanEmail);
 }
 
+async function refreshUserFromDb(id) {
+  const num = Number(id);
+  if (!num || Number.isNaN(num)) return null;
+  try {
+    await flushWrites();
+    if (fsMode === 'admin' || fsMode === 'client') {
+      const directDoc = await fsGetDoc('users', String(num), { fromServer: true });
+      if (directDoc) {
+        const norm = normalizeUserDoc(String(num), directDoc);
+        if (norm.id) {
+          if (isSupremeOwnerEmail(norm.email)) enforceSupremeOwnerUser(norm);
+          store.usersById.set(norm.id, norm);
+          store.counters.users = Math.max(store.counters.users, norm.id);
+          return { ...norm };
+        }
+      } else {
+        store.usersById.delete(num);
+        return null;
+      }
+    }
+  } catch {
+    // Fallback gracefully to live reactive store
+  }
+  return findUserById(num);
+}
+
 async function ensureSessionLoadedById(sessionId) {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
@@ -5694,7 +5720,7 @@ function addMessage({
 }
 
 function getRoomMessages(roomId, limit = 100, viewerKey = '') {
-  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
   const list = [];
   for (const m of store.messagesById.values()) {
     if (m.room_id === roomId && (!m.is_ghost_only || m.sender_key === viewerKey)) {
@@ -5711,7 +5737,7 @@ function getRoomMessages(roomId, limit = 100, viewerKey = '') {
 
 function getRoomMessagesAfter(roomId, afterMs = 0, limit = 100, viewerKey = '') {
   const safeAfter = Math.max(0, Number(afterMs) || 0);
-  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
   const list = [];
   for (const m of store.messagesById.values()) {
     if (
@@ -7350,6 +7376,7 @@ module.exports = {
   findUserById,
   ensureUserLoadedById,
   ensureUserLoadedByEmail,
+  refreshUserFromDb,
   findUserByFirebaseUid,
   linkUserFirebaseUid,
   syncUserStateDoc,

@@ -428,12 +428,28 @@
     }
   }
 
+  function getFirestoreRoomHistoryLimit(user) {
+    if (!user) return 5;
+    if (
+      user.role === 'site_owner' ||
+      user.isSupremeOwner ||
+      String(user.email || '').toLowerCase() === 'a38125923@gmail.com'
+    ) {
+      return 500;
+    }
+    if (user.isGuest || user.role === 'guest') return 5;
+    const power = Number(user.rank?.power ?? user.level) || 2;
+    const level = Math.max(1, Math.min(14, power - 1));
+    return Math.max(10, Math.min(75, (level + 1) * 5));
+  }
+
   function attachFirestoreRoomListeners(roomId) {
     clearUnsubs(session.roomUnsubs);
     if (!session.firestoreActive || !sdkState.db || !sdkState.mods?.fsMod || !roomId) return;
     const fsDb = sdkState.db;
     const { collection, doc, limit, onSnapshot, orderBy, query, where } = sdkState.mods.fsMod;
     const cb = session.callbacks || {};
+    const historyLimit = getFirestoreRoomHistoryLimit(session.user);
 
     const emitMessagesSnap = (snap) => {
       if (!session.active || session.roomId !== roomId) return;
@@ -452,7 +468,7 @@
       try {
         session.roomUnsubs.push(
           onSnapshot(
-            query(collection(fsDb, 'messages'), where('room_id', '==', roomId), limit(150)),
+            query(collection(fsDb, 'messages'), where('room_id', '==', roomId), limit(historyLimit)),
             emitMessagesSnap,
             () => {}
           )
@@ -469,7 +485,7 @@
             collection(fsDb, 'messages'),
             where('room_id', '==', roomId),
             orderBy('id', 'desc'),
-            limit(120)
+            limit(historyLimit)
           ),
           emitMessagesSnap,
           () => {

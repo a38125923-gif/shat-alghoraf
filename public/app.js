@@ -655,7 +655,7 @@
     try {
       if (!document.hidden) return;
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-      new Notification(String(title || 'شات عربي الاصيل'), {
+      new Notification(String(title || 'شات العرب الاصيل'), {
         body: String(body || '').slice(0, 140),
         icon: DEFAULT_ROOM_SVG,
         tag: 'arabic-chat-alert'
@@ -1710,7 +1710,7 @@
 
   function rankStyleIconHtml(r) {
     if (r.image_url) {
-      return `<img src="${escapeHtml(r.image_url)}" class="rank-badge-img" alt="" />`;
+      return `<img src="${escapeHtml(r.image_url)}" class="rank-badge-img" loading="lazy" decoding="async" alt="" />`;
     }
     if (r.badge_style && BUILT_IN_RANK_SVGS[r.badge_style]) {
       return BUILT_IN_RANK_SVGS[r.badge_style];
@@ -1892,7 +1892,7 @@
     if (!frame || frame === 'none') return '';
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
-      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" alt="" />`;
+      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
     }
     const svg = FRAME_ORNAMENT_SVGS[frame] || '';
     const innerOrnament = svg ? `<span class="avatar-frame-svg-overlay">${svg}</span>` : '';
@@ -1912,6 +1912,8 @@
       const img = document.createElement('img');
       img.src = frameObj.imageUrl;
       img.className = 'avatar-frame-img-overlay';
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.alt = '';
       wrapEl.appendChild(img);
       return;
@@ -1944,7 +1946,7 @@
     }
     const letter = escapeHtml(name.slice(0, 1) || 'ع');
     const inner = avatarUrl
-      ? `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" />`
+      ? `<img src="${escapeHtml(avatarUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(name)}" />`
       : `<span class="avatar-letter">${letter}</span>`;
     return `<span class="avatar-wrap ${sizeClass} frame-${escapeHtml(frame)}"><span class="avatar-core-circle">${inner}</span>${frameOrnamentHtml(frame, isOwnerGalaxy)}</span>`;
   }
@@ -2081,7 +2083,7 @@
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       html = html.replace(
         new RegExp(escapedCode, 'g'),
-        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
       );
     }
     return html;
@@ -2619,7 +2621,7 @@
       const av = known.avatarUrl || t.avatarUrl || '';
       const letter = escapeHtml(String(t.name || 'ع').slice(0, 1));
       const inner = av
-        ? `<img src="${escapeHtml(av)}" alt="${escapeHtml(t.name)}" />`
+        ? `<img src="${escapeHtml(av)}" loading="lazy" decoding="async" alt="${escapeHtml(t.name)}" />`
         : `<span>${letter}</span>`;
       return `<span class="typing-avatar-chip" title="${escapeHtml(t.name)} يكتب الآن">${inner}</span>`;
     }).join('');
@@ -3779,7 +3781,7 @@
         ? '<i class="fa-solid fa-microphone-slash"></i>'
         : '<i class="fa-solid fa-microphone"></i>';
       const avatarContent = isOccupied && m.holderAvatar
-        ? `<img src="${escapeHtml(m.holderAvatar)}" alt="${escapeHtml(m.holderName)}" />`
+        ? `<img src="${escapeHtml(m.holderAvatar)}" loading="lazy" decoding="async" alt="${escapeHtml(m.holderName)}" />`
         : micIconHtml;
       const waveRingsHtml = isOccupied && !isMuted && wavesOn
         ? '<span class="mic-wave-ring r1" aria-hidden="true"></span><span class="mic-wave-ring r2" aria-hidden="true"></span>'
@@ -4037,7 +4039,7 @@
         </div>
       `;
     } else if (msg.msg_type === 'image' && msg.media_url) {
-      mediaBelowHtml = `<img src="${escapeHtml(msg.media_url)}" class="msg-media-img" alt="صورة" onclick="window.open(this.src,'_blank')" />`;
+      mediaBelowHtml = `<img src="${escapeHtml(msg.media_url)}" class="msg-media-img" loading="lazy" decoding="async" alt="صورة" onclick="window.open(this.src,'_blank')" />`;
     } else if (msg.msg_type === 'audio' && msg.media_url) {
       mediaBelowHtml = `<audio controls src="${escapeHtml(msg.media_url)}" class="msg-audio-player"></audio>`;
     } else if (msg.msg_type === 'sticker') {
@@ -4449,7 +4451,7 @@
     const feed = $('chatFeed');
     if (!feed) return;
     state.activeChatYtCardEl = null;
-    const maxDom = window.innerWidth <= 900 ? 90 : 150;
+    const maxDom = isExclusiveOwnerObj(state.user) ? 500 : (window.innerWidth <= 900 ? 90 : 150);
     const list = (state.messages || []).slice(-maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
@@ -4477,7 +4479,8 @@
       return;
     }
     state.messages.push(msg);
-    if (state.messages.length > 150) state.messages.shift();
+    const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 150;
+    if (state.messages.length > maxBuf) state.messages.shift();
     feed.appendChild(createMessageRowElement(msg));
     feed.scrollTop = feed.scrollHeight;
   }
@@ -4941,7 +4944,7 @@
         ` : ''}
         <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(u.coverUrl)}');background-size:cover;background-position:center;width:100%;` : ''}">
           ${isTargetOwnerGalaxy ? '<div class="owner-cosmic-cover-vortex" aria-hidden="true"></div>' : ''}
-          ${u.coverUrl ? `<img src="${escapeHtml(u.coverUrl)}" class="profile-cover-img" alt="" />` : ''}
+          ${u.coverUrl ? `<img src="${escapeHtml(u.coverUrl)}" class="profile-cover-img" loading="lazy" decoding="async" alt="" />` : ''}
           <div class="profile-cover-overlay"></div>
           <div class="profile-cover-top-actions cover-actions-left">
             <button type="button" class="hero-circle-glass-btn cover-close-x-btn" id="quHeroCloseBtn" title="إغلاق">✕</button>
@@ -6907,7 +6910,7 @@
             </div>
             <div class="muted" style="margin-top:3px;">بقلم: ${escapeHtml(n.author_name)} • ${new Date(n.created_at).toLocaleString('ar-EG')}</div>
             <p style="margin-top:8px;line-height:1.6;">${escapeHtml(n.content)}</p>
-            ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" alt="" />` : ''}
+            ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
           </article>
         `).join('')
       : '<div class="muted">لا توجد أخبار منشورة حالياً.</div>';
@@ -6952,7 +6955,7 @@
         <div class="admin-list-card">
           <div style="display:flex;align-items:center;gap:10px;">
             <strong>#${i + 1}</strong>
-            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:36px;height:36px;border-radius:9px;" alt="" />
+            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:36px;height:36px;border-radius:9px;" loading="lazy" decoding="async" alt="" />
             <div>
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)}</strong>
               <div class="muted">👥 ${r.onlineCount || 0} متواجد • 🔥 ${r.activity_points || 0} نقطة تفاعل</div>
@@ -7480,7 +7483,7 @@
       bodyEl.innerHTML = state.rooms.map((r) => `
         <div class="admin-list-card" data-drawer-room-id="${escapeHtml(r.id)}">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;flex-shrink:0;" alt="" />
+            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;flex-shrink:0;" loading="lazy" decoding="async" alt="" />
             <div style="min-width:0;">
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
               <div class="muted">${escapeHtml(r.description || '')}</div>
@@ -7699,7 +7702,7 @@
                 </div>
               </div>
               ${p.content ? `<div class="wall-post-content">${escapeHtml(p.content)}</div>` : ''}
-              ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" class="news-card-img" alt="" />` : ''}
+              ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
               ${p.invite_room_id ? `
                 <div class="wall-room-invite-card">
                   <div class="wall-invite-meta">

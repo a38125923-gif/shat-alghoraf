@@ -225,6 +225,72 @@ function ensureDarkReadableColor(hex, fallback = '#0f172a') {
   return hex;
 }
 
+const DANGEROUS_TEXT_PREFIX_RE = /(?:<svg[\s>\/]|<!doctype\b|<html[\s>]|<script[\s>]|<\?php|xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["'])/i;
+const FORBIDDEN_UPLOAD_EXT_RE = /\.(svg|svgz|html?|xhtml|xml|js|mjs|cjs|ts|jsx|tsx|php\d*|phtml|exe|dll|bat|cmd|sh|bash|ps1|msi|apk|jar|war|py|rb|pl|cgi|asp|aspx|jsp)$/i;
+
+function isDangerousBinaryHeader(buf) {
+  if (!buf || buf.length < 2) return false;
+  // PE/MZ executable, ELF, Mach-O, ZIP/APK/JAR, shebang script
+  if (buf[0] === 0x4d && buf[1] === 0x5a) return true; // MZ
+  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true; // ELF
+  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07)) return true; // PK zip/jar/apk
+  if (buf.length >= 4) {
+    const b0 = buf.readUInt32BE(0);
+    if (b0 === 0xfeedface || b0 === 0xfeedfacf || b0 === 0xcefaedfe || b0 === 0xcffaedfe || b0 === 0xcafebabe) return true;
+  }
+  if (buf[0] === 0x23 && buf[1] === 0x21) return true; // #!
+  const textHead = buf.slice(0, 512).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+  if (textHead.startsWith('<') && DANGEROUS_TEXT_PREFIX_RE.test(textHead)) return true;
+  return false;
+}
+
+function inspectBinaryMagic(buf, expectedKind = 'image') {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) {
+    return { ok: false, error: 'الملف فارغ أو غير صالح.' };
+  }
+  if (isDangerousBinaryHeader(buf)) {
+    return { ok: false, error: 'يُمنع رفع الملفات التنفيذية أو الأكواد أو ملفات SVG.' };
+  }
+  if (expectedKind === 'image') {
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+      buf.length >= 8 &&
+      buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+      buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+    const headAscii = buf.slice(0, 6).toString('ascii');
+    const isGif = headAscii === 'GIF87a' || headAscii === 'GIF89a';
+    const isWebp =
+      buf.length >= 12 &&
+      buf.slice(0, 4).toString('ascii') === 'RIFF' &&
+      buf.slice(8, 12).toString('ascii') === 'WEBP';
+    if (isGif) return { ok: true, ext: '.gif', mime: 'image/gif', isGif: true };
+    if (isPng) return { ok: true, ext: '.png', mime: 'image/png', isGif: false };
+    if (isJpeg) return { ok: true, ext: '.jpg', mime: 'image/jpeg', isGif: false };
+    if (isWebp) return { ok: true, ext: '.webp', mime: 'image/webp', isGif: false };
+    return { ok: false, error: 'صيغة الصورة غير حقيقية أو غير مدعومة (يُسمح فقط بـ PNG, JPG, GIF, WebP).' };
+  }
+  if (expectedKind === 'audio') {
+    const isId3 = buf.slice(0, 3).toString('ascii') === 'ID3';
+    const isMp3Sync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
+    const isOgg = buf.slice(0, 4).toString('ascii') === 'OggS';
+    const isWav =
+      buf.length >= 12 &&
+      buf.slice(0, 4).toString('ascii') === 'RIFF' &&
+      buf.slice(8, 12).toString('ascii') === 'WAVE';
+    const isWebm = buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    const isMp4 = buf.length >= 12 && buf.slice(4, 8).toString('ascii') === 'ftyp';
+    const isFlac = buf.slice(0, 4).toString('ascii') === 'fLaC';
+    if (isId3 || isMp3Sync) return { ok: true, ext: '.mp3', mime: 'audio/mpeg' };
+    if (isOgg) return { ok: true, ext: '.ogg', mime: 'audio/ogg' };
+    if (isWav) return { ok: true, ext: '.wav', mime: 'audio/wav' };
+    if (isWebm) return { ok: true, ext: '.webm', mime: 'audio/webm' };
+    if (isMp4) return { ok: true, ext: '.m4a', mime: 'audio/mp4' };
+    if (isFlac) return { ok: true, ext: '.flac', mime: 'audio/flac' };
+    return { ok: false, error: 'الملف الصوتي غير صالح أو تالف (يُسمح فقط بـ MP3, OGG, WAV, WebM, M4A).' };
+  }
+  return { ok: false, error: 'نوع ملف غير مدعوم.' };
+}
+
 function validateHttpsOrLocalUrl(rawUrl, { allowDataImage = false, allowPreset = false } = {}) {
   const s = String(rawUrl || '').trim();
   if (!s) return { ok: true, value: '' };
@@ -234,10 +300,23 @@ function validateHttpsOrLocalUrl(rawUrl, { allowDataImage = false, allowPreset =
   if (allowPreset && /^preset:[a-z0-9_-]{1,40}$/i.test(s)) {
     return { ok: true, value: s };
   }
-  if (allowDataImage && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
-    return { ok: true, value: s };
+  if (allowDataImage) {
+    const dataMatch = s.match(/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    if (dataMatch) {
+      const b64Head = dataMatch[1].slice(0, 4096);
+      const padTrim = b64Head.slice(0, b64Head.length - (b64Head.length % 4)) || b64Head;
+      const sampleBuf = Buffer.from(padTrim, 'base64');
+      const magic = inspectBinaryMagic(sampleBuf, 'image');
+      if (!magic.ok) {
+        return { ok: false, error: magic.error };
+      }
+      return { ok: true, value: s };
+    }
   }
   if (/^\/(?:uploads|assets|api\/profile-media)\/[A-Za-z0-9._\-\/]+$/i.test(s)) {
+    if (s.startsWith('/uploads/') && FORBIDDEN_UPLOAD_EXT_RE.test(s)) {
+      return { ok: false, error: 'امتداد الملف غير مسموح.' };
+    }
     return { ok: true, value: s };
   }
   if (/^https:\/\//i.test(s)) {
@@ -254,15 +333,18 @@ function validateHttpsOrLocalUrl(rawUrl, { allowDataImage = false, allowPreset =
 }
 
 const rateLimitBuckets = new Map();
+function pruneRateLimitBuckets(now, windowMs) {
+  if (rateLimitBuckets.size <= 3000) return;
+  for (const [k, arr] of rateLimitBuckets.entries()) {
+    const fresh = arr.filter((t) => now - t <= windowMs);
+    if (!fresh.length) rateLimitBuckets.delete(k);
+    else rateLimitBuckets.set(k, fresh);
+  }
+}
+
 function checkRateLimit(bucketKey, maxHits = 20, windowMs = 120000) {
   const now = Date.now();
-  if (rateLimitBuckets.size > 3000) {
-    for (const [k, arr] of rateLimitBuckets.entries()) {
-      const fresh = arr.filter((t) => now - t <= windowMs);
-      if (!fresh.length) rateLimitBuckets.delete(k);
-      else rateLimitBuckets.set(k, fresh);
-    }
-  }
+  pruneRateLimitBuckets(now, windowMs);
   const prev = (rateLimitBuckets.get(bucketKey) || []).filter((t) => now - t <= windowMs);
   if (prev.length >= maxHits) {
     const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - prev[0])) / 1000));
@@ -272,6 +354,44 @@ function checkRateLimit(bucketKey, maxHits = 20, windowMs = 120000) {
   prev.push(now);
   rateLimitBuckets.set(bucketKey, prev);
   return { allowed: true, retryAfterSec: 0 };
+}
+
+function peekRateLimit(bucketKey, maxHits = 5, windowMs = 180000) {
+  const now = Date.now();
+  const prev = (rateLimitBuckets.get(bucketKey) || []).filter((t) => now - t <= windowMs);
+  if (prev.length > 0) rateLimitBuckets.set(bucketKey, prev);
+  else rateLimitBuckets.delete(bucketKey);
+  if (prev.length >= maxHits) {
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - prev[0])) / 1000));
+    return { allowed: false, retryAfterSec, count: prev.length };
+  }
+  return { allowed: true, retryAfterSec: 0, count: prev.length };
+}
+
+function recordRateLimitHit(bucketKey, windowMs = 180000) {
+  const now = Date.now();
+  pruneRateLimitBuckets(now, windowMs);
+  const prev = (rateLimitBuckets.get(bucketKey) || []).filter((t) => now - t <= windowMs);
+  prev.push(now);
+  rateLimitBuckets.set(bucketKey, prev);
+  return prev.length;
+}
+
+function clearRateLimitBucket(bucketKey) {
+  rateLimitBuckets.delete(bucketKey);
+}
+
+function getMessageHistoryLimitForEntry(entry) {
+  if (!entry) return 5;
+  if (entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email)) {
+    return 500;
+  }
+  if (entry.isGuest || entry.role === 'guest') {
+    return 5;
+  }
+  const power = Number(db.getRankPower(entry.role)) || 2;
+  const level = Math.max(1, Math.min(14, power - 1));
+  return Math.max(10, Math.min(75, (level + 1) * 5));
 }
 
 function textContainsMemberName(text, memberName) {
@@ -875,9 +995,30 @@ function resolveAuthFromRequest(req, tokenOverride = '') {
   return user;
 }
 
-async function resolveAuthFromRequestAsync(req, tokenOverride = '') {
-  const syncUser = resolveAuthFromRequest(req, tokenOverride);
-  if (syncUser) return syncUser;
+async function resolveAuthUserFromTokenAsync(token, telemetry = {}, outMeta = null, { forceFreshDb = false } = {}) {
+  const cleanToken = String(token || '').trim();
+  const payload = verifyToken(cleanToken);
+  if (!payload) return null;
+  if (payload.sid) {
+    await db.ensureSessionLoadedById(payload.sid);
+  }
+  if (!payload.isGuest && payload.userId) {
+    let row = forceFreshDb
+      ? await db.refreshUserFromDb(payload.userId)
+      : await db.ensureUserLoadedById(payload.userId);
+    if (!row && payload.email) {
+      row = await db.ensureUserLoadedByEmail(payload.email);
+    }
+    if (!row) return null;
+  }
+  return resolveAuthUserFromToken(cleanToken, telemetry, outMeta);
+}
+
+async function resolveAuthFromRequestAsync(req, tokenOverride = '', { forceFreshDb = false } = {}) {
+  if (!forceFreshDb) {
+    const syncUser = resolveAuthFromRequest(req, tokenOverride);
+    if (syncUser) return syncUser;
+  }
 
   const auth = req.headers.authorization || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -886,25 +1027,21 @@ async function resolveAuthFromRequestAsync(req, tokenOverride = '') {
   if (!payload) return null;
 
   const telemetry = getClientTelemetry(req);
-  if (payload.sid) {
-    await db.ensureSessionLoadedById(payload.sid);
-  }
-  if (!payload.isGuest && payload.userId) {
-    let row = await db.ensureUserLoadedById(payload.userId);
-    if (!row && payload.email) {
-      row = await db.ensureUserLoadedByEmail(payload.email);
-    }
-    if (!row) return null;
-  }
-  const recovered = resolveAuthUserFromToken(token, telemetry, (() => {
-    const meta = {};
-    return meta;
-  })());
+  const meta = {};
+  const recovered = await resolveAuthUserFromTokenAsync(token, telemetry, meta, { forceFreshDb });
   if (recovered && !recovered.banned) {
-    req._authTokenPayload = payload;
-    req._authRawToken = token;
+    req._authTokenPayload = meta.payload || payload;
+    req._authRawToken = meta.rawToken || token;
   }
   return recovered;
+}
+
+async function refreshReqAuthUserFromDb(req) {
+  const fresh = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
+  if (fresh && !fresh.banned) {
+    req.authUser = fresh;
+  }
+  return fresh;
 }
 
 async function requireAuth(req, res, next) {
@@ -944,7 +1081,7 @@ async function requireRegistered(req, res, next) {
 
 async function requirePanelAccess(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req);
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
     if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
       return res.status(403).json({ error: 'لوحة التحكم الشاملة مخصصة لصاحب الموقع (المستوى 15) فقط.' });
     }
@@ -955,32 +1092,44 @@ async function requirePanelAccess(req, res, next) {
   }
 }
 
-function requirePanelAccessForScript(req, res, next) {
-  const qToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
-  const u = resolveAuthFromRequest(req, qToken);
-  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
-    return res.status(403).type('application/javascript; charset=utf-8').send('/* 403 Forbidden: Site Owner Access Required */\n');
+async function requirePanelAccessForScript(req, res, next) {
+  try {
+    const qToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+    const u = await resolveAuthFromRequestAsync(req, qToken, { forceFreshDb: true });
+    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+      return res.status(403).type('application/javascript; charset=utf-8').send('/* 403 Forbidden: Site Owner Access Required */\n');
+    }
+    req.authUser = u;
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  req.authUser = u;
-  return next();
 }
 
-function requireAdsAccess(req, res, next) {
-  const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
-    return res.status(403).json({ error: 'إدارة الإعلانات مخصصة لصاحب الموقع فقط.' });
+async function requireAdsAccess(req, res, next) {
+  try {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
+    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+      return res.status(403).json({ error: 'إدارة الإعلانات مخصصة لصاحب الموقع فقط.' });
+    }
+    req.authUser = u;
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  req.authUser = u;
-  return next();
 }
 
-function requireBotAccess(req, res, next) {
-  const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
-    return res.status(403).json({ error: 'إدارة البوت مخصصة لصاحب الموقع فقط.' });
+async function requireBotAccess(req, res, next) {
+  try {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
+    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+      return res.status(403).json({ error: 'إدارة البوت مخصصة لصاحب الموقع فقط.' });
+    }
+    req.authUser = u;
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  req.authUser = u;
-  return next();
 }
 
 app.get('/admin', (_req, res) => {
@@ -992,26 +1141,34 @@ app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
   return res.sendFile(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 });
 
-function requireOwner(req, res, next) {
-  const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.role !== 'site_owner') {
-    return res.status(403).json({ error: 'هذه الصلاحية مخصصة لصاحب الموقع فقط.' });
+async function requireOwner(req, res, next) {
+  try {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
+    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+      return res.status(403).json({ error: 'هذه الصلاحية مخصصة لصاحب الموقع فقط.' });
+    }
+    req.authUser = u;
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  req.authUser = u;
-  return next();
 }
 
-function requireBankAccess(req, res, next) {
-  const u = resolveAuthFromRequest(req);
-  if (!u || u.isGuest || u.role !== 'site_owner') {
-    return res.status(403).json({ error: 'بنك المالك مخصص لصاحب الموقع فقط.' });
+async function requireBankAccess(req, res, next) {
+  try {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
+    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+      return res.status(403).json({ error: 'بنك المالك مخصص لصاحب الموقع فقط.' });
+    }
+    req.authUser = u;
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  req.authUser = u;
-  return next();
 }
 
 // ==========================================
-// MULTER UPLOADS (PRESERVE GIF / WEBP ANIMATIONS 100%)
+// MULTER UPLOADS (STRICT MIME + MAGIC-BYTE VALIDATION)
 // ==========================================
 const MIME_TO_EXT = {
   'image/gif': '.gif',
@@ -1020,24 +1177,65 @@ const MIME_TO_EXT = {
   'image/apng': '.png',
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
-  'image/svg+xml': '.svg',
   'audio/webm': '.webm',
   'audio/ogg': '.ogg',
   'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
   'audio/mp4': '.m4a',
-  'audio/wav': '.wav'
+  'audio/x-m4a': '.m4a',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/aac': '.aac'
 };
 
+const ALLOWED_IMAGE_MIMES = new Set(['image/gif', 'image/webp', 'image/png', 'image/apng', 'image/jpeg', 'image/jpg']);
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/webm',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/aac'
+]);
+
+async function validateUploadedFileBinary(file, expectedKind = 'image') {
+  if (!file || !file.path) return { ok: false, error: 'لم يتم استلام الملف.' };
+  try {
+    const stat = await fs.promises.stat(file.path);
+    if (!stat || stat.size <= 0) {
+      fs.promises.unlink(file.path).catch(() => {});
+      return { ok: false, error: 'الملف المرفوع فارغ.' };
+    }
+    const readLen = Math.min(stat.size, 8192);
+    const fd = await fs.promises.open(file.path, 'r');
+    const buf = Buffer.alloc(readLen);
+    try {
+      await fd.read(buf, 0, readLen, 0);
+    } finally {
+      await fd.close();
+    }
+    const check = inspectBinaryMagic(buf, expectedKind);
+    if (!check.ok) {
+      fs.promises.unlink(file.path).catch(() => {});
+      return { ok: false, error: check.error };
+    }
+    return check;
+  } catch {
+    if (file.path) fs.promises.unlink(file.path).catch(() => {});
+    return { ok: false, error: 'تعذر فحص الملف المرفوع.' };
+  }
+}
+
 function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
+  const allowedSet = allowedPrefix === 'audio/' ? ALLOWED_AUDIO_MIMES : ALLOWED_IMAGE_MIMES;
   const storage = multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, path.join(UPLOAD_ROOT, subdir)),
     filename: (_req, file, cb) => {
-      const mime = String(file.mimetype || '').toLowerCase();
-      const mimeExt = MIME_TO_EXT[mime] || '';
-      const origExt = path.extname(file.originalname || '').toLowerCase();
-      const ext = mime === 'image/gif' || mime === 'image/webp' || mime === 'image/svg+xml'
-        ? mimeExt
-        : (origExt && /^[.a-z0-9]{2,8}$/.test(origExt) ? origExt : mimeExt || (allowedPrefix === 'audio/' ? '.webm' : '.png'));
+      const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+      const ext = MIME_TO_EXT[mime] || (allowedPrefix === 'audio/' ? '.mp3' : '.png');
       cb(null, `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
     }
   });
@@ -1045,8 +1243,13 @@ function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
     storage,
     limits: { fileSize: maxBytes },
     fileFilter: (_req, file, cb) => {
-      if (file.mimetype && file.mimetype.startsWith(allowedPrefix)) cb(null, true);
-      else cb(new Error('نوع الملف غير مدعوم.'));
+      const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+      const origName = String(file.originalname || '').trim();
+      if (FORBIDDEN_UPLOAD_EXT_RE.test(origName)) {
+        return cb(new Error('امتداد الملف غير مسموح أو محظور أمنياً.'));
+      }
+      if (allowedSet.has(mime)) return cb(null, true);
+      return cb(new Error(allowedPrefix === 'audio/' ? 'يُسمح فقط برفع ملفات صوتية (MP3 / Audio) صالحة.' : 'يُسمح فقط برفع صور صالحة (PNG / JPG / GIF / WebP).'));
     }
   });
 }
@@ -2126,11 +2329,9 @@ app.post('/api/auth/firebase', async (req, res) => {
 
     const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
     const isSup = db.isSupremeOwnerEmail(cleanEmail);
-    if (!isSup) {
-      const rl = checkRateLimit(`auth_fb:${ip}:${deviceId || 'nodev'}`, 20, 120000);
-      if (!rl.allowed) {
-        return res.status(429).json({ error: `محاولات دخول متكررة. حاول بعد ${rl.retryAfterSec} ثانية.` });
-      }
+    const rl = checkRateLimit(`auth_fb:${ip}:${deviceId || 'nodev'}`, 20, 120000);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: `محاولات دخول متكررة. حاول بعد ${rl.retryAfterSec} ثانية.` });
     }
 
     let row = (fuid && db.findUserByFirebaseUid(fuid)) || (cleanEmail ? db.findUserByIdentifier(cleanEmail) : null);
@@ -2316,24 +2517,33 @@ app.post('/api/login', async (req, res) => {
     }
 
     const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
-    const preRow = db.findUserByIdentifier(cleanId);
-    const isSupAttempt = db.isSupremeOwnerEmail(cleanId) || (preRow && db.isSupremeOwnerEmail(preRow.email));
-    if (!isSupAttempt) {
-      const rl = checkRateLimit(`login:${ip}:${deviceId || 'nodev'}`, 18, 120000);
-      if (!rl.allowed) {
-        return res.status(429).json({ error: `محاولات تسجيل دخول متكررة. حاول بعد ${rl.retryAfterSec} ثانية.` });
-      }
+    const failIpKey = `login_fail_ip:${ip}:${deviceId || 'nodev'}`;
+    const failIdKey = `login_fail_id:${cleanId.toLowerCase()}`;
+    const ipFailCheck = peekRateLimit(failIpKey, 5, 180000);
+    const idFailCheck = peekRateLimit(failIdKey, 5, 180000);
+    if (!ipFailCheck.allowed || !idFailCheck.allowed) {
+      const waitSec = Math.max(ipFailCheck.retryAfterSec || 0, idFailCheck.retryAfterSec || 0, 1);
+      return res.status(429).json({
+        error: `تم تجاوز الحد الأقصى لمحاولات الدخول الفاشلة. يرجى الانتظار ${waitSec} ثانية قبل المحاولة مجدداً.`
+      });
     }
 
-    const row = preRow;
+    const row = db.findUserByIdentifier(cleanId);
     if (!row) {
+      recordRateLimitHit(failIpKey, 180000);
+      recordRateLimitHit(failIdKey, 180000);
       return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
 
     const ok = await bcrypt.compare(cleanPass, row.password_hash);
     if (!ok) {
+      recordRateLimitHit(failIpKey, 180000);
+      recordRateLimitHit(failIdKey, 180000);
       return res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
     }
+
+    clearRateLimitBucket(failIpKey);
+    clearRateLimitBucket(failIdKey);
 
     if (db.isSupremeOwnerEmail(row.email)) {
       db.ensureSupremeOwnerAccount(row.id);
@@ -2584,7 +2794,9 @@ app.post('/api/upload/avatar', requireRegistered, (req, res, next) => {
   return next();
 }, uploadAvatar.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
-  if ((await isUploadedGifFile(req.file)) && !canUserUploadAnimatedGif(req.authUser)) {
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  if ((binChk.isGif || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
   }
@@ -2602,7 +2814,9 @@ app.post('/api/upload/cover', requireRegistered, (req, res, next) => {
   return next();
 }, uploadCover.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الغلاف.' });
-  if ((await isUploadedGifFile(req.file)) && !canUserUploadAnimatedGif(req.authUser)) {
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  if ((binChk.isGif || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
   }
@@ -2652,6 +2866,8 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
   return next();
 }, uploadImage.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/images/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2659,7 +2875,7 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
     if (buf.length > 0) {
       const mediaId = `chatimg_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/jpeg',
+        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
         dataBase64: buf.toString('base64'),
         kind: 'chat_image',
         userId: req.authUser.userId || null
@@ -2687,6 +2903,8 @@ app.post('/api/upload/audio', requireAuth, (req, res, next) => {
   return next();
 }, uploadAudio.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'audio');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/audio/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2694,7 +2912,7 @@ app.post('/api/upload/audio', requireAuth, (req, res, next) => {
     if (buf.length > 0) {
       const mediaId = `chataudio_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'audio/webm',
+        mimeType: binChk.mime || req.file.mimetype || 'audio/webm',
         dataBase64: buf.toString('base64'),
         kind: 'chat_audio',
         userId: req.authUser.userId || null
@@ -2712,19 +2930,28 @@ app.post('/api/upload/audio', requireAuth, (req, res, next) => {
   return res.json({ url: finalUrl, savedInFirebase });
 });
 
-app.post('/api/upload/wallpaper', requireRegistered, (req, res, next) => {
-  const u = req.authUser;
-  const canAny =
-    u.role === 'site_owner' ||
-    canDo(u.role, 'manage_rooms') ||
-    canDo(u.role, 'access_panel') ||
-    db.getAllRooms().some((r) => db.isRoomManager(r.id, u.userId, u.role) || db.hasRoomOwnerPermission(r.id, u.userId, u.role, 'style_bg'));
-  if (!canAny) {
-    return res.status(403).json({ error: 'تغيير خلفية الغرفة متاح للمالك وملاك ومشرفي الغرف المصرح لهم فقط.' });
+app.post('/api/upload/wallpaper', requireRegistered, async (req, res, next) => {
+  try {
+    const u = await refreshReqAuthUserFromDb(req);
+    if (!u || u.banned || u.isGuest) {
+      return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+    }
+    const canAny =
+      u.role === 'site_owner' ||
+      canDo(u.role, 'manage_rooms') ||
+      canDo(u.role, 'access_panel') ||
+      db.getAllRooms().some((r) => db.isRoomManager(r.id, u.userId, u.role) || db.hasRoomOwnerPermission(r.id, u.userId, u.role, 'style_bg'));
+    if (!canAny) {
+      return res.status(403).json({ error: 'تغيير خلفية الغرفة متاح للمالك وملاك ومشرفي الغرف المصرح لهم فقط.' });
+    }
+    return next();
+  } catch (err) {
+    return next(err);
   }
-  return next();
 }, uploadWallpaper.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة خلفية.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/wallpapers/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2732,7 +2959,7 @@ app.post('/api/upload/wallpaper', requireRegistered, (req, res, next) => {
     if (buf.length > 0) {
       const mediaId = `wallpaper_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/jpeg',
+        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
         dataBase64: buf.toString('base64'),
         kind: 'wallpaper',
         userId: req.authUser.userId
@@ -2752,9 +2979,11 @@ app.post('/api/upload/wallpaper', requireRegistered, (req, res, next) => {
 
 app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة إيموجي.' });
-  const mime = String(req.file.mimetype || 'image/png').toLowerCase();
-  const ext = MIME_TO_EXT[mime] || path.extname(req.file.filename || '') || '.png';
-  const isAnimated = mime === 'image/gif' || mime === 'image/webp' || mime === 'image/svg+xml' || /\.(gif|webp|svg)$/i.test(ext);
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  const mime = String(binChk.mime || req.file.mimetype || 'image/png').toLowerCase();
+  const ext = binChk.ext || MIME_TO_EXT[mime] || '.png';
+  const isAnimated = mime === 'image/gif' || mime === 'image/webp' || /\.(gif|webp)$/i.test(ext);
   const fallbackUrl = `/uploads/emojis/${req.file.filename}`;
   let finalUrl = fallbackUrl;
   let savedInFirebase = false;
@@ -2783,7 +3012,9 @@ app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), as
 
 app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
-  const isGif = await isUploadedGifFile(req.file);
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  const isGif = binChk.isGif || (await isUploadedGifFile(req.file));
   if (isGif && (req.file.size || 0) > Math.round(2.5 * 1024 * 1024)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(400).json({ error: 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.' });
@@ -2796,7 +3027,7 @@ app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (r
     if (buf.length > 0) {
       const mediaId = `frame_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/png',
+        mimeType: binChk.mime || req.file.mimetype || 'image/png',
         dataBase64: buf.toString('base64'),
         kind: 'frame',
         userId: req.authUser.userId
@@ -2832,12 +3063,9 @@ app.post('/api/upload/profile-music', requireRegistered, (req, res, next) => {
   });
 }, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
-  const mime = String(req.file.mimetype || '').toLowerCase();
-  const origName = String(req.file.originalname || '').toLowerCase();
-  if (!mime.startsWith('audio/') && !origName.endsWith('.mp3')) {
-    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'يُسمح فقط برفع ملفات صوتية بصيغة MP3 أو Audio.' });
-  }
+  const binChk = await validateUploadedFileBinary(req.file, 'audio');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  const mime = String(binChk.mime || req.file.mimetype || 'audio/mpeg').toLowerCase();
   if ((req.file.size || 0) > 2 * 1024 * 1024) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(400).json({ error: 'الحد الأقصى لحجم أغنية البروفايل هو 2 ميجابايت.' });
@@ -2888,6 +3116,8 @@ app.delete('/api/profile/music', requireRegistered, async (req, res) => {
 
 app.post('/api/upload/rank-icon', requirePanelAccess, uploadRankIcon.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق أيقونة رتبة.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/rank_icons/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2895,7 +3125,7 @@ app.post('/api/upload/rank-icon', requirePanelAccess, uploadRankIcon.single('fil
     if (buf.length > 0) {
       const mediaId = `rank_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/png',
+        mimeType: binChk.mime || req.file.mimetype || 'image/png',
         dataBase64: buf.toString('base64'),
         kind: 'rank_icon',
         userId: req.authUser.userId
@@ -2918,6 +3148,8 @@ app.post('/api/upload/site-logo', requirePanelAccess, uploadAvatar.single('file'
     return res.status(403).json({ error: 'صلاحية تعديل الشعار غير متوفرة.' });
   }
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الشعار.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/avatars/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2925,7 +3157,7 @@ app.post('/api/upload/site-logo', requirePanelAccess, uploadAvatar.single('file'
     if (buf.length > 0) {
       const mediaId = `logo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/png',
+        mimeType: binChk.mime || req.file.mimetype || 'image/png',
         dataBase64: buf.toString('base64'),
         kind: 'logo',
         userId: req.authUser.userId
@@ -2943,11 +3175,23 @@ app.post('/api/upload/site-logo', requirePanelAccess, uploadAvatar.single('file'
   return res.json({ ok: true, url: finalUrl, savedInFirebase });
 });
 
-app.post('/api/upload/news', requireRegistered, uploadNewsImg.single('file'), async (req, res) => {
-  if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'publish_news')) {
-    return res.status(403).json({ error: 'ليست لديك صلاحية نشر الأخبار.' });
+app.post('/api/upload/news', requireRegistered, async (req, res, next) => {
+  try {
+    const fresh = await refreshReqAuthUserFromDb(req);
+    if (!fresh || fresh.banned || fresh.isGuest) {
+      return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+    }
+    if (fresh.role !== 'site_owner' && !canDo(fresh.role, 'publish_news')) {
+      return res.status(403).json({ error: 'ليست لديك صلاحية نشر الأخبار.' });
+    }
+    return next();
+  } catch (err) {
+    return next(err);
   }
+}, uploadNewsImg.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الخبر.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   let finalUrl = `/uploads/news/${req.file.filename}`;
   let savedInFirebase = false;
   try {
@@ -2955,7 +3199,7 @@ app.post('/api/upload/news', requireRegistered, uploadNewsImg.single('file'), as
     if (buf.length > 0) {
       const mediaId = `news_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/jpeg',
+        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
         dataBase64: buf.toString('base64'),
         kind: 'news',
         userId: req.authUser.userId
@@ -2975,6 +3219,8 @@ app.post('/api/upload/news', requireRegistered, uploadNewsImg.single('file'), as
 
 app.post('/api/upload/bot-avatar', requireBotAccess, uploadAvatar.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
+  const binChk = await validateUploadedFileBinary(req.file, 'image');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   const fallbackUrl = `/uploads/avatars/${req.file.filename}`;
   let finalUrl = fallbackUrl;
   let savedInFirebase = false;
@@ -2983,7 +3229,7 @@ app.post('/api/upload/bot-avatar', requireBotAccess, uploadAvatar.single('file')
     if (buf.length > 0) {
       const mediaId = `bot_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/jpeg',
+        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
         dataBase64: buf.toString('base64'),
         kind: 'bot_avatar',
         userId: req.authUser.userId
@@ -3654,7 +3900,11 @@ app.get('/api/news', (_req, res) => {
 });
 
 app.post('/api/news', requireRegistered, async (req, res) => {
-  if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'publish_news')) {
+  const fresh = await refreshReqAuthUserFromDb(req);
+  if (!fresh || fresh.banned || fresh.isGuest) {
+    return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
+  if (fresh.role !== 'site_owner' && !canDo(fresh.role, 'publish_news')) {
     return res.status(403).json({ error: 'ليست لديك صلاحية نشر الأخبار.' });
   }
   const { title, content, imageUrl } = req.body || {};
@@ -3666,9 +3916,9 @@ app.post('/api/news', requireRegistered, async (req, res) => {
     title,
     content,
     imageUrl,
-    authorKey: req.authUser.key,
-    authorName: req.authUser.name,
-    authorRole: req.authUser.role
+    authorKey: fresh.key,
+    authorName: fresh.name,
+    authorRole: fresh.role
   });
   if (result.error) return res.status(400).json({ error: result.error });
 
@@ -3684,10 +3934,14 @@ app.post('/api/news', requireRegistered, async (req, res) => {
 });
 
 app.delete('/api/news/:id', requireRegistered, async (req, res) => {
+  const fresh = await refreshReqAuthUserFromDb(req);
+  if (!fresh || fresh.banned || fresh.isGuest) {
+    return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   if (
-    req.authUser.role !== 'site_owner' &&
-    !canDo(req.authUser.role, 'publish_news') &&
-    !canDo(req.authUser.role, 'access_panel')
+    fresh.role !== 'site_owner' &&
+    !canDo(fresh.role, 'publish_news') &&
+    !canDo(fresh.role, 'access_panel')
   ) {
     return res.status(403).json({ error: 'صلاحية حذف الأخبار غير متوفرة.' });
   }
@@ -3886,7 +4140,7 @@ app.delete('/api/wall/:id', requireAuth, async (req, res) => {
 });
 
 app.post('/api/reports', requireAuth, async (req, res) => {
-  if (!checkRateLimit(`report:${req.authUser.key}`, 8, 60000)) {
+  if (!checkRateLimit(`report:${req.authUser.key}`, 8, 60000).allowed) {
     return res.status(429).json({ error: 'تم إرسال عدة بلاغات مؤخراً؛ انتظر دقيقة ثم حاول مجدداً.' });
   }
   const targetName = db.sanitizePlainText(String(req.body?.targetName || '').trim(), 40);
@@ -3988,7 +4242,13 @@ app.get('/api/leaderboards', (_req, res) => {
 });
 
 // Reconnect catch-up endpoint for missed room messages without duplicate flicker
-app.get('/api/rooms/:id/messages', requireAuth, (req, res) => {
+app.get('/api/rooms/:id/messages', requireAuth, async (req, res) => {
+  if (!req.authUser.isGuest) {
+    const fresh = await refreshReqAuthUserFromDb(req);
+    if (!fresh || fresh.banned) {
+      return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+    }
+  }
   const roomId = String(req.params.id || '').trim();
   const rm = db.getRoomById(roomId);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
@@ -4000,7 +4260,11 @@ app.get('/api/rooms/:id/messages', requireAuth, (req, res) => {
     return res.status(403).json({ error: 'لا تملك صلاحية عرض رسائل هذه الغرفة.' });
   }
   const afterMs = Math.max(0, Number(req.query?.after) || 0);
-  const limit = Math.max(1, Math.min(150, Number(req.query?.limit) || 100));
+  const maxAllowed = getMessageHistoryLimitForEntry(req.authUser);
+  const requestedLimit = Number(req.query?.limit);
+  const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+    ? Math.max(1, Math.min(maxAllowed, Math.floor(requestedLimit)))
+    : maxAllowed;
   const messages = afterMs > 0
     ? db.getRoomMessagesAfter(roomId, afterMs, limit, req.authUser.key)
     : db.getRoomMessages(roomId, limit, req.authUser.key);
@@ -4504,6 +4768,10 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
 });
 
 app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
+  const fresh = await refreshReqAuthUserFromDb(req);
+  if (!fresh || fresh.banned || fresh.isGuest) {
+    return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   const rm = db.getRoomById(req.params.id);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const isFullRoomAdmin = req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'manage_rooms');
@@ -4549,6 +4817,10 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
 });
 
 app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
+  const fresh = await refreshReqAuthUserFromDb(req);
+  if (!fresh || fresh.banned || fresh.isGuest) {
+    return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   const rm = db.getRoomById(req.params.id);
   if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const isFullRoomAdmin = req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'manage_rooms');
@@ -4767,13 +5039,15 @@ app.post('/api/admin/users/:id/media', requireOwner, uploadAvatar.single('file')
     }
     nextMediaUrl = '';
   } else if (req.file) {
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
     let finalUrl = `/uploads/avatars/${req.file.filename}`;
     try {
       const buf = await fs.promises.readFile(req.file.path);
       if (buf.length > 0) {
         const mediaId = `${kind}_${target.id}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         const ok = await db.saveProfileMedia(mediaId, {
-          mimeType: req.file.mimetype || 'image/jpeg',
+          mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
           dataBase64: buf.toString('base64'),
           kind,
           userId: target.id
@@ -6980,18 +7254,30 @@ async function getPresenceOrAuthEntry(targetId, roomIdHint = null) {
   // Support Express request objects passed directly by /api/mod/* endpoints
   if (typeof targetId === 'object' && (targetId.authUser || targetId.headers || targetId.body)) {
     const reqObj = targetId;
-    let authUser = reqObj.authUser || await resolveAuthFromRequestAsync(reqObj);
+    let authUser = await resolveAuthFromRequestAsync(reqObj, '', { forceFreshDb: true });
     if (!authUser || authUser.banned) return null;
     if (!authUser.isGuest && authUser.userId) {
-      const freshRow = db.findUserById(authUser.userId) || await db.ensureUserLoadedById(authUser.userId);
-      if (freshRow) {
-        if (db.isSupremeOwnerEmail(freshRow.email)) {
-          db.ensureSupremeOwnerAccount(freshRow.id);
-        }
-        const refreshedRow = db.findUserById(freshRow.id) || freshRow;
-        authUser = mapUserRow(refreshedRow);
-        reqObj.authUser = authUser;
+      const freshRow = await db.refreshUserFromDb(authUser.userId);
+      if (!freshRow) return null;
+      if (db.isSupremeOwnerEmail(freshRow.email)) {
+        db.ensureSupremeOwnerAccount(freshRow.id);
       }
+      const refreshedRow = db.findUserById(freshRow.id) || freshRow;
+      if (!db.isSupremeOwnerEmail(refreshedRow.email) && refreshedRow.role !== 'site_owner') {
+        const telemetry = getClientTelemetry(reqObj);
+        const ban = db.isTargetBanned({
+          targetKey: `user:${refreshedRow.id}`,
+          email: refreshedRow.email,
+          ipAddress: telemetry.ip,
+          deviceId: telemetry.deviceId,
+          fingerprint: telemetry.fingerprint
+        });
+        if (ban || refreshedRow.isBanned === true || refreshedRow.is_banned === 1) {
+          return null;
+        }
+      }
+      authUser = mapUserRow(refreshedRow);
+      reqObj.authUser = authUser;
     }
     const hint = roomIdHint || reqObj.body?.roomId || reqObj.query?.roomId || null;
     const entry = resolveOnlineSessionFromRequest(reqObj, hint);
@@ -7018,13 +7304,13 @@ async function getPresenceOrAuthEntry(targetId, roomIdHint = null) {
     const uid = Number(rawStr);
     if (Number.isFinite(uid) && uid > 0) {
       resolvedKey = `user:${uid}`;
-      userRow = db.findUserById(uid) || await db.ensureUserLoadedById(uid);
+      userRow = await db.refreshUserFromDb(uid);
     }
   } else if (rawStr.startsWith('user:')) {
     const uid = Number(rawStr.slice(5));
     if (Number.isFinite(uid) && uid > 0) {
       resolvedKey = `user:${uid}`;
-      userRow = db.findUserById(uid) || await db.ensureUserLoadedById(uid);
+      userRow = await db.refreshUserFromDb(uid);
     }
   } else if (rawStr.startsWith('guest:')) {
     resolvedKey = rawStr;
@@ -7033,6 +7319,7 @@ async function getPresenceOrAuthEntry(targetId, roomIdHint = null) {
     userRow = db.findUserByIdentifier(rawStr) || (rawStr.includes('@') ? await db.ensureUserLoadedByEmail(rawStr) : null);
     if (userRow?.id) {
       resolvedKey = `user:${userRow.id}`;
+      userRow = (await db.refreshUserFromDb(userRow.id)) || userRow;
     }
   }
 
@@ -7264,7 +7551,8 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
     triggerWelcomeBotOnRoomJoin(entry, pubRoom);
   }
 
-  const messages = db.getRoomMessages(targetRoomId, 100, entry.key);
+  const msgLimit = getMessageHistoryLimitForEntry(entry);
+  const messages = db.getRoomMessages(targetRoomId, msgLimit, entry.key);
 
   return {
     room: pubRoom,
@@ -7436,7 +7724,7 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
   }
   const updatedMessages = [];
   if (recentUpdatedMsgLog.size > 0) {
-    const roomMsgsNow = db.getRoomMessages(roomId, 120, entry.key);
+    const roomMsgsNow = db.getRoomMessages(roomId, Math.max(150, getMessageHistoryLimitForEntry(entry)), entry.key);
     for (const [mid, ts] of recentUpdatedMsgLog.entries()) {
       if (nowMs - ts <= 45000) {
         const found = roomMsgsNow.find((m) => String(m.id) === mid || String(m.doc_id) === mid);
@@ -7456,7 +7744,7 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
     roomUsers: getRoomUsersList(roomId, viewerIsOwner),
     mics: getPublicMicSlots(roomId),
-    messages: req.body?.includeMessages ? db.getRoomMessages(roomId, 80, entry.key) : undefined,
+    messages: req.body?.includeMessages ? db.getRoomMessages(roomId, getMessageHistoryLimitForEntry(entry), entry.key) : undefined,
     deletedMsgIds,
     updatedMessages,
     activeMute: buildSanitizedMutePayload(activeMute, roomId),
@@ -7548,6 +7836,12 @@ async function processIncomingChatMessage(entry, payload = {}) {
       error: `تم كتمك مؤقتاً لمدة: ${formatMuteDurationArabic(mins)}`,
       extra: { activeMute: buildSanitizedMutePayload(mute, targetRoomId) }
     };
+  }
+
+  // Strict per-user flood protection: maximum 2 messages per second
+  const secRl = checkRateLimit(`msg_sec:${entry.key}`, 2, 1000);
+  if (!secRl.allowed) {
+    return { status: 429, error: 'تم تجاوز الحد المسموح: بحد أقصى رسالتان في الثانية الواحدة.' };
   }
 
   if (entry.role !== 'site_owner') {
@@ -7978,7 +8272,7 @@ app.post('/api/chat/messages', requireAuth, async (req, res) => {
 
 app.post('/api/chat/messages/:id/react', requireAuth, async (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req);
-  if (!checkRateLimit(`react:${entry.key}`, 35, 10000)) {
+  if (!checkRateLimit(`react:${entry.key}`, 35, 10000).allowed) {
     return res.status(429).json({ error: 'تم التفاعل بسرعة كبيرة، انتظر ثوانٍ قليلة.' });
   }
   const msgId = String(req.params.id || '').trim();
@@ -7994,6 +8288,10 @@ app.post('/api/chat/messages/:id/react', requireAuth, async (req, res) => {
 });
 
 app.delete('/api/chat/messages/:id', requireAuth, async (req, res) => {
+  if (!req.authUser.isGuest) {
+    const fresh = await refreshReqAuthUserFromDb(req);
+    if (!fresh || fresh.banned) return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   const entry = resolveOnlineSessionFromRequest(req);
   const msgId = String(req.params.id || '').trim();
   const roomId = String(req.query?.roomId || entry.roomId || '').trim();
@@ -8146,6 +8444,10 @@ app.post('/api/chat/mics/self-mute', requireAuth, (req, res) => {
 });
 
 app.post('/api/chat/mics/admin-mute', requireAuth, async (req, res) => {
+  if (!req.authUser.isGuest) {
+    const fresh = await refreshReqAuthUserFromDb(req);
+    if (!fresh || fresh.banned) return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.status(400).json({ error: 'الغرفة مطلوبة.' });
@@ -8178,6 +8480,10 @@ app.post('/api/chat/mics/admin-mute', requireAuth, async (req, res) => {
 });
 
 app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
+  if (!req.authUser.isGuest) {
+    const fresh = await refreshReqAuthUserFromDb(req);
+    if (!fresh || fresh.banned) return res.status(403).json({ error: 'جلسة غير صالحة أو محظورة.' });
+  }
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.status(400).json({ error: 'الغرفة مطلوبة.' });
@@ -9169,22 +9475,62 @@ io = new SocketIOServer(server, {
   pingTimeout: 20000
 });
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   try {
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
     const telemetry = getClientTelemetry(socket);
-    const user = resolveAuthUserFromToken(token, telemetry);
+    const meta = {};
+    const user = await resolveAuthUserFromTokenAsync(token, telemetry, meta, { forceFreshDb: true });
     if (!user) return next(new Error('AUTH_REQUIRED'));
     if (user.banned) return next(new Error('BANNED'));
     socket.authUser = user;
+    socket._authToken = token;
     socket.clientTelemetry = telemetry;
     return next();
   } catch {
     return next(new Error('AUTH_ERROR'));
   }
 });
+
+async function refreshSocketLiveEntry(socket, userKey, fallbackRoomId = '') {
+  const authToken = String(socket._authToken || '').trim();
+  let curAuth = socket.authUser;
+  if (authToken) {
+    const verified = await resolveAuthUserFromTokenAsync(
+      authToken,
+      socket.clientTelemetry || {},
+      null,
+      { forceFreshDb: Boolean(curAuth && !curAuth.isGuest) }
+    );
+    if (!verified || verified.banned) return null;
+    curAuth = verified;
+    socket.authUser = verified;
+  } else if (curAuth && !curAuth.isGuest && curAuth.userId) {
+    const row = await db.refreshUserFromDb(curAuth.userId);
+    if (!row) return null;
+    if (!db.isSupremeOwnerEmail(row.email) && row.role !== 'site_owner') {
+      const tel = socket.clientTelemetry || {};
+      const ban = db.isTargetBanned({
+        targetKey: `user:${row.id}`,
+        email: row.email,
+        ipAddress: tel.ip,
+        deviceId: tel.deviceId,
+        fingerprint: tel.fingerprint
+      });
+      if (ban || row.isBanned === true || row.is_banned === 1) return null;
+    }
+    curAuth = mapUserRow(row);
+    socket.authUser = curAuth;
+  }
+  const existing = onlinePresenceMap.get(userKey);
+  if (existing) {
+    Object.assign(existing, curAuth);
+    return existing;
+  }
+  return upsertOnlinePresence(curAuth, socket.clientTelemetry || {}, fallbackRoomId);
+}
 
 io.on('connection', (socket) => {
   const authUser = socket.authUser;
@@ -9237,7 +9583,11 @@ io.on('connection', (socket) => {
         if (typeof ack === 'function') ack({ error: 'الغرفة غير موجودة.' });
         return;
       }
-      const live = onlinePresenceMap.get(userKey) || upsertOnlinePresence(authUser, socket.clientTelemetry || {}, '');
+      const live = await refreshSocketLiveEntry(socket, userKey, '');
+      if (!live) {
+        if (typeof ack === 'function') ack({ error: 'جلسة غير صالحة أو محظورة.' });
+        return;
+      }
       const isOwnerOrMod = live.role === 'site_owner' || canDo(live.role, 'manage_rooms');
       if (!isOwnerOrMod && db.isBannedFromRoom(roomId, live.key)) {
         if (typeof ack === 'function') ack({ error: 'تم حظرك من دخول هذه الغرفة.', roomBanned: true });
@@ -9272,7 +9622,11 @@ io.on('connection', (socket) => {
 
   socket.on('send_message', async (payload = {}, ack) => {
     try {
-      const live = onlinePresenceMap.get(userKey) || upsertOnlinePresence(authUser, socket.clientTelemetry || {}, payload?.roomId || 'general');
+      const live = await refreshSocketLiveEntry(socket, userKey, payload?.roomId || 'general');
+      if (!live) {
+        if (typeof ack === 'function') ack({ error: 'جلسة غير صالحة أو محظورة.', status: 403 });
+        return;
+      }
       const result = await processIncomingChatMessage(live, payload || {});
       if (result.error) {
         if (typeof ack === 'function') ack({ error: result.error, status: result.status, ...(result.extra || {}) });
@@ -9325,8 +9679,9 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('owner_radar_subscribe', (payload = {}, ack) => {
-    const isSup = isViewerSupremeOwner(authUser);
+  socket.on('owner_radar_subscribe', async (payload = {}, ack) => {
+    const live = await refreshSocketLiveEntry(socket, userKey, '');
+    const isSup = live && isViewerSupremeOwner(live);
     if (!isSup) {
       if (typeof ack === 'function') ack({ error: 'صلاحية غير كافية.' });
       return;
