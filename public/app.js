@@ -2279,7 +2279,10 @@
   function applySiteSettings(s, skipMirror = false) {
     if (!s) return;
     state.settings = s;
-    document.title = s.site_name || 'شات الغرف المباشر';
+    const siteTitleName = String(s.site_name || '').trim();
+    document.title = siteTitleName
+      ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
+      : 'شات العرب الاصيل - دردشة كتابية وصوتية مجانية';
     if ($('authSiteName')) $('authSiteName').textContent = s.site_name || 'شات الغرف المباشر';
     if ($('authSiteDesc')) $('authSiteDesc').textContent = s.site_description || '';
     if ($('authWelcomeMsg')) {
