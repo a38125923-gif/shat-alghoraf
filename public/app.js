@@ -5093,8 +5093,8 @@
 
                   <div class="qu-admin-actions-grid">
                     ${canMod ? '<button type="button" class="qu-admin-grid-btn warning" id="quWarnBtn"><i class="fa-solid fa-triangle-exclamation"></i><span>تحذير</span></button>' : ''}
-                    ${canMod ? '<button type="button" class="qu-admin-grid-btn warning" id="quMuteBtn"><i class="fa-solid fa-volume-xmark"></i><span>كتم مؤقت</span></button>' : ''}
-                    ${canMod ? '<button type="button" class="qu-admin-grid-btn info" id="quUnmuteBtn"><i class="fa-solid fa-volume-high"></i><span>فك الكتم</span></button>' : ''}
+                    ${canMuteAction ? '<button type="button" class="qu-admin-grid-btn warning" id="quMuteBtn"><i class="fa-solid fa-volume-xmark"></i><span>كتم مؤقت</span></button>' : ''}
+                    ${canMuteAction ? '<button type="button" class="qu-admin-grid-btn info" id="quUnmuteBtn"><i class="fa-solid fa-volume-high"></i><span>فك الكتم</span></button>' : ''}
                     ${canKick ? '<button type="button" class="qu-admin-grid-btn danger" id="quKickBtn"><i class="fa-solid fa-door-open"></i><span>طرد</span></button>' : ''}
                     ${canMicKick ? `<button type="button" class="qu-admin-grid-btn warning" id="quMicKickBtn" ${targetMicSlot ? '' : 'disabled'}><i class="fa-solid fa-microphone-slash"></i><span>${targetMicSlot ? `إنزال من المايك #${targetMicSlot.slot}` : 'إنزال من المايك'}</span></button>` : ''}
                     ${canRoomBan ? '<button type="button" class="qu-admin-grid-btn danger" id="quRoomBanBtn"><i class="fa-solid fa-door-closed"></i><span>حظر من الغرفة</span></button>' : ''}

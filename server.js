@@ -4810,14 +4810,15 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
   if (!targetKey || db.isProtectedSupremeOwnerKey(targetKey)) {
     return res.status(403).json({ error: 'لا يمكن حظر صاحب الموقع.' });
   }
-  let targetName = targetKey;
-  let targetEmail = '';
-  let targetIp = '';
-  let targetDevice = '';
-  let targetFingerprint = '';
+  const preloadedTarget = targetKey ? await getPresenceOrAuthEntry(targetKey) : null;
+  let targetName = preloadedTarget?.name || targetKey;
+  let targetEmail = preloadedTarget?.email || '';
+  let targetIp = preloadedTarget?.ipAddress || '';
+  let targetDevice = preloadedTarget?.deviceId || '';
+  let targetFingerprint = preloadedTarget?.fingerprint || '';
   if (String(targetKey).startsWith('user:')) {
     const uid = Number(String(targetKey).replace('user:', ''));
-    const row = db.findUserById(uid);
+    const row = db.findUserById(uid) || (Number.isFinite(uid) && uid > 0 ? await db.ensureUserLoadedById(uid) : null);
     if (row) {
       if (db.isSupremeOwnerEmail(row.email) || row.role === 'site_owner') {
         return res.status(403).json({ error: 'حساب صاحب الموقع محمي بالكامل.' });
@@ -4826,23 +4827,24 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
         return res.status(403).json({ error: 'لا يمكنك حظر رتبة أعلى منك أو مساوية لك.' });
       }
       targetName = db.getEffectiveName(row);
-      targetEmail = row.email;
-      targetIp = row.last_ip || '';
-      targetDevice = row.last_device_id || '';
-      targetFingerprint = row.last_fingerprint || '';
+      targetEmail = row.email || targetEmail;
+      targetIp = row.last_ip || targetIp;
+      targetDevice = row.last_device_id || targetDevice;
+      targetFingerprint = row.last_fingerprint || targetFingerprint;
     }
   } else if (String(targetKey).startsWith('guest:')) {
     const g = db.findGuestByKey(targetKey);
     if (g) {
-      targetName = g.name || targetKey;
-      targetIp = g.last_ip || '';
-      targetDevice = g.last_device_id || '';
-      targetFingerprint = g.last_fingerprint || '';
+      targetName = g.name || targetName;
+      targetIp = g.last_ip || targetIp;
+      targetDevice = g.last_device_id || targetDevice;
+      targetFingerprint = g.last_fingerprint || targetFingerprint;
     }
   }
   const live = onlinePresenceMap.get(targetKey);
   if (live) {
     targetName = live.name || targetName;
+    targetEmail = live.email || targetEmail;
     targetIp = live.ipAddress || targetIp;
     targetDevice = live.deviceId || targetDevice;
     targetFingerprint = live.fingerprint || targetFingerprint;
@@ -6949,6 +6951,129 @@ function resolveOnlineSessionFromRequest(req, roomIdHint = null) {
   return entry;
 }
 
+async function getPresenceOrAuthEntry(targetId, roomIdHint = null) {
+  if (!targetId) return null;
+
+  // Support Express request objects passed directly by /api/mod/* endpoints
+  if (typeof targetId === 'object' && (targetId.authUser || targetId.headers || targetId.body)) {
+    const reqObj = targetId;
+    let authUser = reqObj.authUser || await resolveAuthFromRequestAsync(reqObj);
+    if (!authUser || authUser.banned) return null;
+    if (!authUser.isGuest && authUser.userId) {
+      const freshRow = db.findUserById(authUser.userId) || await db.ensureUserLoadedById(authUser.userId);
+      if (freshRow) {
+        if (db.isSupremeOwnerEmail(freshRow.email)) {
+          db.ensureSupremeOwnerAccount(freshRow.id);
+        }
+        const refreshedRow = db.findUserById(freshRow.id) || freshRow;
+        authUser = mapUserRow(refreshedRow);
+        reqObj.authUser = authUser;
+      }
+    }
+    const hint = roomIdHint || reqObj.body?.roomId || reqObj.query?.roomId || null;
+    const entry = resolveOnlineSessionFromRequest(reqObj, hint);
+    if (!entry) return null;
+    return {
+      ...entry,
+      online: onlinePresenceMap.has(entry.key)
+    };
+  }
+
+  // Support target identifiers: 'user:123', 123, 'guest:abc', email, username, or { key, targetKey, userId }
+  const rawVal =
+    typeof targetId === 'object'
+      ? (targetId.key || targetId.targetKey || (targetId.userId ? `user:${targetId.userId}` : ''))
+      : targetId;
+  const rawStr = String(rawVal ?? '').trim();
+  if (!rawStr) return null;
+
+  let resolvedKey = rawStr;
+  let userRow = null;
+  let guestRow = null;
+
+  if (/^\d+$/.test(rawStr)) {
+    const uid = Number(rawStr);
+    if (Number.isFinite(uid) && uid > 0) {
+      resolvedKey = `user:${uid}`;
+      userRow = db.findUserById(uid) || await db.ensureUserLoadedById(uid);
+    }
+  } else if (rawStr.startsWith('user:')) {
+    const uid = Number(rawStr.slice(5));
+    if (Number.isFinite(uid) && uid > 0) {
+      resolvedKey = `user:${uid}`;
+      userRow = db.findUserById(uid) || await db.ensureUserLoadedById(uid);
+    }
+  } else if (rawStr.startsWith('guest:')) {
+    resolvedKey = rawStr;
+    guestRow = db.findGuestByKey(resolvedKey);
+  } else {
+    userRow = db.findUserByIdentifier(rawStr) || (rawStr.includes('@') ? await db.ensureUserLoadedByEmail(rawStr) : null);
+    if (userRow?.id) {
+      resolvedKey = `user:${userRow.id}`;
+    }
+  }
+
+  const live = onlinePresenceMap.get(resolvedKey) || null;
+  if (!userRow && !guestRow && !live) return null;
+
+  if (userRow) {
+    if (db.isSupremeOwnerEmail(userRow.email)) {
+      db.ensureSupremeOwnerAccount(userRow.id);
+      userRow = db.findUserById(userRow.id) || userRow;
+    }
+    const mapped = mapUserRow(userRow);
+    return {
+      ...mapped,
+      ...(live || {}),
+      key: mapped.key,
+      userId: mapped.userId,
+      isGuest: false,
+      role: mapped.role,
+      rank: mapped.rank,
+      level: mapped.level,
+      email: mapped.email || live?.email || '',
+      name: live?.name || mapped.name,
+      displayName: live?.displayName || mapped.displayName,
+      ipAddress: live?.ipAddress || userRow.last_ip || '',
+      deviceId: live?.deviceId || userRow.last_device_id || '',
+      fingerprint: live?.fingerprint || userRow.last_fingerprint || '',
+      userAgent: live?.userAgent || '',
+      roomId: live?.roomId || null,
+      online: Boolean(live),
+      lastSeenMs: Number(live?.lastSeenMs) || 0
+    };
+  }
+
+  if (guestRow || live?.isGuest || resolvedKey.startsWith('guest:')) {
+    const mappedGuest = mapGuestRow(guestRow || live, resolvedKey, live?.name || 'زائر');
+    return {
+      ...mappedGuest,
+      ...(live || {}),
+      key: resolvedKey,
+      userId: null,
+      isGuest: true,
+      role: 'guest',
+      rank: mappedGuest.rank,
+      level: mappedGuest.level,
+      email: '',
+      name: live?.name || mappedGuest.name,
+      displayName: live?.displayName || mappedGuest.displayName,
+      ipAddress: live?.ipAddress || guestRow?.last_ip || '',
+      deviceId: live?.deviceId || guestRow?.last_device_id || '',
+      fingerprint: live?.fingerprint || guestRow?.last_fingerprint || '',
+      userAgent: live?.userAgent || '',
+      roomId: live?.roomId || null,
+      online: Boolean(live),
+      lastSeenMs: Number(live?.lastSeenMs) || 0
+    };
+  }
+
+  return {
+    ...live,
+    online: true
+  };
+}
+
 function clearRoomYoutubeIfStartedBy(roomId, userKey) {
   if (!roomId || !userKey) return false;
   const room = db.getRoomById(roomId);
@@ -8388,11 +8513,12 @@ function canModerateWithImmunity(actorEntry, targetKey, { checkImmunePerm = fals
   if (db.isProtectedSupremeOwnerKey(targetKey)) {
     return { allowed: false, reason: 'حساب صاحب الموقع محمي بالكامل.' };
   }
+  const actorIsOwner = actorEntry.role === 'site_owner' || db.isSupremeOwnerEmail(actorEntry.email);
   const info = resolveTargetInfo(targetKey);
-  if (info.targetRole === 'site_owner' && actorEntry.role !== 'site_owner') {
+  if ((info.targetRole === 'site_owner' || db.isSupremeOwnerEmail(info.targetEmail)) && !actorIsOwner) {
     return { allowed: false, reason: 'لا يمكنك التحكم بصاحب الموقع.' };
   }
-  if (actorEntry.role !== 'site_owner') {
+  if (!actorIsOwner) {
     const myPower = db.getRankPower(actorEntry.role);
     const targetPower = db.getRankPower(info.targetRole);
     if (targetPower >= myPower) {
@@ -8406,7 +8532,8 @@ function canModerateWithImmunity(actorEntry, targetKey, { checkImmunePerm = fals
 }
 
 app.post('/api/mod/warn', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
   const targetKey = String(req.body?.targetKey || '').trim();
   const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
@@ -8417,6 +8544,7 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
     canDo(entry.role, 'kick') ||
     canDo(entry.role, 'ban');
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية توجيه التحذيرات.' });
+  if (targetKey) await getPresenceOrAuthEntry(targetKey);
   const check = canModerateWithImmunity(entry, targetKey);
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
@@ -8451,16 +8579,18 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/mute', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const targetKey = String(req.body?.targetKey || '').trim();
-  const liveTarget = onlinePresenceMap.get(targetKey);
+  const targetEntry = targetKey ? await getPresenceOrAuthEntry(targetKey) : null;
+  const liveTarget = onlinePresenceMap.get(targetKey) || targetEntry;
   const rawRoomId = String(req.body?.roomId || '').trim();
   const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const roomId = rawRoomId || (isOwner ? '*' : (liveTarget?.roomId || entry.roomId || 'general'));
   const unmute = Boolean(req.body?.unmute);
   const isMgr = isOwner || db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'mute');
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية الكتم.' });
-  const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: true });
+  const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: !unmute });
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
   if (unmute) {
@@ -8528,7 +8658,8 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/kick', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
   const targetKey = String(req.body?.targetKey || '').trim();
   const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
@@ -8537,6 +8668,7 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
     db.hasRoomOwnerPermission(roomId, entry.userId, entry.role, 'kick') ||
     canDo(entry.role, 'kick');
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية الطرد.' });
+  if (targetKey) await getPresenceOrAuthEntry(targetKey);
   const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: true });
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
@@ -8574,7 +8706,8 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const roomId = String(req.body?.roomId || entry.roomId || 'general').trim();
   const targetKey = String(req.body?.targetKey || '').trim();
   const unban = Boolean(req.body?.unban);
@@ -8603,6 +8736,7 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
     return res.json({ ok: true, roomBans: db.getRoomBans(roomId) });
   }
 
+  if (targetKey) await getPresenceOrAuthEntry(targetKey);
   const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: true });
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
@@ -8650,12 +8784,14 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/ban', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const targetKey = String(req.body?.targetKey || '').trim();
   const rawType = String(req.body?.banType || '').trim().toLowerCase();
   const banType = rawType === 'xban' ? 'xban' : rawType === 'device' ? 'device' : 'account';
   const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   if (!isOwner && !canDo(entry.role, 'ban')) return res.status(403).json({ error: 'لا تملك صلاحية الحظر.' });
+  const preloadedTarget = targetKey ? await getPresenceOrAuthEntry(targetKey) : null;
   const check = canModerateWithImmunity(entry, targetKey);
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
@@ -8667,7 +8803,11 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
         ? 'بقرار إداري (حظر ذكي للجهاز والمتصفح)'
         : 'بقرار إداري (حظر الحساب)';
   const effectiveReason = cleanReason || defaultReason;
-  const { targetName, targetEmail, targetIp, targetDevice, targetFingerprint } = check.info;
+  const targetName = check.info.targetName || preloadedTarget?.name || targetKey;
+  const targetEmail = check.info.targetEmail || preloadedTarget?.email || '';
+  const targetIp = check.info.targetIp || preloadedTarget?.ipAddress || '';
+  const targetDevice = check.info.targetDevice || preloadedTarget?.deviceId || '';
+  const targetFingerprint = check.info.targetFingerprint || preloadedTarget?.fingerprint || '';
   const ok = db.banTarget({
     targetKey,
     targetName,
@@ -8713,8 +8853,10 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/ghost', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
-  if (entry.role !== 'site_owner' && !canDo(entry.role, 'mute') && !canDo(entry.role, 'ban')) {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  if (!isOwner && !canDo(entry.role, 'mute') && !canDo(entry.role, 'ban')) {
     return res.status(403).json({ error: 'ليست لديك صلاحية وضع الشبح.' });
   }
   const targetKey = String(req.body?.targetKey || '').trim();
@@ -8722,11 +8864,12 @@ app.post('/api/mod/ghost', requireAuth, async (req, res) => {
   if (!targetKey || !targetKey.startsWith('user:') || db.isProtectedSupremeOwnerKey(targetKey)) {
     return res.status(400).json({ error: 'لا يمكن تطبيق وضع الشبح على هذا الحساب.' });
   }
+  await getPresenceOrAuthEntry(targetKey);
   const check = canModerateWithImmunity(entry, targetKey, { checkImmunePerm: true });
   if (!check.allowed) return res.status(403).json({ error: check.reason });
 
   const uid = Number(targetKey.replace('user:', ''));
-  const targetRow = db.findUserById(uid);
+  const targetRow = db.findUserById(uid) || await db.ensureUserLoadedById(uid);
   if (!targetRow) return res.status(404).json({ error: 'العضو غير موجود.' });
   const resGhost = db.setUserGhosted(uid, enabled);
   if (resGhost.error) return res.status(400).json({ error: resGhost.error });
@@ -8745,9 +8888,12 @@ app.post('/api/mod/ghost', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/delete-account', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
-  if (entry.role !== 'site_owner') return res.status(403).json({ error: 'حذف الحسابات متاح لصاحب الموقع فقط.' });
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  if (!isOwner) return res.status(403).json({ error: 'حذف الحسابات متاح لصاحب الموقع فقط.' });
   const uid = Number(req.body?.userId);
+  if (Number.isFinite(uid) && uid > 0) await db.ensureUserLoadedById(uid);
   const resDel = db.deleteUserAccountPermanently(uid);
   if (resDel.error) return res.status(400).json({ error: resDel.error });
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'حذف حساب نهائي', targetKey: `user:${uid}` });
@@ -8758,24 +8904,26 @@ app.post('/api/mod/delete-account', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/set-role', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const userId = Number(req.body?.userId);
   const newRole = String(req.body?.newRole || '').trim();
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const canDelegate =
-    entry.role === 'site_owner' ||
+    isOwner ||
     db.hasUpgradePrivilege(entry.role) ||
     db.hasRoomOwnerPermission(roomId, entry.userId, entry.role, 'assign_roles');
   if (!canDelegate) {
     return res.status(403).json({ error: 'لا تملك صلاحية تعديل الرتب.' });
   }
-  const target = db.findUserById(userId);
+  const target = db.findUserById(userId) || (Number.isFinite(userId) && userId > 0 ? await db.ensureUserLoadedById(userId) : null);
   if (!target) return res.status(404).json({ error: 'العضو غير موجود.' });
   if (db.isSupremeOwnerEmail(target.email) && !db.isSupremeOwnerEmail(entry.email)) {
     return res.status(403).json({ error: 'صاحب الموقع محمي ولا يمكن تغيير رتبته.' });
   }
   const myPower = db.getRankPower(entry.role);
-  if (entry.role !== 'site_owner') {
+  if (!isOwner) {
     if (db.getRankPower(target.role) >= myPower) {
       return res.status(403).json({ error: 'لا يمكنك تعديل رتبة مساوية لك أو أعلى منك.' });
     }
@@ -8806,8 +8954,10 @@ app.post('/api/mod/set-role', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/force-name', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
-  if (entry.role !== 'site_owner' && !canDo(entry.role, 'access_panel') && !canDo(entry.role, 'mute')) {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  if (!isOwner && !canDo(entry.role, 'access_panel') && !canDo(entry.role, 'mute')) {
     return res.status(403).json({ error: 'لا تملك صلاحية تغيير الأسماء.' });
   }
   const clean = db.sanitizePlainText(String(req.body?.newDisplayName || ''), 28);
@@ -8830,12 +8980,12 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
     return res.json({ ok: true, name: clean, guest: updatedGuest });
   }
   const uid = Number(userId || resolvedKey.replace('user:', ''));
-  const target = db.findUserById(uid);
+  const target = db.findUserById(uid) || (Number.isFinite(uid) && uid > 0 ? await db.ensureUserLoadedById(uid) : null);
   if (!target) return res.status(404).json({ error: 'العضو غير موجود.' });
   if (db.isSupremeOwnerEmail(target.email) && !db.isSupremeOwnerEmail(entry.email)) {
     return res.status(403).json({ error: 'صاحب الموقع محمي.' });
   }
-  if (entry.role !== 'site_owner' && db.getRankPower(target.role) >= db.getRankPower(entry.role)) {
+  if (!isOwner && db.getRankPower(target.role) >= db.getRankPower(entry.role)) {
     return res.status(403).json({ error: 'لا يمكنك تعديل اسم عضو برتبة مساوية أو أعلى منك.' });
   }
   db.forceChangeUserDisplayName(uid, clean);
@@ -8847,8 +8997,10 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
-  if (entry.role !== 'site_owner' && !canDo(entry.role, 'access_panel') && !canDo(entry.role, 'mute')) {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  if (!isOwner && !canDo(entry.role, 'access_panel') && !canDo(entry.role, 'mute')) {
     return res.status(403).json({ error: 'لا تملك صلاحية مسح الصور.' });
   }
   const userId = req.body?.userId ? Number(req.body.userId) : null;
@@ -8868,12 +9020,12 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
     return res.json({ ok: true });
   }
   const uid = Number(userId || resolvedKey.replace('user:', ''));
-  const target = db.findUserById(uid);
+  const target = db.findUserById(uid) || (Number.isFinite(uid) && uid > 0 ? await db.ensureUserLoadedById(uid) : null);
   if (!target) return res.status(404).json({ error: 'العضو غير موجود.' });
   if (db.isSupremeOwnerEmail(target.email) && !db.isSupremeOwnerEmail(entry.email)) {
     return res.status(403).json({ error: 'صاحب الموقع محمي.' });
   }
-  if (entry.role !== 'site_owner' && db.getRankPower(target.role) >= db.getRankPower(entry.role)) {
+  if (!isOwner && db.getRankPower(target.role) >= db.getRankPower(entry.role)) {
     return res.status(403).json({ error: 'لا يمكنك مسح صورة عضو برتبة مساوية أو أعلى منك.' });
   }
   db.adminClearUserAvatar(uid);
@@ -8885,13 +9037,16 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/give-coins', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
-  if (entry.role !== 'site_owner' && !canDo(entry.role, 'give_coins')) {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  if (!isOwner && !canDo(entry.role, 'give_coins')) {
     return res.status(403).json({ error: 'ليست لديك صلاحية منح النقاط أو الروبي.' });
   }
   const userId = Number(req.body?.userId);
   const delta = Number(req.body?.amount) || 0;
   if (!delta) return res.status(400).json({ error: 'يرجى تحديد كمية صحيحة.' });
+  if (Number.isFinite(userId) && userId > 0) await db.ensureUserLoadedById(userId);
   const updated = db.adjustUserCoins(userId, delta);
   if (!updated) return res.status(404).json({ error: 'العضو غير موجود.' });
   db.addAdminLog({
@@ -8910,9 +9065,11 @@ app.post('/api/mod/give-coins', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/clear-room', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const roomId = String(req.body?.roomId || entry.roomId || 'general');
-  const isMgr = db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'clear_room');
+  const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  const isMgr = isOwner || db.isRoomManager(roomId, entry.userId, entry.role) || canDo(entry.role, 'clear_room');
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية مسح رسائل الغرفة.' });
   db.clearRoomMessages(roomId);
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح رسائل الغرفة', targetKey: roomId });
@@ -8925,9 +9082,10 @@ app.post('/api/mod/clear-room', requireAuth, async (req, res) => {
 });
 
 app.post('/api/mod/room-update', requireAuth, async (req, res) => {
-  const entry = getPresenceOrAuthEntry(req);
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
   const rid = String(req.body?.roomId || entry.roomId || 'general');
-  const isFullAdmin = entry.role === 'site_owner' || canDo(entry.role, 'manage_rooms');
+  const isFullAdmin = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email) || canDo(entry.role, 'manage_rooms');
   const isDelegated =
     db.isRoomManager(rid, entry.userId, entry.role) ||
     db.hasRoomOwnerPermission(rid, entry.userId, entry.role, 'style_bg');

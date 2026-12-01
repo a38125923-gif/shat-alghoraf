@@ -214,8 +214,9 @@
       return;
     }
 
-    if (Number(st.kickedAt) > session.lastKickedAt && session.lastKickedAt > 0) {
-      session.lastKickedAt = Number(st.kickedAt);
+    const kickedAtNum = Number(st.kickedAt) || 0;
+    if (kickedAtNum > session.lastKickedAt && (session.lastKickedAt > 0 || kickedAtNum >= (session.startedAt || 0) - 2000)) {
+      session.lastKickedAt = kickedAtNum;
       if (typeof cb.onKicked === 'function') {
         cb.onKicked({
           reason: st.kickedReason || 'تم طردك من الغرفة',
@@ -224,8 +225,8 @@
       }
       return;
     }
-    if (Number(st.kickedAt) > 0 && session.lastKickedAt === 0) {
-      session.lastKickedAt = Number(st.kickedAt);
+    if (kickedAtNum > 0 && session.lastKickedAt === 0) {
+      session.lastKickedAt = kickedAtNum;
     }
 
     if (Number(st.lastWarningAt) > session.lastWarningAt && st.lastWarning) {
@@ -868,6 +869,7 @@
     session.lastMsgId = 0;
     session.typingInRoom = '';
     session.seenWebRtcIds.clear();
+    session.startedAt = Date.now();
     session.lastGoldRainAt = 0;
     session.lastForcedMoveAt = 0;
     session.lastWarningAt = 0;
