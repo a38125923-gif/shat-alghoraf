@@ -244,6 +244,27 @@ function isDangerousBinaryHeader(buf) {
   return false;
 }
 
+function isApngMagicBuffer(buf) {
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(offset);
+    const chunkType = buf.slice(offset + 4, offset + 8).toString('ascii');
+    if (chunkType === 'acTL') return true;
+    if (chunkType === 'IDAT' || chunkType === 'IEND') return false;
+    const nextOffset = offset + 12 + chunkLen;
+    if (nextOffset <= offset || nextOffset > buf.length) break;
+    offset = nextOffset;
+  }
+  return buf.includes(Buffer.from('acTL', 'ascii'), 8);
+}
+
+function isAnimatedWebpMagicBuffer(buf) {
+  if (buf.length >= 21 && buf.slice(12, 16).toString('ascii') === 'VP8X') {
+    if ((buf[20] & 0x02) !== 0) return true;
+  }
+  return buf.includes(Buffer.from('ANIM', 'ascii'), 12) || buf.includes(Buffer.from('ANMF', 'ascii'), 12);
+}
+
 function inspectBinaryMagic(buf, expectedKind = 'image') {
   if (!Buffer.isBuffer(buf) || buf.length < 4) {
     return { ok: false, error: 'الملف فارغ أو غير صالح.' };
@@ -263,10 +284,16 @@ function inspectBinaryMagic(buf, expectedKind = 'image') {
       buf.length >= 12 &&
       buf.slice(0, 4).toString('ascii') === 'RIFF' &&
       buf.slice(8, 12).toString('ascii') === 'WEBP';
-    if (isGif) return { ok: true, ext: '.gif', mime: 'image/gif', isGif: true };
-    if (isPng) return { ok: true, ext: '.png', mime: 'image/png', isGif: false };
-    if (isJpeg) return { ok: true, ext: '.jpg', mime: 'image/jpeg', isGif: false };
-    if (isWebp) return { ok: true, ext: '.webp', mime: 'image/webp', isGif: false };
+    if (isGif) return { ok: true, ext: '.gif', mime: 'image/gif', isGif: true, isAnimated: true };
+    if (isPng) {
+      const isApng = isApngMagicBuffer(buf);
+      return { ok: true, ext: '.png', mime: 'image/png', isGif: isApng, isAnimated: isApng };
+    }
+    if (isJpeg) return { ok: true, ext: '.jpg', mime: 'image/jpeg', isGif: false, isAnimated: false };
+    if (isWebp) {
+      const isAnimWebp = isAnimatedWebpMagicBuffer(buf);
+      return { ok: true, ext: '.webp', mime: 'image/webp', isGif: isAnimWebp, isAnimated: isAnimWebp };
+    }
     return { ok: false, error: 'صيغة الصورة غير حقيقية أو غير مدعومة (يُسمح فقط بـ PNG, JPG, GIF, WebP).' };
   }
   if (expectedKind === 'audio') {
@@ -1209,7 +1236,7 @@ async function validateUploadedFileBinary(file, expectedKind = 'image') {
       fs.promises.unlink(file.path).catch(() => {});
       return { ok: false, error: 'الملف المرفوع فارغ.' };
     }
-    const readLen = Math.min(stat.size, 8192);
+    const readLen = Math.min(stat.size, 65536);
     const fd = await fs.promises.open(file.path, 'r');
     const buf = Buffer.alloc(readLen);
     try {
@@ -1248,7 +1275,9 @@ function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
       if (FORBIDDEN_UPLOAD_EXT_RE.test(origName)) {
         return cb(new Error('امتداد الملف غير مسموح أو محظور أمنياً.'));
       }
-      if (allowedSet.has(mime)) return cb(null, true);
+      if (allowedSet.has(mime) || mime === '' || mime === 'application/octet-stream') {
+        return cb(null, true);
+      }
       return cb(new Error(allowedPrefix === 'audio/' ? 'يُسمح فقط برفع ملفات صوتية (MP3 / Audio) صالحة.' : 'يُسمح فقط برفع صور صالحة (PNG / JPG / GIF / WebP).'));
     }
   });
@@ -2756,7 +2785,7 @@ app.get('/api/profile-media/:id', async (req, res) => {
   return res.send(buf);
 });
 
-async function persistUploadedProfileImage(req, kind) {
+async function persistUploadedProfileImage(req, kind, detectedMime = '') {
   const fallbackUrl = `/uploads/${kind === 'cover' ? 'covers' : 'avatars'}/${req.file.filename}`;
   let finalUrl = fallbackUrl;
   let savedInFirebase = false;
@@ -2765,7 +2794,7 @@ async function persistUploadedProfileImage(req, kind) {
     if (buf.length > 0) {
       const mediaId = `${kind}_${req.authUser.userId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: req.file.mimetype || 'image/jpeg',
+        mimeType: detectedMime || req.file.mimetype || 'image/jpeg',
         dataBase64: buf.toString('base64'),
         kind,
         userId: req.authUser.userId
@@ -2796,11 +2825,11 @@ app.post('/api/upload/avatar', requireRegistered, (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
   const binChk = await validateUploadedFileBinary(req.file, 'image');
   if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if ((binChk.isGif || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
+  if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
   }
-  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'avatar');
+  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'avatar', binChk.mime);
   const updated = db.updateUserCustomization(req.authUser.userId, { avatarUrl: url });
   syncUserPresence(req.authUser.userId);
   await db.flushWrites();
@@ -2816,11 +2845,11 @@ app.post('/api/upload/cover', requireRegistered, (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الغلاف.' });
   const binChk = await validateUploadedFileBinary(req.file, 'image');
   if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if ((binChk.isGif || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
+  if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
   }
-  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'cover');
+  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'cover', binChk.mime);
   const updated = db.updateUserCustomization(req.authUser.userId, { coverUrl: url });
   syncUserPresence(req.authUser.userId);
   await db.flushWrites();

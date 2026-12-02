@@ -11,27 +11,105 @@
     return t === 'image/svg+xml' || /\.svg$/i.test(String(file.name || ''));
   }
 
-  async function isGifFile(file) {
-    if (!file) return false;
-    const t = String(file.type || '').toLowerCase();
-    if (t === 'image/gif' || /\.gif$/i.test(String(file.name || ''))) {
+  function readAscii(bytes, start, len) {
+    let s = '';
+    const end = Math.min(bytes.length, start + len);
+    for (let i = start; i < end; i += 1) {
+      s += String.fromCharCode(bytes[i]);
+    }
+    return s;
+  }
+
+  function hasAsciiFourCC(bytes, fourcc, startOffset = 0) {
+    const c0 = fourcc.charCodeAt(0);
+    const c1 = fourcc.charCodeAt(1);
+    const c2 = fourcc.charCodeAt(2);
+    const c3 = fourcc.charCodeAt(3);
+    for (let i = startOffset; i <= bytes.length - 4; i += 1) {
+      if (bytes[i] === c0 && bytes[i + 1] === c1 && bytes[i + 2] === c2 && bytes[i + 3] === c3) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isApngHeaderBytes(bytes) {
+    if (!bytes || bytes.length < 24) return false;
+    const isPng =
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    if (!isPng) return false;
+    let offset = 8;
+    while (offset + 8 <= bytes.length) {
+      const len =
+        ((bytes[offset] << 24) >>> 0) +
+        (bytes[offset + 1] << 16) +
+        (bytes[offset + 2] << 8) +
+        bytes[offset + 3];
+      const type = readAscii(bytes, offset + 4, 4);
+      if (type === 'acTL') return true;
+      if (type === 'IDAT' || type === 'IEND') return false;
+      const nextOffset = offset + 12 + len;
+      if (nextOffset <= offset || nextOffset > bytes.length) break;
+      offset = nextOffset;
+    }
+    return hasAsciiFourCC(bytes, 'acTL', 8);
+  }
+
+  function isAnimatedWebpBytes(bytes) {
+    if (!bytes || bytes.length < 21) return false;
+    if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') return false;
+    const firstChunk = readAscii(bytes, 12, 4);
+    if (firstChunk === 'VP8X' && (bytes[20] & 0x02) !== 0) {
       return true;
     }
+    return hasAsciiFourCC(bytes, 'ANIM', 12) || hasAsciiFourCC(bytes, 'ANMF', 12);
+  }
+
+  async function detectAnimatedImageInfo(file) {
+    if (!file) return null;
+    const t = String(file.type || '').toLowerCase().split(';')[0].trim();
+    const name = String(file.name || '');
     try {
       if (typeof file.slice === 'function') {
-        const buf = await file.slice(0, 6).arrayBuffer();
+        const probeSize = Math.min(Number(file.size) || 65536, 65536);
+        const buf = await file.slice(0, probeSize).arrayBuffer();
         const bytes = new Uint8Array(buf);
         if (bytes.length >= 6) {
-          const sig = String.fromCharCode(
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
-          );
-          return sig === 'GIF87a' || sig === 'GIF89a';
+          const sig = readAscii(bytes, 0, 6);
+          if (sig === 'GIF87a' || sig === 'GIF89a') {
+            return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+          }
         }
+        if (isAnimatedWebpBytes(bytes)) {
+          return { isAnimated: true, mimeType: 'image/webp', ext: 'webp' };
+        }
+        if (isApngHeaderBytes(bytes)) {
+          return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+        }
+        if (t === 'image/gif') {
+          return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+        }
+        if (t === 'image/apng') {
+          return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+        }
+        return null;
       }
     } catch {
       // ignore signature probe failure
     }
-    return false;
+    if (t === 'image/gif' || /\.gif$/i.test(name)) {
+      return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+    }
+    if (t === 'image/apng' || /\.apng$/i.test(name)) {
+      return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+    }
+    return null;
+  }
+
+  async function isGifFile(file) {
+    const info = await detectAnimatedImageInfo(file);
+    return Boolean(info);
   }
 
   function readFileAsDataUrl(file) {
@@ -344,25 +422,34 @@
 
   async function processImage(file, presetName = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار أي ملف.');
-    const isGif = await isGifFile(file);
-    if (isGif) {
+    const animatedInfo = await detectAnimatedImageInfo(file);
+    if (animatedInfo) {
       const gifLimit = presetName === 'frame' ? MAX_FRAME_GIF_BYTES : MAX_GIF_BYTES;
       if (file.size > gifLimit) {
         throw new Error(
           presetName === 'frame'
-            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
-            : 'حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
+            : 'حجم الصورة المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
         );
       }
+      const rawType = String(file.type || '').toLowerCase().split(';')[0].trim();
+      const rawName = String(file.name || '').trim();
+      const expectedExtRe = new RegExp(`\\.${animatedInfo.ext}$`, 'i');
+      const needsTypeOrNameFix =
+        rawType !== animatedInfo.mimeType || !rawName || !expectedExtRe.test(rawName);
+      const outFile = needsTypeOrNameFix
+        ? buildOutputFile(file, rawName || 'animated', animatedInfo.ext, animatedInfo.mimeType)
+        : file;
       return {
-        file,
-        blob: file,
-        fileName: file.name || 'animated.gif',
-        mimeType: 'image/gif',
+        file: outFile,
+        blob: outFile,
+        fileName: outFile.name || `animated.${animatedInfo.ext}`,
+        mimeType: animatedInfo.mimeType,
         isGif: true,
+        isAnimated: true,
         width: 0,
         height: 0,
-        sizeBytes: file.size
+        sizeBytes: outFile.size || file.size
       };
     }
 
@@ -408,6 +495,7 @@
     MAX_GIF_BYTES,
     MAX_FRAME_GIF_BYTES,
     MAX_STATIC_BYTES,
+    detectAnimatedImageInfo,
     isGifFile,
     processImage,
     processRankIcon: (f) => processImage(f, 'rank_icon'),

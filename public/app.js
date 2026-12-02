@@ -1892,7 +1892,7 @@
     if (!frame || frame === 'none') return '';
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
-      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
+      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" decoding="auto" alt="" />`;
     }
     const svg = FRAME_ORNAMENT_SVGS[frame] || '';
     const innerOrnament = svg ? `<span class="avatar-frame-svg-overlay">${svg}</span>` : '';
@@ -1912,8 +1912,7 @@
       const img = document.createElement('img');
       img.src = frameObj.imageUrl;
       img.className = 'avatar-frame-img-overlay';
-      img.loading = 'lazy';
-      img.decoding = 'async';
+      img.decoding = 'auto';
       img.alt = '';
       wrapEl.appendChild(img);
       return;
@@ -4447,11 +4446,16 @@
     return row;
   }
 
+  function getMaxFeedDomCount() {
+    if (window.innerWidth <= 900) return 60;
+    return isExclusiveOwnerObj(state.user) ? 500 : 150;
+  }
+
   function renderAllMessages() {
     const feed = $('chatFeed');
     if (!feed) return;
     state.activeChatYtCardEl = null;
-    const maxDom = isExclusiveOwnerObj(state.user) ? 500 : (window.innerWidth <= 900 ? 90 : 150);
+    const maxDom = getMaxFeedDomCount();
     const list = (state.messages || []).slice(-maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
@@ -4479,9 +4483,13 @@
       return;
     }
     state.messages.push(msg);
+    const maxDom = getMaxFeedDomCount();
     const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 150;
     if (state.messages.length > maxBuf) state.messages.shift();
     feed.appendChild(createMessageRowElement(msg));
+    while (feed.childElementCount > maxDom && feed.firstElementChild) {
+      feed.firstElementChild.remove();
+    }
     feed.scrollTop = feed.scrollHeight;
   }
 
@@ -4602,7 +4610,7 @@
     });
   }
 
-  function renderRoomUsers() {
+  function renderRoomUsers(forceRender = false) {
     const list = $('roomUsersList');
     if (!list) return;
 
@@ -4613,6 +4621,12 @@
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
     if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
     if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
+
+    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
+    if (!forceRender && !drawerOpen) {
+      lastRoomUsersRenderSig = '';
+      return;
+    }
 
     const nextSig = `${boosted}|${onlineCount}|${mergedUsers.map((u) => {
       const rk = getRank(u.role);
@@ -8900,7 +8914,10 @@
     // Sidebar & Slide-Over Drawers
     $('toggleUsersDrawerBtn')?.addEventListener('click', () => {
       closeSlideSheetDrawer();
-      $('usersSidePanel')?.classList.toggle('open');
+      const panel = $('usersSidePanel');
+      if (!panel) return;
+      panel.classList.toggle('open');
+      if (panel.classList.contains('open')) renderRoomUsers(true);
     });
     $('closeUsersSideBtn')?.addEventListener('click', () => $('usersSidePanel')?.classList.remove('open'));
     $('closeSlideSheetBtn')?.addEventListener('click', closeSlideSheetDrawer);
