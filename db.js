@@ -613,10 +613,13 @@ const DEFAULT_SITE_SETTINGS = {
   lucky_box_max: 500,
   referral_bonus: 200,
   quiz_bot_enabled: 1,
+  quiz_interval_value: 25,
+  quiz_interval_unit: 'sec',
   quiz_interval_sec: 25,
   quiz_hint_sec: 12,
   quiz_reward_coins: 100,
   quiz_msg_style: 'royal_gold',
+  quiz_card_size: 'medium',
   quiz_custom_questions: [],
   welcome_bot_enabled: 1,
   welcome_bot_mode: 'assistant',
@@ -1607,10 +1610,12 @@ function normalizeUserDoc(docId, data) {
     age: String(data.age || ''),
     gender: String(data.gender || ''),
     country: String(data.country || ''),
+    language: sanitizePlainText(data.language || 'العربية', 32) || 'العربية',
     allow_calls: data.allow_calls === 0 || data.allow_calls === false ? 0 : 1,
     allow_pm: data.allow_pm === 0 || data.allow_pm === false ? 0 : 1,
     visitors_count: Math.max(0, Number(data.visitors_count) || 0),
     likes_count: Number(data.likes_count) || 0,
+    liked_by: Array.isArray(data.liked_by) ? data.liked_by.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 500) : [],
     rating_sum: Number(data.rating_sum) || 0,
     rating_count: Number(data.rating_count) || 0,
     coins: data.coins !== undefined ? Number(data.coins) : 0,
@@ -1645,6 +1650,10 @@ function normalizeUserDoc(docId, data) {
     isBanned: Boolean(data.isBanned || data.is_banned),
     is_banned: (data.isBanned || data.is_banned) ? 1 : 0,
     ban_reason: String(data.ban_reason || ''),
+    last_seen_at: String(data.last_seen_at || data.created_at || nowIso()),
+    last_seen_ms: Number(data.last_seen_ms) || toMs(data.last_seen_at || data.created_at),
+    last_seen_news_id: Math.max(0, Number(data.last_seen_news_id) || 0),
+    last_seen_wall_id: Math.max(0, Number(data.last_seen_wall_id) || 0),
     created_at: String(data.created_at || nowIso())
   };
 }
@@ -1736,6 +1745,7 @@ function normalizeMessageDoc(docId, data) {
       : '',
     broadcast_title: String(data.broadcast_title || '').slice(0, 100),
     quiz_style: String(data.quiz_style || ''),
+    quiz_card_size: ['small', 'medium', 'large'].includes(String(data.quiz_card_size || '')) ? String(data.quiz_card_size) : 'medium',
     is_welcome_bot: Boolean(data.is_welcome_bot),
     bot_color: String(data.bot_color || ''),
     is_gift: Boolean(data.is_gift),
@@ -2234,7 +2244,13 @@ function attachRealtimeListeners() {
           const nid = Number(d.id || String(ch.id).replace('news_', ''));
           if (ch.type === 'removed') store.newsById.delete(nid);
           else if (nid) {
-            store.newsById.set(nid, { ...d, id: nid });
+            store.newsById.set(nid, {
+              ...d,
+              id: nid,
+              liked_by: Array.isArray(d.liked_by) ? d.liked_by.map((x) => String(x || '')).filter(Boolean) : [],
+              likes_count: Number(d.likes_count) || 0,
+              comments: Array.isArray(d.comments) ? d.comments : []
+            });
             store.counters.news = Math.max(store.counters.news, nid);
           }
           continue;
@@ -2672,7 +2688,13 @@ async function init(eventHooks = {}) {
       if (String(d.id).startsWith('news_') || data.post_type === 'news') {
         const nid = Number(data.id || String(d.id).replace('news_', ''));
         if (nid) {
-          store.newsById.set(nid, { ...data, id: nid });
+          store.newsById.set(nid, {
+            ...data,
+            id: nid,
+            liked_by: Array.isArray(data.liked_by) ? data.liked_by.map((x) => String(x || '')).filter(Boolean) : [],
+            likes_count: Number(data.likes_count) || 0,
+            comments: Array.isArray(data.comments) ? data.comments : []
+          });
           store.counters.news = Math.max(store.counters.news, nid);
         }
         continue;
@@ -3315,7 +3337,7 @@ function addCustomEmoji({ code, imageUrl, isAnimated, createdBy }) {
     }
   }
 
-  const detectedAnimated = Boolean(isAnimated) || /\.(gif|webp|svg)(\?|$)/i.test(cleanUrl);
+  const detectedAnimated = Boolean(isAnimated) || /\.(gif|webp|apng|svg)(\?|$)/i.test(cleanUrl);
   const id = nextSeq('custom_emojis');
   const emoji = {
     id,
@@ -3607,14 +3629,43 @@ function updateSiteSettings(patch = {}) {
         : Number(cur.referral_bonus ?? 200),
     quiz_bot_enabled:
       patch.quiz_bot_enabled !== undefined ? (patch.quiz_bot_enabled ? 1 : 0) : cur.quiz_bot_enabled !== 0 ? 1 : 0,
-    quiz_interval_sec:
-      patch.quiz_interval_sec !== undefined
-        ? Math.max(10, Math.min(120, Number(patch.quiz_interval_sec) || 25))
-        : Math.max(10, Math.min(120, Number(cur.quiz_interval_sec) || 25)),
+    quiz_interval_unit: (() => {
+      const u = patch.quiz_interval_unit !== undefined ? String(patch.quiz_interval_unit) : String(cur.quiz_interval_unit || 'sec');
+      return u === 'min' ? 'min' : 'sec';
+    })(),
+    quiz_interval_value: (() => {
+      const unit = patch.quiz_interval_unit !== undefined
+        ? (String(patch.quiz_interval_unit) === 'min' ? 'min' : 'sec')
+        : (String(cur.quiz_interval_unit || 'sec') === 'min' ? 'min' : 'sec');
+      if (patch.quiz_interval_value !== undefined) {
+        const rawV = Number(patch.quiz_interval_value);
+        if (unit === 'min') return Math.max(1, Math.min(60, Math.round(rawV) || 1));
+        return Math.max(5, Math.min(3600, Math.round(rawV) || 25));
+      }
+      if (patch.quiz_interval_sec !== undefined) {
+        const sec = Math.max(5, Math.min(3600, Math.round(Number(patch.quiz_interval_sec) || 25)));
+        return unit === 'min' ? Math.max(1, Math.min(60, Math.round(sec / 60))) : sec;
+      }
+      return Number(cur.quiz_interval_value) || (unit === 'min' ? Math.max(1, Math.round((Number(cur.quiz_interval_sec) || 60) / 60)) : Math.max(5, Number(cur.quiz_interval_sec) || 25));
+    })(),
+    quiz_interval_sec: (() => {
+      const unit = patch.quiz_interval_unit !== undefined
+        ? (String(patch.quiz_interval_unit) === 'min' ? 'min' : 'sec')
+        : (String(cur.quiz_interval_unit || 'sec') === 'min' ? 'min' : 'sec');
+      if (patch.quiz_interval_value !== undefined) {
+        const v = Number(patch.quiz_interval_value);
+        const sec = unit === 'min' ? (Math.max(1, Math.min(60, Math.round(v) || 1)) * 60) : Math.max(5, Math.min(3600, Math.round(v) || 25));
+        return Math.max(5, Math.min(3600, sec));
+      }
+      if (patch.quiz_interval_sec !== undefined) {
+        return Math.max(5, Math.min(3600, Math.round(Number(patch.quiz_interval_sec) || 25)));
+      }
+      return Math.max(5, Math.min(3600, Math.round(Number(cur.quiz_interval_sec) || 25)));
+    })(),
     quiz_hint_sec:
       patch.quiz_hint_sec !== undefined
-        ? Math.max(5, Math.min(90, Number(patch.quiz_hint_sec) || 12))
-        : Math.max(5, Math.min(90, Number(cur.quiz_hint_sec) || 12)),
+        ? Math.max(3, Math.min(1800, Number(patch.quiz_hint_sec) || 12))
+        : Math.max(3, Math.min(1800, Number(cur.quiz_hint_sec) || 12)),
     quiz_reward_coins:
       patch.quiz_reward_coins !== undefined
         ? Math.max(10, Math.min(5000, Number(patch.quiz_reward_coins) || 100))
@@ -3625,6 +3676,10 @@ function updateSiteSettings(patch = {}) {
       const pick = patch.quiz_msg_style !== undefined ? String(patch.quiz_msg_style) : String(cur.quiz_msg_style || 'royal_gold');
       const normalized = legacyMap[pick] || pick;
       return allowed.includes(normalized) ? normalized : 'royal_gold';
+    })(),
+    quiz_card_size: (() => {
+      const pick = patch.quiz_card_size !== undefined ? String(patch.quiz_card_size) : String(cur.quiz_card_size || 'medium');
+      return ['small', 'medium', 'large'].includes(pick) ? pick : 'medium';
     })(),
     quiz_custom_questions:
       patch.quiz_custom_questions !== undefined
@@ -4365,17 +4420,38 @@ function recordReferralInvite(inviterId, newUserId) {
   return { inviter: { ...inviter }, invited: { ...invited }, bonus };
 }
 
-function interactProfile(targetUserId, { like, rating, visit } = {}) {
+function interactProfile(targetUserId, { actorKey, like, rating, visit } = {}) {
   const u = store.usersById.get(Number(targetUserId));
   if (!u) return null;
   const patch = {};
+  let likedState = null;
   if (visit) {
     u.visitors_count = (Number(u.visitors_count) || 0) + 1;
     patch.visitors_count = u.visitors_count;
   }
   if (like) {
-    u.likes_count = (Number(u.likes_count) || 0) + 1;
-    patch.likes_count = u.likes_count;
+    const cleanActor = String(actorKey || '').trim();
+    const list = Array.isArray(u.liked_by) ? [...u.liked_by] : [];
+    if (cleanActor) {
+      const idx = list.indexOf(cleanActor);
+      if (idx !== -1) {
+        list.splice(idx, 1);
+        u.likes_count = Math.max(0, (Number(u.likes_count) || 0) - 1);
+        likedState = false;
+      } else {
+        list.push(cleanActor);
+        if (list.length > 500) list.shift();
+        u.likes_count = (Number(u.likes_count) || 0) + 1;
+        likedState = true;
+      }
+      u.liked_by = list;
+      patch.liked_by = list;
+      patch.likes_count = u.likes_count;
+    } else {
+      u.likes_count = (Number(u.likes_count) || 0) + 1;
+      patch.likes_count = u.likes_count;
+      likedState = true;
+    }
   }
   const stars = Number(rating);
   if (stars >= 1 && stars <= 5) {
@@ -4383,6 +4459,36 @@ function interactProfile(targetUserId, { like, rating, visit } = {}) {
     u.rating_count = (Number(u.rating_count) || 0) + 1;
     patch.rating_sum = u.rating_sum;
     patch.rating_count = u.rating_count;
+  }
+  if (Object.keys(patch).length > 0) {
+    enqueueSet('users', String(u.id), patch, true);
+  }
+  return { user: { ...u }, liked: likedState };
+}
+
+function updateUserLastSeen(userId, tsMs = Date.now()) {
+  const u = store.usersById.get(Number(userId));
+  if (!u) return;
+  const ms = Number(tsMs) || Date.now();
+  const iso = new Date(ms).toISOString();
+  u.last_seen_ms = ms;
+  u.last_seen_at = iso;
+  enqueueSet('users', String(u.id), { last_seen_ms: ms, last_seen_at: iso }, true);
+}
+
+function updateUserSeenMarkers(userId, { lastSeenNewsId, lastSeenWallId } = {}) {
+  const u = store.usersById.get(Number(userId));
+  if (!u) return null;
+  const patch = {};
+  if (lastSeenNewsId !== undefined) {
+    const val = Math.max(Number(u.last_seen_news_id) || 0, Math.floor(Number(lastSeenNewsId) || 0));
+    u.last_seen_news_id = val;
+    patch.last_seen_news_id = val;
+  }
+  if (lastSeenWallId !== undefined) {
+    const val = Math.max(Number(u.last_seen_wall_id) || 0, Math.floor(Number(lastSeenWallId) || 0));
+    u.last_seen_wall_id = val;
+    patch.last_seen_wall_id = val;
   }
   if (Object.keys(patch).length > 0) {
     enqueueSet('users', String(u.id), patch, true);
@@ -4512,6 +4618,7 @@ function updateUserCustomization(
     age,
     gender,
     country,
+    language,
     allowCalls,
     allowPm,
     customFields
@@ -4579,6 +4686,7 @@ function updateUserCustomization(
     age: age !== undefined ? sanitizePlainText(age, 16) : current.age || '',
     gender: gender !== undefined ? sanitizePlainText(gender, 20) : current.gender || '',
     country: country !== undefined ? sanitizePlainText(country, 36) : current.country || '',
+    language: language !== undefined ? sanitizePlainText(language, 32) || 'العربية' : current.language || 'العربية',
     custom_fields: nextCustomFields,
     allow_calls: allowCalls !== undefined ? (allowCalls ? 1 : 0) : current.allow_calls === 0 ? 0 : 1,
     allow_pm: allowPm !== undefined ? (allowPm ? 1 : 0) : current.allow_pm === 0 ? 0 : 1
@@ -5617,6 +5725,7 @@ function addMessage({
   broadcastStyle,
   broadcastTitle,
   quizStyle,
+  quizCardSize,
   isWelcomeBot,
   botColor,
   isGift,
@@ -5684,6 +5793,7 @@ function addMessage({
     broadcast_style: cleanBroadcastStyle,
     broadcast_title: broadcastTitle ? sanitizePlainText(broadcastTitle, 100) : '',
     quiz_style: quizStyle ? String(quizStyle).slice(0, 32) : '',
+    quiz_card_size: ['small', 'medium', 'large'].includes(String(quizCardSize || '')) ? String(quizCardSize) : 'medium',
     is_welcome_bot: Boolean(isWelcomeBot),
     bot_color: botColor ? String(botColor).slice(0, 32) : '',
     is_gift: Boolean(isGift),
@@ -6247,6 +6357,9 @@ function addNewsPost({ title, content, imageUrl, authorKey, authorName, authorRo
     author_key: authorKey,
     author_name: sanitizePlainText(authorName || '', 40),
     author_role: authorRole || 'site_owner',
+    likes_count: 0,
+    liked_by: [],
+    comments: [],
     created_at: nowIso()
   };
   store.newsById.set(id, post);
@@ -6256,7 +6369,72 @@ function addNewsPost({ title, content, imageUrl, authorKey, authorName, authorRo
 }
 
 function getAllNews() {
-  return [...store.newsById.values()].sort((a, b) => Number(b.id) - Number(a.id)).slice(0, 60);
+  return [...store.newsById.values()]
+    .sort((a, b) => Number(b.id) - Number(a.id))
+    .slice(0, 60)
+    .map((n) => ({
+      ...n,
+      liked_by: Array.isArray(n.liked_by) ? n.liked_by : [],
+      likes_count: Number(n.likes_count) || 0,
+      comments: Array.isArray(n.comments) ? n.comments : []
+    }));
+}
+
+function toggleNewsLike(newsId, actorKey) {
+  const nid = Number(newsId);
+  const item = store.newsById.get(nid);
+  if (!item || !actorKey) return null;
+  const list = Array.isArray(item.liked_by) ? [...item.liked_by] : [];
+  const idx = list.indexOf(actorKey);
+  let liked = false;
+  if (idx !== -1) {
+    list.splice(idx, 1);
+    item.likes_count = Math.max(0, (Number(item.likes_count) || list.length + 1) - 1);
+    liked = false;
+  } else {
+    list.push(actorKey);
+    if (list.length > 1000) list.shift();
+    item.likes_count = (Number(item.likes_count) || list.length - 1) + 1;
+    liked = true;
+  }
+  item.liked_by = list;
+  enqueueSet('wall_posts', `news_${nid}`, { liked_by: list, likes_count: item.likes_count }, true);
+  return {
+    liked,
+    news: {
+      ...item,
+      liked_by: [...list],
+      likes_count: item.likes_count,
+      comments: Array.isArray(item.comments) ? item.comments : []
+    }
+  };
+}
+
+function addNewsComment(newsId, { authorKey, authorName, authorRole, avatarUrl, content }) {
+  const nid = Number(newsId);
+  const item = store.newsById.get(nid);
+  if (!item) return null;
+  const clean = sanitizePlainText(content || '', 300);
+  if (!clean) return null;
+  const comments = Array.isArray(item.comments) ? [...item.comments] : [];
+  comments.push({
+    id: `nc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    author_key: authorKey,
+    author_name: sanitizePlainText(authorName || '', 40),
+    author_role: authorRole || 'member',
+    avatar_url: sanitizeSafeUrl(avatarUrl || '', { maxLen: 500 }),
+    content: clean,
+    created_at: nowIso()
+  });
+  if (comments.length > 80) comments.shift();
+  item.comments = comments;
+  enqueueSet('wall_posts', `news_${nid}`, { comments }, true);
+  return {
+    ...item,
+    liked_by: Array.isArray(item.liked_by) ? item.liked_by : [],
+    likes_count: Number(item.likes_count) || 0,
+    comments: [...comments]
+  };
 }
 
 function deleteNewsPost(newsId) {
@@ -6722,7 +6900,7 @@ function addNotification({ targetKey, title, body, category = 'system' }) {
 
 function getNotificationsForUser(userKey) {
   return [...store.notificationsById.values()]
-    .filter((n) => n.category !== 'pm' && (n.target_key === userKey || n.target_key === '*'))
+    .filter((n) => n.category !== 'pm' && n.category !== 'news' && (n.target_key === userKey || n.target_key === '*'))
     .sort((a, b) => Number(b.id) - Number(a.id))
     .slice(0, 35)
     .map((n) => ({
@@ -6737,7 +6915,7 @@ function getNotificationsForUser(userKey) {
 function getUnreadNotificationCount(userKey) {
   let count = 0;
   for (const n of store.notificationsById.values()) {
-    if (n.category === 'pm') continue;
+    if (n.category === 'pm' || n.category === 'news') continue;
     if (n.target_key === userKey) {
       if (!n.is_read) count += 1;
     } else if (n.target_key === '*') {
@@ -7427,6 +7605,8 @@ module.exports = {
   claimLuckyBox,
   recordReferralInvite,
   interactProfile,
+  updateUserLastSeen,
+  updateUserSeenMarkers,
   updateUserCredentials,
   deleteUserAccountPermanently,
   incrementActivityPoints,
@@ -7492,6 +7672,8 @@ module.exports = {
   isProtectedSupremeOwnerDevice,
   addNewsPost,
   getAllNews,
+  toggleNewsLike,
+  addNewsComment,
   deleteNewsPost,
   sendGift,
   getGiftsForUser,

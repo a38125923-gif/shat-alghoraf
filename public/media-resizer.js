@@ -2,6 +2,7 @@
   'use strict';
 
   const MAX_GIF_BYTES = 700 * 1024;
+  const MAX_EMOJI_GIF_BYTES = Math.round(1.8 * 1024 * 1024);
   const MAX_FRAME_GIF_BYTES = Math.round(2.5 * 1024 * 1024);
   const MAX_STATIC_BYTES = 300 * 1024;
 
@@ -424,12 +425,16 @@
     if (!file) throw new Error('لم يتم اختيار أي ملف.');
     const animatedInfo = await detectAnimatedImageInfo(file);
     if (animatedInfo) {
-      const gifLimit = presetName === 'frame' ? MAX_FRAME_GIF_BYTES : MAX_GIF_BYTES;
+      const gifLimit = presetName === 'frame'
+        ? MAX_FRAME_GIF_BYTES
+        : (presetName === 'emoji' ? MAX_EMOJI_GIF_BYTES : MAX_GIF_BYTES);
       if (file.size > gifLimit) {
         throw new Error(
           presetName === 'frame'
             ? 'حجم الإطار المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
-            : 'حجم الصورة المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+            : presetName === 'emoji'
+              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 1.8 ميجابايت.'
+              : 'حجم الصورة المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
         );
       }
       const rawType = String(file.type || '').toLowerCase().split(';')[0].trim();

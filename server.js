@@ -881,10 +881,12 @@ function mapUserRow(u) {
     age: u.age || '',
     gender: u.gender || '',
     country: u.country || '',
+    language: u.language || 'العربية',
     allowCalls: u.allow_calls !== 0,
     allowPm: u.allow_pm !== 0,
     visitorsCount: Number(u.visitors_count) || 0,
     likesCount: Number(u.likes_count) || 0,
+    likedBy: Array.isArray(u.liked_by) ? u.liked_by : [],
     ratingSum,
     ratingCount,
     ratingAvg,
@@ -902,7 +904,12 @@ function mapUserRow(u) {
     quizPoints: Number(u.quiz_points) || 0,
     giftsReceived: Number(u.gifts_received) || 0,
     giftsSent: Number(u.gifts_sent) || 0,
-    customFields: u.custom_fields && typeof u.custom_fields === 'object' ? u.custom_fields : {}
+    customFields: u.custom_fields && typeof u.custom_fields === 'object' ? u.custom_fields : {},
+    lastSeenMs: Number(u.last_seen_ms) || 0,
+    lastSeenAt: u.last_seen_at || u.created_at || '',
+    lastSeenNewsId: Math.max(0, Number(u.last_seen_news_id) || 0),
+    lastSeenWallId: Math.max(0, Number(u.last_seen_wall_id) || 0),
+    createdAt: u.created_at || ''
   };
 }
 
@@ -1995,6 +2002,10 @@ function removeOnlinePresence(targetKey) {
   if (!key) return;
   const existing = onlinePresenceMap.get(key);
   if (existing) flushEntryStaffPresence(existing, Date.now());
+  if (key.startsWith('user:')) {
+    const uid = Number(key.slice(5));
+    if (uid) db.updateUserLastSeen(uid, Date.now());
+  }
   onlinePresenceMap.delete(key);
   recentRoomPresence.delete(key);
   db.removeOnlinePresenceDoc(key);
@@ -3030,7 +3041,14 @@ app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), as
   if (!binChk.ok) return res.status(400).json({ error: binChk.error });
   const mime = String(binChk.mime || req.file.mimetype || 'image/png').toLowerCase();
   const ext = binChk.ext || MIME_TO_EXT[mime] || '.png';
-  const isAnimated = mime === 'image/gif' || mime === 'image/webp' || /\.(gif|webp)$/i.test(ext);
+  const isAnimated = Boolean(
+    binChk.isAnimated ||
+    binChk.isGif ||
+    mime === 'image/gif' ||
+    mime === 'image/webp' ||
+    mime === 'image/apng' ||
+    /\.(gif|webp|apng)$/i.test(ext)
+  );
   const fallbackUrl = `/uploads/emojis/${req.file.filename}`;
   let finalUrl = fallbackUrl;
   let savedInFirebase = false;
@@ -3479,6 +3497,9 @@ app.post('/api/profile/credentials', requireRegistered, async (req, res) => {
 app.post('/api/profile/interact', requireAuth, async (req, res) => {
   const { targetKey, like, rating, visit } = req.body || {};
   const settings = db.getSiteSettings();
+  if (like && (req.authUser.isGuest || !req.authUser.userId)) {
+    return res.status(403).json({ error: 'الإعجاب متاح للأعضاء المسجلين فقط.' });
+  }
   if (like && Number(settings.feat_profile_likes) === 0 && req.authUser.role !== 'site_owner') {
     return res.status(403).json({ error: 'ميزة الإعجاب بالبروفايل متوقفة حالياً من المالك.' });
   }
@@ -3492,8 +3513,9 @@ app.post('/api/profile/interact', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'لا يمكنك تقييم أو الإعجاب بملفك الشخصي.' });
   }
   const uid = Number(String(targetKey).replace('user:', ''));
-  const updated = db.interactProfile(uid, { like: Boolean(like), rating, visit: Boolean(visit) });
-  if (!updated) return res.status(404).json({ error: 'العضو غير موجود.' });
+  const result = db.interactProfile(uid, { actorKey: req.authUser.key, like: Boolean(like), rating, visit: Boolean(visit) });
+  if (!result || !result.user) return res.status(404).json({ error: 'العضو غير موجود.' });
+  const updated = result.user;
 
   if (Boolean(visit) && Number(settings.feat_profile_visit_notif ?? 1) !== 0) {
     const actorEntry = onlinePresenceMap.get(req.authUser.key);
@@ -3513,7 +3535,44 @@ app.post('/api/profile/interact', requireAuth, async (req, res) => {
 
   syncUserPresence(uid);
   await db.flushWrites();
-  return res.json({ ok: true, user: mapUserRow(updated) });
+  return res.json({ ok: true, liked: result.liked, user: mapUserRow(updated) });
+});
+
+app.get('/api/profile/:key', requireAuth, async (req, res) => {
+  const targetKey = String(req.params.key || '').trim();
+  if (!targetKey) return res.status(400).json({ error: 'معرف العضو مطلوب.' });
+  const entry = await getPresenceOrAuthEntry(targetKey);
+  if (!entry) return res.status(404).json({ error: 'العضو غير موجود.' });
+  const isViewerOwner = isViewerSupremeOwner(req.authUser);
+  const safeUser = { ...entry };
+  delete safeUser.password_hash;
+  if (!isViewerOwner) {
+    delete safeUser.email;
+    delete safeUser.ipAddress;
+    delete safeUser.deviceId;
+    delete safeUser.fingerprint;
+    delete safeUser.userAgent;
+  }
+  if (safeUser.isStealth && !isViewerOwner && safeUser.key !== req.authUser.key) {
+    safeUser.online = false;
+  }
+  const rawFriends = safeUser.isGuest ? [] : db.getFriendsForUser(safeUser.key).filter((f) => f.status === 'accepted');
+  const friends = rawFriends.map((f) => {
+    const fUid = String(f.friend_key || '').startsWith('user:') ? Number(String(f.friend_key).slice(5)) : null;
+    const fRow = fUid ? db.findUserById(fUid) : null;
+    const fLive = onlinePresenceMap.get(f.friend_key);
+    return {
+      friend_key: f.friend_key,
+      friend_name: fRow ? db.getEffectiveName(fRow) : f.friend_name,
+      friend_role: fRow ? fRow.role : f.friend_role,
+      friend_avatar: fRow ? (fRow.avatar_url || f.friend_avatar || '') : (f.friend_avatar || ''),
+      avatar_frame: fRow ? (fRow.avatar_frame || 'none') : 'none',
+      online: Boolean(fLive && !(fLive.isStealth && !isViewerOwner)),
+      status: f.status
+    };
+  });
+  const wallPosts = safeUser.isGuest ? [] : db.getWallPosts().filter((p) => p.author_key === safeUser.key).slice(0, 12);
+  return res.json({ ok: true, user: safeUser, friends, wallPosts });
 });
 
 app.post('/api/profile/customize', requireRegistered, async (req, res) => {
@@ -3546,6 +3605,7 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     age,
     gender,
     country,
+    language,
     allowCalls,
     allowPm,
     customFields
@@ -3703,6 +3763,7 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     age,
     gender,
     country,
+    language,
     allowCalls,
     allowPm,
     customFields
@@ -3969,15 +4030,35 @@ app.post('/api/news', requireRegistered, async (req, res) => {
   });
   if (result.error) return res.status(400).json({ error: result.error });
 
-  const notif = db.addNotification({
-    targetKey: '*',
-    title: `📰 خبر جديد: ${result.news.title}`,
-    body: result.news.content.slice(0, 140),
-    category: 'news'
-  });
-  emitNotificationToUser(null, '*', notif);
+  if (io) {
+    io.emit('news_updated', { news: db.getAllNews(), latestNews: result.news });
+  }
   await db.flushWrites();
   return res.json({ news: result.news });
+});
+
+app.post('/api/news/:id/like', requireRegistered, async (req, res) => {
+  const resLike = db.toggleNewsLike(req.params.id, req.authUser.key);
+  if (!resLike) return res.status(404).json({ error: 'الخبر غير موجود.' });
+  await db.flushWrites();
+  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: resLike.news });
+  return res.json({ ok: true, liked: resLike.liked, item: resLike.news });
+});
+
+app.post('/api/news/:id/comment', requireRegistered, async (req, res) => {
+  const content = String(req.body?.content || '').trim().slice(0, 300);
+  if (!content) return res.status(400).json({ error: 'اكتب تعليقك أولاً.' });
+  const updated = db.addNewsComment(req.params.id, {
+    authorKey: req.authUser.key,
+    authorName: req.authUser.name,
+    authorRole: req.authUser.role,
+    avatarUrl: req.authUser.avatarUrl,
+    content
+  });
+  if (!updated) return res.status(404).json({ error: 'الخبر غير موجود.' });
+  await db.flushWrites();
+  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: updated });
+  return res.json({ ok: true, item: updated });
 });
 
 app.delete('/api/news/:id', requireRegistered, async (req, res) => {
@@ -3995,6 +4076,7 @@ app.delete('/api/news/:id', requireRegistered, async (req, res) => {
   const ok = db.deleteNewsPost(req.params.id);
   if (!ok) return res.status(404).json({ error: 'الخبر غير موجود.' });
   await db.flushWrites();
+  if (io) io.emit('news_updated', { news: db.getAllNews() });
   return res.json({ ok: true });
 });
 
@@ -4016,6 +4098,23 @@ app.get('/api/social/state', requireAuth, (req, res) => {
     reports:
       req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'access_panel') ? db.getReports() : []
   });
+});
+
+app.post('/api/social/mark-seen', requireAuth, async (req, res) => {
+  const { lastSeenNewsId, lastSeenWallId } = req.body || {};
+  if (!req.authUser.isGuest && req.authUser.userId) {
+    const updated = db.updateUserSeenMarkers(req.authUser.userId, {
+      lastSeenNewsId,
+      lastSeenWallId
+    });
+    await db.flushWrites();
+    return res.json({
+      ok: true,
+      lastSeenNewsId: Number(updated?.last_seen_news_id) || 0,
+      lastSeenWallId: Number(updated?.last_seen_wall_id) || 0
+    });
+  }
+  return res.json({ ok: true });
 });
 
 app.post('/api/notifications/read', requireAuth, async (req, res) => {
@@ -4122,6 +4221,7 @@ app.post('/api/wall', requireRegistered, async (req, res) => {
     emitNotificationToUser(null, req.authUser.key, notif);
   }
   await db.flushWrites();
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
   return res.json({ post });
 });
 
@@ -4129,6 +4229,7 @@ app.post('/api/wall/:id/like', requireAuth, async (req, res) => {
   const post = db.likeWallPost(req.params.id);
   if (!post) return res.status(404).json({ error: 'المنشور غير موجود.' });
   await db.flushWrites();
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
   return res.json({ post });
 });
 
@@ -4137,6 +4238,7 @@ app.post('/api/wall/:id/react', requireAuth, async (req, res) => {
   const post = db.reactWallPost(req.params.id, type);
   if (!post) return res.status(404).json({ error: 'المنشور غير موجود.' });
   await db.flushWrites();
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
   return res.json({ post });
 });
 
@@ -4167,6 +4269,7 @@ app.post('/api/wall/:id/comment', requireAuth, async (req, res) => {
     emitNotificationToUser(null, post.author_key, notif);
   }
   await db.flushWrites();
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
   return res.json({ post });
 });
 
@@ -4183,6 +4286,7 @@ app.delete('/api/wall/:id', requireAuth, async (req, res) => {
   if (!canDelete) return res.status(403).json({ error: 'لا تملك صلاحية حذف هذا المنشور.' });
   db.deleteWallPost(req.params.id);
   await db.flushWrites();
+  if (io) io.emit('wall_updated', { wallPosts: db.getWallPosts() });
   return res.json({ ok: true });
 });
 
@@ -5427,6 +5531,39 @@ function getQuizStylePalette(styleKey) {
   }
 }
 
+function formatQuizDurationLabel(intervalSec, unitHint = '') {
+  const sec = Math.max(5, Number(intervalSec) || 25);
+  if (unitHint === 'min' || (sec >= 60 && sec % 60 === 0)) {
+    const mins = Math.max(1, Math.round(sec / 60));
+    return `${mins} ${mins === 1 ? 'دقيقة' : mins === 2 ? 'دقيقتان' : mins <= 10 ? 'دقائق' : 'دقيقة'}`;
+  }
+  return `${sec} ثانية`;
+}
+
+function getQuizQuestionKey(qObj) {
+  if (!qObj) return '';
+  return String(qObj.id || `${qObj.category || ''}:${qObj.q || ''}`).trim();
+}
+
+function pickNextNonRepeatingQuizQuestion(bot, bank) {
+  if (!Array.isArray(bank) || bank.length === 0) return null;
+  if (!(bot.usedQuestionKeys instanceof Set)) bot.usedQuestionKeys = new Set();
+  const pool = bank.filter((item) => !bot.usedQuestionKeys.has(getQuizQuestionKey(item)));
+  let candidates = pool;
+  if (candidates.length === 0) {
+    bot.usedQuestionKeys.clear();
+    candidates = bank.length > 1
+      ? bank.filter((item) => getQuizQuestionKey(item) !== String(bot.lastQuestionKey || ''))
+      : bank;
+    if (candidates.length === 0) candidates = bank;
+  }
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+  const key = getQuizQuestionKey(chosen);
+  bot.usedQuestionKeys.add(key);
+  bot.lastQuestionKey = key;
+  return chosen;
+}
+
 function emitQuizBotMessage(roomId, content, textColor = '', nameBgColor = '') {
   const settings = db.getSiteSettings();
   const palette = getQuizStylePalette(settings.quiz_msg_style);
@@ -5440,6 +5577,7 @@ function emitQuizBotMessage(roomId, content, textColor = '', nameBgColor = '') {
     nameBgColor: nameBgColor || palette.bgColor,
     isAdminNotice: true,
     quizStyle: palette.key,
+    quizCardSize: ['small', 'medium', 'large'].includes(String(settings.quiz_card_size || '')) ? String(settings.quiz_card_size) : 'medium',
     msgType: 'text',
     content
   });
@@ -5476,15 +5614,18 @@ function startRoomQuizRound(roomId) {
     const bank = getEffectiveQuizBank();
     if (!bank.length) return;
     const settings = db.getSiteSettings();
-    const intervalSec = Math.max(10, Math.min(120, Number(settings.quiz_interval_sec) || 25));
-    const hintSec = Math.max(5, Math.min(intervalSec - 3, Number(settings.quiz_hint_sec) || Math.floor(intervalSec * 0.48)));
+    const intervalSec = Math.max(5, Math.min(3600, Number(settings.quiz_interval_sec) || 25));
+    const maxHintSec = Math.max(3, intervalSec - 2);
+    const hintSec = Math.max(3, Math.min(maxHintSec, Number(settings.quiz_hint_sec) || Math.floor(intervalSec * 0.48)));
     const baseReward = Math.max(10, Math.min(5000, Number(bot.rewardCoins || settings.quiz_reward_coins) || 100));
     const afterHintReward = Math.max(5, Math.round(baseReward * 0.5));
     const lastSecReward = Math.max(5, Math.round(baseReward * 0.25));
 
     bot.pausedEmpty = false;
-    const qObj = bank[bot.qIndex % bank.length];
-    bot.qIndex = (bot.qIndex + 1) % bank.length;
+    bot.roundSeq = (Number(bot.roundSeq) || 0) + 1;
+    const roundSeq = bot.roundSeq;
+    const qObj = pickNextNonRepeatingQuizQuestion(bot, bank);
+    if (!qObj) return;
     bot.currentQ = qObj;
     bot.roundStartedAt = Date.now();
     bot.roundIntervalSec = intervalSec;
@@ -5492,9 +5633,10 @@ function startRoomQuizRound(roomId) {
     bot.roundRewardCoins = baseReward;
     bot.hintSent = false;
 
+    const durationLabel = formatQuizDurationLabel(intervalSec, settings.quiz_interval_unit);
     emitQuizBotMessage(
       roomId,
-      `🎯 [${qObj.category}] ${qObj.q} (⏱️ ${intervalSec} ثانية | ${baseReward} روبي قبل التلميح)`
+      `🎯 [${qObj.category}] ${qObj.q} (⏱️ ${durationLabel} | ${baseReward} روبي قبل التلميح)`
     );
     emitQuizBotState(roomId);
 
@@ -5502,7 +5644,7 @@ function startRoomQuizRound(roomId) {
     bot.hintTimer = setTimeout(() => {
       try {
         const curBot = roomQuizBots.get(roomId);
-        if (!curBot || !curBot.active || curBot.currentQ !== qObj) return;
+        if (!curBot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
         curBot.hintSent = true;
         const hintDesc = buildQuizHintText(qObj.displayAnswer || qObj.a[0]);
         emitQuizBotMessage(
@@ -5521,7 +5663,7 @@ function startRoomQuizRound(roomId) {
     bot.endTimer = setTimeout(() => {
       try {
         const curBot = roomQuizBots.get(roomId);
-        if (!curBot || !curBot.active || curBot.currentQ !== qObj) return;
+        if (!curBot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
         clearQuizBotTimers(curBot);
         curBot.currentQ = null;
         curBot.hintSent = false;
@@ -5533,7 +5675,12 @@ function startRoomQuizRound(roomId) {
           '#7f1d1d'
         );
         emitQuizBotState(roomId);
-        curBot.nextTimer = setTimeout(() => startRoomQuizRound(roomId), 3500);
+        curBot.nextTimer = setTimeout(() => {
+          const latestBot = roomQuizBots.get(roomId);
+          if (latestBot && latestBot.active && latestBot.roundSeq === roundSeq) {
+            startRoomQuizRound(roomId);
+          }
+        }, 3500);
       } catch (err) {
         console.error('[QuizBot EndRound Error]', err?.message || err);
       }
@@ -5546,11 +5693,12 @@ function startRoomQuizRound(roomId) {
 function startQuizBotInRoom(roomId, rewardCoins = null) {
   const prev = roomQuizBots.get(roomId);
   clearQuizBotTimers(prev);
-  const bank = getEffectiveQuizBank();
   const defaultReward = Math.max(10, Math.min(5000, Number(rewardCoins ?? db.getSiteSettings().quiz_reward_coins) || 100));
   const bot = {
     active: true,
-    qIndex: Math.floor(Math.random() * Math.max(1, bank.length)),
+    roundSeq: Number(prev?.roundSeq || 0) + 1,
+    usedQuestionKeys: prev?.usedQuestionKeys instanceof Set ? prev.usedQuestionKeys : new Set(),
+    lastQuestionKey: String(prev?.lastQuestionKey || ''),
     currentQ: null,
     roundStartedAt: 0,
     hintSent: false,
@@ -5572,6 +5720,11 @@ function startQuizBotInRoom(roomId, rewardCoins = null) {
 function stopQuizBotInRoom(roomId, silent = false) {
   const prev = roomQuizBots.get(roomId);
   clearQuizBotTimers(prev);
+  if (prev) {
+    prev.active = false;
+    prev.roundSeq = (Number(prev.roundSeq) || 0) + 1;
+    prev.currentQ = null;
+  }
   roomQuizBots.delete(roomId);
   if (roomId === 'competitions') {
     db.updateSiteSettings({ quiz_bot_enabled: 0 });
@@ -5590,10 +5743,11 @@ function ensureCompetitionsQuizBotRunning(roomId) {
 
   const existing = roomQuizBots.get('competitions');
   if (!existing) {
-    const bank = getEffectiveQuizBank();
     const bot = {
       active: true,
-      qIndex: Math.floor(Math.random() * Math.max(1, bank.length)),
+      roundSeq: 1,
+      usedQuestionKeys: new Set(),
+      lastQuestionKey: '',
       currentQ: null,
       roundStartedAt: 0,
       hintSent: false,
@@ -5651,8 +5805,8 @@ function checkQuizBotAnswer(entry, content) {
   const qObj = bot.currentQ;
   if (!isQuizAnswerMatch(content, qObj.a)) return;
 
-  const intervalSec = Math.max(10, Number(bot.roundIntervalSec) || Number(db.getSiteSettings().quiz_interval_sec) || 25);
-  const hintSec = Math.max(5, Number(bot.roundHintSec) || Number(db.getSiteSettings().quiz_hint_sec) || 12);
+  const intervalSec = Math.max(5, Number(bot.roundIntervalSec) || Number(db.getSiteSettings().quiz_interval_sec) || 25);
+  const hintSec = Math.max(3, Number(bot.roundHintSec) || Number(db.getSiteSettings().quiz_hint_sec) || 12);
   const baseReward = Math.max(10, Number(bot.roundRewardCoins) || Number(bot.rewardCoins) || Number(db.getSiteSettings().quiz_reward_coins) || 100);
   const elapsedSec = Math.max(0, (Date.now() - (bot.roundStartedAt || Date.now())) / 1000);
   let earnedPoints = baseReward;
@@ -5668,6 +5822,7 @@ function checkQuizBotAnswer(entry, content) {
   }
 
   clearQuizBotTimers(bot);
+  const roundSeq = Number(bot.roundSeq) || 0;
   bot.currentQ = null;
   bot.hintSent = false;
 
@@ -5686,7 +5841,12 @@ function checkQuizBotAnswer(entry, content) {
     '#14532d'
   );
   emitQuizBotState(entry.roomId);
-  bot.nextTimer = setTimeout(() => startRoomQuizRound(entry.roomId), 3500);
+  bot.nextTimer = setTimeout(() => {
+    const latestBot = roomQuizBots.get(entry.roomId);
+    if (latestBot && latestBot.active && latestBot.roundSeq === roundSeq) {
+      startRoomQuizRound(entry.roomId);
+    }
+  }, 3500);
 }
 
 // ==========================================
@@ -6300,10 +6460,13 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
     activeQuizRooms,
     quizSettings: {
       quiz_bot_enabled: settings.quiz_bot_enabled === 0 ? 0 : 1,
+      quiz_interval_value: Number(settings.quiz_interval_value) || Number(settings.quiz_interval_sec) || 25,
+      quiz_interval_unit: settings.quiz_interval_unit === 'min' ? 'min' : 'sec',
       quiz_interval_sec: Number(settings.quiz_interval_sec) || 25,
       quiz_hint_sec: Number(settings.quiz_hint_sec) || 12,
       quiz_reward_coins: Number(settings.quiz_reward_coins) || 100,
       quiz_msg_style: settings.quiz_msg_style || 'royal_gold',
+      quiz_card_size: ['small', 'medium', 'large'].includes(String(settings.quiz_card_size || '')) ? String(settings.quiz_card_size) : 'medium',
       quiz_custom_questions: Array.isArray(settings.quiz_custom_questions) ? settings.quiz_custom_questions : [],
       builtinCount: QUIZ_BANK.length
     },
@@ -6550,7 +6713,24 @@ app.put('/api/owner/ads', requireAdsAccess, async (req, res) => {
 });
 
 async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
-  const { action, roomId, enabled, rewardCoins, intervalSec, hintSec, msgStyle, category, q, answers, displayAnswer, questionId } = body || {};
+  const {
+    action,
+    roomId,
+    enabled,
+    rewardCoins,
+    intervalValue,
+    intervalUnit,
+    intervalSec,
+    hintSec,
+    msgStyle,
+    cardSize,
+    startNow,
+    category,
+    q,
+    answers,
+    displayAnswer,
+    questionId
+  } = body || {};
 
   if (action === 'quiz_bot') {
     const targetRoomId = roomId || 'competitions';
@@ -6570,20 +6750,72 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
 
   if (action === 'quiz_save_settings') {
     const patch = {};
-    if (intervalSec !== undefined) patch.quiz_interval_sec = Math.max(10, Math.min(300, Number(intervalSec) || 25));
-    if (hintSec !== undefined) patch.quiz_hint_sec = Math.max(5, Math.min(90, Number(hintSec) || 12));
+    const resolvedUnit = intervalUnit === 'min' ? 'min' : (intervalUnit === 'sec' ? 'sec' : undefined);
+    if (resolvedUnit !== undefined) patch.quiz_interval_unit = resolvedUnit;
+    if (intervalValue !== undefined) {
+      const unitToUse = resolvedUnit || (db.getSiteSettings().quiz_interval_unit === 'min' ? 'min' : 'sec');
+      const v = Math.max(unitToUse === 'min' ? 1 : 5, Math.min(unitToUse === 'min' ? 60 : 3600, Math.round(Number(intervalValue) || (unitToUse === 'min' ? 1 : 25))));
+      patch.quiz_interval_value = v;
+      patch.quiz_interval_sec = unitToUse === 'min' ? v * 60 : v;
+    } else if (intervalSec !== undefined) {
+      const sec = Math.max(5, Math.min(3600, Math.round(Number(intervalSec) || 25)));
+      patch.quiz_interval_sec = sec;
+      if (resolvedUnit === 'min') {
+        patch.quiz_interval_value = Math.max(1, Math.min(60, Math.round(sec / 60)));
+      } else if (resolvedUnit === 'sec') {
+        patch.quiz_interval_value = sec;
+      }
+    }
+    if (hintSec !== undefined) patch.quiz_hint_sec = Math.max(3, Math.min(1800, Number(hintSec) || 12));
     if (rewardCoins !== undefined) patch.quiz_reward_coins = Math.max(10, Math.min(5000, Number(rewardCoins) || 100));
     if (msgStyle !== undefined) patch.quiz_msg_style = msgStyle;
-    if (enabled !== undefined) patch.quiz_bot_enabled = enabled ? 1 : 0;
-    const updated = db.updateSiteSettings(patch);
-    for (const b of roomQuizBots.values()) {
-      if (updated.quiz_reward_coins) b.rewardCoins = Number(updated.quiz_reward_coins) || 100;
+    if (cardSize !== undefined && ['small', 'medium', 'large'].includes(String(cardSize))) {
+      patch.quiz_card_size = String(cardSize);
     }
+    if (enabled !== undefined) patch.quiz_bot_enabled = enabled ? 1 : 0;
+
+    const updated = db.updateSiteSettings(patch);
+    const activeRooms = [...roomQuizBots.keys()];
+    for (const rid of activeRooms) {
+      const bot = roomQuizBots.get(rid);
+      if (bot) clearQuizBotTimers(bot);
+    }
+
+    if (enabled === false) {
+      for (const rid of activeRooms) {
+        stopQuizBotInRoom(rid, true);
+      }
+    } else {
+      const targetRooms = new Set(activeRooms);
+      if (startNow) {
+        targetRooms.add(roomId || 'competitions');
+      }
+      for (const rid of targetRooms) {
+        if (db.getRoomById(rid)) {
+          startQuizBotInRoom(rid, Number(updated.quiz_reward_coins) || 100);
+        }
+      }
+    }
+
     const pubSettings = db.getPublicSiteSettings();
     if (io) io.emit('settings', pubSettings);
-    db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تحديث إعدادات بوت المسابقات', details: `${updated.quiz_interval_sec}ث / ${updated.quiz_reward_coins} روبي` });
+    const durLabel = formatQuizDurationLabel(updated.quiz_interval_sec, updated.quiz_interval_unit);
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: startNow ? 'حفظ وتشغيل بوت المسابقات' : 'تحديث إعدادات بوت المسابقات',
+      details: `${durLabel} / ${updated.quiz_reward_coins} روبي (${updated.quiz_card_size || 'medium'})`
+    });
     await db.flushWrites();
-    return { status: 200, data: { ok: true, settings: pubSettings } };
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        settings: pubSettings,
+        activeQuizRooms: [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid)
+      }
+    };
   }
 
   if (action === 'quiz_add_question') {
@@ -7440,7 +7672,7 @@ async function getPresenceOrAuthEntry(targetId, roomIdHint = null) {
       userAgent: live?.userAgent || '',
       roomId: live?.roomId || null,
       online: Boolean(live),
-      lastSeenMs: Number(live?.lastSeenMs) || 0
+      lastSeenMs: live ? (Number(live.lastSeenMs) || Date.now()) : (Number(userRow.last_seen_ms) || 0)
     };
   }
 

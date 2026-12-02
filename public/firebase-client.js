@@ -749,6 +749,16 @@
       session.callbacks?.onNotification?.(notif);
     });
 
+    sock.on('news_updated', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onNewsUpdated?.(payload || {});
+    });
+
+    sock.on('wall_updated', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onWallUpdated?.(payload || {});
+    });
+
     sock.on('session_patch', (patch) => {
       if (!session.active || !patch) return;
       session.callbacks?.onSessionPatch?.(patch);

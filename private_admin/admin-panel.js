@@ -483,18 +483,18 @@
       if (!file) throw new Error('لم يتم اختيار صورة.');
       if (window.AsilMediaResizer?.processImage) {
         const res = await window.AsilMediaResizer.processImage(file, preset);
-        return { file: res.file || file, isGif: Boolean(res.isGif), mimeType: res.mimeType || '' };
+        return { file: res.file || file, isGif: Boolean(res.isGif), isAnimated: Boolean(res.isAnimated || res.isGif), mimeType: res.mimeType || '' };
       }
       const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
-      const gifCap = preset === 'frame' ? Math.round(2.5 * 1024 * 1024) : 700 * 1024;
+      const gifCap = preset === 'frame' ? Math.round(2.5 * 1024 * 1024) : (preset === 'emoji' ? Math.round(1.8 * 1024 * 1024) : 700 * 1024);
       if (isGif && file.size > gifCap) {
         throw new Error(
           preset === 'frame'
             ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
-            : 'حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+            : 'حجم صورة GIF المتحركة كبير جداً.'
         );
       }
-      return { file, isGif, mimeType: file.type || '' };
+      return { file, isGif, isAnimated: isGif, mimeType: file.type || '' };
     }
 
     function countryFlagEmoji(rawCountry) {
@@ -1795,13 +1795,26 @@
       const targetRefreshTab = refreshTabOverride || (isOwner ? 'quiz_bot' : 'bot_manager');
       const targetRefreshSub = targetRefreshTab === 'bot_manager' ? 'quiz' : null;
 
+      const curUnit = qs.quiz_interval_unit === 'min' ? 'min' : 'sec';
+      const curIntervalVal = Number(qs.quiz_interval_value) || (curUnit === 'min' ? Math.max(1, Math.round((Number(qs.quiz_interval_sec) || 60) / 60)) : (Number(qs.quiz_interval_sec) || 25));
+      const curCardSize = ['small', 'medium', 'large'].includes(String(qs.quiz_card_size || '')) ? String(qs.quiz_card_size) : 'medium';
+
       body.innerHTML = `
         <div class="owner-suite-section">
           <h4><i class="fa-solid fa-robot" style="color:#F59E0B;"></i> إعدادات بوت المسابقات الذكي (${qs.builtinCount || 32} سؤال مدمج + ${customQuestions.length} سؤال مخصص)</h4>
           <label class="switch-label"><input type="checkbox" id="qbEnabledChk" ${qs.quiz_bot_enabled !== 0 ? 'checked' : ''} /><span>تفعيل بوت المسابقات تلقائياً عند توفر أعضاء</span></label>
           <div class="form-grid-2">
-            <div><label class="muted">الفاصل بين الأسئلة (ثوانٍ: 10–300)</label><input type="number" id="qbIntervalSec" min="10" max="300" value="${Number(qs.quiz_interval_sec) || 26}" /></div>
-            <div><label class="muted">زمن التلميح التلقائي (ثوانٍ: 5–60)</label><input type="number" id="qbHintSec" min="5" max="60" value="${Number(qs.quiz_hint_sec) || 12}" /></div>
+            <div>
+              <label class="muted">الفاصل بين الأسئلة (ثواني / دقائق)</label>
+              <div class="inline-row" style="gap:6px;">
+                <input type="number" id="qbIntervalVal" min="${curUnit === 'min' ? 1 : 5}" max="${curUnit === 'min' ? 60 : 3600}" value="${curIntervalVal}" style="flex:1;" />
+                <select id="qbIntervalUnit" style="width:auto;min-width:88px;">
+                  <option value="sec" ${curUnit === 'sec' ? 'selected' : ''}>ثانية</option>
+                  <option value="min" ${curUnit === 'min' ? 'selected' : ''}>دقيقة</option>
+                </select>
+              </div>
+            </div>
+            <div><label class="muted">زمن التلميح التلقائي (بالثواني: 3–1800)</label><input type="number" id="qbHintSec" min="3" max="1800" value="${Number(qs.quiz_hint_sec) || 12}" /></div>
             <div><label class="muted">جائزة الروبي الأساسية (💎)</label><input type="number" id="qbRewardCoins" min="10" max="5000" value="${Number(qs.quiz_reward_coins) || 100}" /></div>
             <div>
               <label class="muted">لون رسالة البوت (5 خيارات ألوان)</label>
@@ -1813,8 +1826,18 @@
                 <option value="glass_modern" ${(qs.quiz_msg_style === 'glass_modern' || qs.quiz_msg_style === 'glass' || qs.quiz_msg_style === 'classic' || qs.quiz_msg_style === 'classic_compact') ? 'selected' : ''}>5. سماوي زجاجي حديث</option>
               </select>
             </div>
+            <div>
+              <label class="muted">حجم بطاقة السؤال في الدردشة</label>
+              <select id="qbCardSize">
+                <option value="small" ${curCardSize === 'small' ? 'selected' : ''}>صغير (مدمج)</option>
+                <option value="medium" ${curCardSize === 'medium' ? 'selected' : ''}>متوسط (افتراضي)</option>
+                <option value="large" ${curCardSize === 'large' ? 'selected' : ''}>كبير (بارز)</option>
+              </select>
+            </div>
           </div>
-          <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات البوت</button>
+          <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتشغيل الآن</button>
+          </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
           <h4><i class="fa-solid fa-power-off"></i> تشغيل / إيقاف البوت في الغرف</h4>
@@ -1856,14 +1879,42 @@
         </div>
       `;
 
-      $('qbSaveSettingsBtn')?.addEventListener('click', () => runBotCmdAction({
-        action: 'quiz_save_settings',
-        enabled: $('qbEnabledChk')?.checked,
-        intervalSec: Number($('qbIntervalSec')?.value) || 26,
-        hintSec: Number($('qbHintSec')?.value) || 12,
-        rewardCoins: Number($('qbRewardCoins')?.value) || 100,
-        msgStyle: $('qbMsgStyle')?.value || 'royal_gold'
-      }, 'تم حفظ إعدادات بوت المسابقات!', targetRefreshTab, targetRefreshSub));
+      $('qbIntervalUnit')?.addEventListener('change', () => {
+        const unit = $('qbIntervalUnit').value === 'min' ? 'min' : 'sec';
+        const valInput = $('qbIntervalVal');
+        if (!valInput) return;
+        const curNum = Number(valInput.value) || 25;
+        if (unit === 'min') {
+          valInput.min = '1';
+          valInput.max = '60';
+          if (curNum >= 60) valInput.value = String(Math.max(1, Math.min(60, Math.round(curNum / 60))));
+        } else {
+          valInput.min = '5';
+          valInput.max = '3600';
+          if (curNum <= 10) valInput.value = String(Math.max(5, Math.min(3600, curNum * 60)));
+        }
+      });
+
+      $('qbSaveSettingsBtn')?.addEventListener('click', () => {
+        const unit = $('qbIntervalUnit')?.value === 'min' ? 'min' : 'sec';
+        const rawVal = Number($('qbIntervalVal')?.value) || (unit === 'min' ? 1 : 25);
+        const clampedVal = unit === 'min' ? Math.max(1, Math.min(60, Math.round(rawVal))) : Math.max(5, Math.min(3600, Math.round(rawVal)));
+        const intervalSec = unit === 'min' ? clampedVal * 60 : clampedVal;
+        const enabledChecked = Boolean($('qbEnabledChk')?.checked);
+        runBotCmdAction({
+          action: 'quiz_save_settings',
+          enabled: enabledChecked,
+          intervalValue: clampedVal,
+          intervalUnit: unit,
+          intervalSec,
+          hintSec: Number($('qbHintSec')?.value) || 12,
+          rewardCoins: Number($('qbRewardCoins')?.value) || 100,
+          msgStyle: $('qbMsgStyle')?.value || 'royal_gold',
+          cardSize: $('qbCardSize')?.value || 'medium',
+          roomId: $('ownerQuizRoomSel')?.value || 'competitions',
+          startNow: enabledChecked
+        }, enabledChecked ? 'تم حفظ الإعدادات وإعادة تشغيل البوت بالمؤقت الجديد!' : 'تم حفظ إعدادات البوت وإيقافه.', targetRefreshTab, targetRefreshSub);
+      });
 
       $('ownerQuizStartBtn')?.addEventListener('click', () => runBotCmdAction({
         action: 'quiz_bot',
@@ -2958,7 +3009,7 @@
               : `:${customCode ? `${customCode.replace(/^:+|:+$/g, '')}_${i + 1}` : baseName}:`;
             const resEm = await api('/api/admin/emojis', {
               method: 'POST',
-              body: { code: codeVal, imageUrl: up.url, isAnimated: Boolean(up.isAnimated || processed.isGif) }
+              body: { code: codeVal, imageUrl: up.url, isAnimated: Boolean(up.isAnimated || processed.isAnimated || processed.isGif) }
             });
             if (resEm?.emoji && Array.isArray(state.emojis)) {
               state.emojis.unshift(resEm.emoji);

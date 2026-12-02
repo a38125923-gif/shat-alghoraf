@@ -169,6 +169,7 @@
         <div class="topbar-left">
           <button type="button" id="menuDrawerBtn" class="top-icon-btn menu-icon-btn" title="القائمة">
             <span class="ti-ico"><i class="fa-solid fa-bars"></i></span>
+            <span id="drawerMenuRedDot" class="topbar-red-dot hidden" aria-hidden="true"></span>
             <span class="ti-lbl">القائمة</span>
           </button>
         </div>
@@ -429,6 +430,7 @@
         </button>
         <button type="button" id="footerWallBtn" class="footer-nav-btn" title="الحائط">
           <span class="fn-ico"><i class="fa-solid fa-signs-post"></i></span>
+          <span id="wallRedDot" class="footer-red-dot hidden" aria-hidden="true"></span>
           <span class="fn-lbl">الحائط</span>
         </button>
         <button type="button" id="footerRefreshBtn" class="footer-nav-btn" title="تحديث">
@@ -512,8 +514,8 @@
           <button type="button" class="drawer-item" data-drawer="rooms"><i class="fa-solid fa-door-open"></i> قائمة الغرف</button>
           <button type="button" class="drawer-item" data-drawer="room_activity"><i class="fa-solid fa-fire"></i> تفاعل الغرف</button>
           <button type="button" class="drawer-item" data-drawer="member_activity"><i class="fa-solid fa-chart-line"></i> تفاعل الأعضاء بنقاطهم</button>
-          <button type="button" class="drawer-item" data-drawer="news"><i class="fa-solid fa-newspaper"></i> الأخبار</button>
-          <button type="button" class="drawer-item" data-drawer="wall"><i class="fa-solid fa-signs-post"></i> جدار المنشورات</button>
+          <button type="button" class="drawer-item" data-drawer="news"><i class="fa-solid fa-newspaper"></i> الأخبار <span id="newsRedDot" class="menu-red-dot hidden" aria-hidden="true"></span></button>
+          <button type="button" class="drawer-item" data-drawer="wall"><i class="fa-solid fa-signs-post"></i> جدار المنشورات <span id="drawerWallRedDot" class="menu-red-dot hidden" aria-hidden="true"></span></button>
           <button type="button" class="drawer-item" data-drawer="leaderboards"><i class="fa-solid fa-trophy"></i> الكبار والأثرياء</button>
           <button type="button" class="drawer-item" data-drawer="admin_activity"><i class="fa-solid fa-shield-halved"></i> تفاعل الإدارة</button>
           <button type="button" class="drawer-item" data-drawer="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ الإدارة</button>
@@ -701,10 +703,21 @@
                   <label>البلد / الإقامة</label>
                   <input type="text" id="custCountryInput" maxlength="40" placeholder="مثال: السعودية، مصر، العراق..." />
                 </div>
-                <div id="custStatusWrap">
-                  <label>الحالة الآن</label>
-                  <input type="text" id="custStatusInput" maxlength="80" placeholder="اكتب حالتك الحالية بحرية..." />
+                <div id="custLanguageWrap">
+                  <label>اللغة</label>
+                  <select id="custLanguageSelect">
+                    <option value="العربية">العربية</option>
+                    <option value="English">English</option>
+                    <option value="الفرنسية">الفرنسية</option>
+                    <option value="التركية">التركية</option>
+                    <option value="الألمانية">الألمانية</option>
+                    <option value="أخرى">أخرى</option>
+                  </select>
                 </div>
+              </div>
+              <div id="custStatusWrap" style="margin-top:8px;">
+                <label>الحالة الآن</label>
+                <input type="text" id="custStatusInput" maxlength="80" placeholder="اكتب حالتك الحالية بحرية..." />
               </div>
 
               <div id="custBioWrap" style="margin-top:8px;">

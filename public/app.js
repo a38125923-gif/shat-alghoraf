@@ -2082,7 +2082,7 @@
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       html = html.replace(
         new RegExp(escapedCode, 'g'),
-        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
       );
     }
     return html;
@@ -2637,6 +2637,124 @@
     `;
   }
 
+  function copyTextWithFallback(text) {
+    const val = String(text || '');
+    if (!val) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(val).then(() => true).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = val;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      });
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Promise.resolve(Boolean(ok));
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
+  function getSeenNewsStorageKey() {
+    return `asil_seen_news_${state.user?.key || 'guest'}`;
+  }
+
+  function getSeenWallStorageKey() {
+    return `asil_seen_wall_${state.user?.key || 'guest'}`;
+  }
+
+  function getLastSeenNewsId() {
+    let localVal = 0;
+    try { localVal = Number(localStorage.getItem(getSeenNewsStorageKey()) || 0); } catch { /* ignore */ }
+    return Math.max(Number(state.user?.lastSeenNewsId || 0), Number.isFinite(localVal) ? localVal : 0);
+  }
+
+  function getLastSeenWallId() {
+    let localVal = 0;
+    try { localVal = Number(localStorage.getItem(getSeenWallStorageKey()) || 0); } catch { /* ignore */ }
+    return Math.max(Number(state.user?.lastSeenWallId || 0), Number.isFinite(localVal) ? localVal : 0);
+  }
+
+  function getLatestNewsId() {
+    let maxId = 0;
+    for (const n of state.news || []) {
+      const nid = Number(n?.id || 0);
+      if (nid > maxId) maxId = nid;
+    }
+    return maxId;
+  }
+
+  function getLatestFriendWallPostId() {
+    if (!state.user || state.user.isGuest) return 0;
+    const friendKeys = new Set(
+      (state.social?.friends || [])
+        .filter((f) => f && f.status === 'accepted' && f.friend_key)
+        .map((f) => f.friend_key)
+    );
+    if (!friendKeys.size) return 0;
+    let maxId = 0;
+    for (const p of state.social?.wallPosts || []) {
+      if (!p || p.author_key === state.user.key) continue;
+      if (!friendKeys.has(p.author_key)) continue;
+      const pid = Number(p.id || 0);
+      if (pid > maxId) maxId = pid;
+    }
+    return maxId;
+  }
+
+  function updateNewsAndWallRedDots() {
+    const hasUnreadNews = getLatestNewsId() > getLastSeenNewsId();
+    const hasUnreadFriendWall = getLatestFriendWallPostId() > getLastSeenWallId();
+    $('newsRedDot')?.classList.toggle('hidden', !hasUnreadNews);
+    $('wallRedDot')?.classList.toggle('hidden', !hasUnreadFriendWall);
+    $('drawerWallRedDot')?.classList.toggle('hidden', !hasUnreadFriendWall);
+    $('drawerMenuRedDot')?.classList.toggle('hidden', !(hasUnreadNews || hasUnreadFriendWall));
+  }
+
+  function markNewsSeenNow() {
+    const maxId = getLatestNewsId();
+    const nextVal = Math.max(getLastSeenNewsId(), maxId);
+    if (state.user) state.user.lastSeenNewsId = nextVal;
+    try { localStorage.setItem(getSeenNewsStorageKey(), String(nextVal)); } catch { /* ignore */ }
+    updateNewsAndWallRedDots();
+    if (state.token && state.user && !state.user.isGuest && nextVal > 0) {
+      api('/api/social/mark-seen', { method: 'POST', body: { lastSeenNewsId: nextVal } }).catch(() => {});
+    }
+  }
+
+  function markWallSeenNow() {
+    const maxFriendId = getLatestFriendWallPostId();
+    let maxAllWall = maxFriendId;
+    for (const p of state.social?.wallPosts || []) {
+      const pid = Number(p?.id || 0);
+      if (pid > maxAllWall) maxAllWall = pid;
+    }
+    const nextVal = Math.max(getLastSeenWallId(), maxAllWall);
+    if (state.user) state.user.lastSeenWallId = nextVal;
+    try { localStorage.setItem(getSeenWallStorageKey(), String(nextVal)); } catch { /* ignore */ }
+    updateNewsAndWallRedDots();
+    if (state.token && state.user && !state.user.isGuest && nextVal > 0) {
+      api('/api/social/mark-seen', { method: 'POST', body: { lastSeenWallId: nextVal } }).catch(() => {});
+    }
+  }
+
   function updateNotificationBadge(count) {
     state.social.unreadNotifCount = Math.max(0, Number(count) || 0);
     const badge = $('notifBadge');
@@ -2667,6 +2785,7 @@
       pBadge.textContent = String(unreadPm);
       pBadge.classList.toggle('hidden', unreadPm === 0);
     }
+    updateNewsAndWallRedDots();
   }
 
   function renderUserIdentity() {
@@ -4080,7 +4199,10 @@
       inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}font-size:${msgFontSize}px;${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
     }
 
-    row.className = `cody-msg-row ${tierMeta.tierClass}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
+    const quizSizeKey = ['small', 'medium', 'large'].includes(msg.quiz_card_size || state.settings?.quiz_card_size)
+      ? (msg.quiz_card_size || state.settings?.quiz_card_size)
+      : 'medium';
+    row.className = `cody-msg-row ${tierMeta.tierClass}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
     if (useGlassBubbles && !useOwnerPortal) {
       row.style.setProperty('--msg-rank-glow', rankGlowColor);
     }
@@ -4864,6 +4986,37 @@
       return;
     }
 
+    const isRegInit = u.key && String(u.key).startsWith('user:');
+    const isBotInit =
+      Boolean(u.isVirtual) ||
+      u.key === 'system:welcomebot' ||
+      u.key === 'system:quizbot' ||
+      String(u.key || '').startsWith('virtual:');
+
+    let fetchedProfile = null;
+    try {
+      const reqs = [api('/api/social/state')];
+      if (!isSelfPreview && !isBotInit && u.key) {
+        reqs.push(api(`/api/profile/${encodeURIComponent(u.key)}`));
+      }
+      const [socialSettled, profileSettled] = await Promise.allSettled(reqs);
+      if (socialSettled?.status === 'fulfilled' && socialSettled.value) {
+        state.social = { ...state.social, ...socialSettled.value };
+        updateFriendAndPmBadges();
+      }
+      if (profileSettled?.status === 'fulfilled' && profileSettled.value?.user) {
+        fetchedProfile = profileSettled.value;
+        const freshU = profileSettled.value.user;
+        u = {
+          ...u,
+          ...freshU,
+          online: freshU.online !== undefined ? freshU.online : u.online
+        };
+      }
+    } catch {
+      // fallback
+    }
+
     const isReg = u.key && String(u.key).startsWith('user:');
     const targetUserId = isReg ? Number(String(u.key).replace('user:', '')) : null;
     const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
@@ -4900,8 +5053,8 @@
     const canRank = Boolean(targetUserId) && allowedByImmunity && (isOwner || getMiniPanelCapabilities(state.user).canUpgrade || (isRoomOwnerSelf && Boolean(roomOwnerPerms.assign_roles)));
     const canGiveCoins = Boolean(targetUserId) && (isOwner || (allowedByImmunity && hasPerm('give_coins')));
     const showAdminTab = Boolean(!isSelfPreview && allowedByImmunity && (canMod || canBan || canKick || canRoomBan || canClearRoom || canRank || canGiveCoins || isOwner));
-    const canGift = !isSelfPreview && !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
-    const canPmTarget = !isSelfPreview && !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && !isPmLockedForMe() && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+    const canGift = !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
+    const canPmTarget = !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && !isPmLockedForMe() && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
     const allowProfLikes = isFeatureEnabled('feat_profile_likes');
     const allowProfRating = isFeatureEnabled('feat_profile_rating');
     const allowProfMusic = isFeatureEnabled('feat_profile_music');
@@ -4919,16 +5072,15 @@
     const { richRank, interactionRank } = computeUserRanks(u.key);
     const avgRating = !isReg ? '-' : (u.ratingCount > 0 ? (Number(u.ratingSum || 0) / Number(u.ratingCount)).toFixed(1) : '5.0');
     const bgEffectClass = u.profileBgEffect && u.profileBgEffect !== 'none' ? `bg-effect-${u.profileBgEffect}` : '';
+    const isLikedByMe = Boolean(!isSelfPreview && state.user?.key && Array.isArray(u.likedBy) && u.likedBy.includes(state.user.key));
+    const hasAnyBgEffect = Boolean(isTargetOwnerGalaxy || bgEffectClass);
 
-    try {
-      const socialRes = await api('/api/social/state');
-      state.social = { ...state.social, ...socialRes };
-    } catch {
-      // fallback
-    }
-
-    const userWallPosts = (state.social.wallPosts || []).filter((p) => p.author_key === u.key);
-    const friendsList = (state.social.friends || []).filter((f) => f.status === 'accepted');
+    const userWallPosts = Array.isArray(fetchedProfile?.wallPosts)
+      ? fetchedProfile.wallPosts
+      : (state.social.wallPosts || []).filter((p) => p.author_key === u.key);
+    const friendsList = isSelfPreview
+      ? (state.social.friends || []).filter((f) => f.status === 'accepted')
+      : (Array.isArray(fetchedProfile?.friends) ? fetchedProfile.friends : []);
     const profileLink = `${window.location.origin}/?profile=${encodeURIComponent(u.key)}`;
     const dynFields = (state.settings?.custom_profile_fields || []).filter((f) => f && f.enabled !== false && f.label);
     const uCustomFields = (u.customFields && typeof u.customFields === 'object') ? u.customFields : {};
@@ -4936,6 +5088,12 @@
       const val = String(uCustomFields[fld.id] || '').trim();
       return `<div class="info-kv-row"><span><i class="fa-solid fa-tag"></i> ${escapeHtml(fld.label)}</span><strong>${escapeHtml(val || 'غير محدد')}</strong></div>`;
     }).join('');
+    const joinDateText = u.createdAt
+      ? new Date(u.createdAt).toLocaleDateString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric' })
+      : 'غير محدد';
+    const lastSeenText = u.online !== false
+      ? 'متصل الآن 🟢'
+      : (u.lastSeenMs || u.lastSeenAt ? formatTimeAgo(u.lastSeenMs || u.lastSeenAt) : 'غير محدد');
 
     const assignableRanks = canRank ? getAssignableRanksForActor(state.currentRoom) : [];
     const currentRoleObj = getRank(u.role);
@@ -4948,8 +5106,8 @@
     const targetMicSlot = (state.mics || []).find((m) => m && m.holderKey === u.key);
 
     $('quickUserBody').innerHTML = `
-      <div class="profile-luxury-card ${escapeHtml(bgEffectClass)}${isTargetOwnerGalaxy ? ' owner-black-gold-theme owner-galaxy-theme' : ''}">
-        <div class="${isTargetOwnerGalaxy ? 'owner-cosmic-bg-layer' : 'profile-bg-effect-layer'}"></div>
+      <div class="profile-luxury-card${isTargetOwnerGalaxy ? ' owner-black-gold-theme owner-galaxy-theme' : ''}" data-has-bg-effect="${hasAnyBgEffect ? '1' : '0'}">
+        <div id="quBgEffectLayer" class="${isTargetOwnerGalaxy ? 'owner-cosmic-bg-layer' : `profile-bg-effect-layer ${escapeHtml(bgEffectClass || 'bg-effect-none')}`}"></div>
         ${isSelfPreview ? `
           <div class="qu-self-preview-pill">
             <span><i class="fa-solid fa-eye"></i> معاينة بطاقتك كما تظهر للزوار</span>
@@ -4962,7 +5120,7 @@
           <div class="profile-cover-overlay"></div>
           <div class="profile-cover-top-actions cover-actions-left">
             <button type="button" class="hero-circle-glass-btn cover-close-x-btn" id="quHeroCloseBtn" title="إغلاق">✕</button>
-            <button type="button" class="hero-circle-glass-btn" id="quCoverPreviewToggleBtn" title="معاينة الغلاف والبطاقة"><i class="fa-solid fa-eye"></i></button>
+            <button type="button" class="hero-circle-glass-btn" id="quCoverPreviewToggleBtn" title="معاينة كاملة كزائر"><i class="fa-solid fa-eye"></i></button>
           </div>
           ${canSupremeManageMedia ? `
             <div class="profile-cover-top-right">
@@ -4978,7 +5136,7 @@
           <div class="profile-cover-stats-bar">
             <span class="hero-stat-pill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="quVisitorsCountVal">${Number(u.visitorsCount || 0)}</strong> <small>الزوار</small></span>
             ${allowProfRating && isReg ? `<span class="hero-stat-pill" title="النجوم والتقييم"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> <strong id="quRatingAvg">${avgRating}</strong> <small>التقييم</small></span>` : ''}
-            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-thumbs-up" style="color:#38bdf8;"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
+            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn${isLikedByMe ? ' is-liked' : ''}" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-heart"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
           </div>
         </div>
 
@@ -5015,14 +5173,12 @@
             <div class="qu-star-rating-row" id="quStarRatingRow" title="قيّم هذا العضو">
               ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-rate-btn" data-star="${n}"><i class="fa-solid fa-star"></i></button>`).join('')}
             </div>` : ''}
-          ${!isSelfPreview ? `
-            <div class="qu-quick-action-strip">
-              <button type="button" class="btn-secondary btn-xs" id="quMentionBtn"><i class="fa-solid fa-bullhorn"></i> نداء</button>
-              ${canPmTarget ? '<button type="button" class="btn-primary btn-xs" id="quPmBtn"><i class="fa-solid fa-envelope"></i> رسالة</button>' : ''}
-              ${allowProfFriends && !isMe && !state.user?.isGuest && isReg ? '<button type="button" class="btn-secondary btn-xs" id="quFriendBtn"><i class="fa-solid fa-user-plus"></i> صداقة</button>' : ''}
-              ${canGift ? '<button type="button" class="btn-primary btn-xs" style="background:#db2777" id="quGiftBtn"><i class="fa-solid fa-gift"></i> هدية</button>' : ''}
-            </div>
-          ` : ''}
+          <div class="qu-quick-action-strip">
+            <button type="button" class="btn-secondary btn-xs" id="quMentionBtn"><i class="fa-solid fa-bullhorn"></i> نداء</button>
+            ${(isSelfPreview || canPmTarget) ? '<button type="button" class="btn-primary btn-xs" id="quPmBtn"><i class="fa-solid fa-envelope"></i> رسالة</button>' : ''}
+            ${(isSelfPreview || (allowProfFriends && !isMe && !state.user?.isGuest && isReg)) ? '<button type="button" class="btn-secondary btn-xs" id="quFriendBtn"><i class="fa-solid fa-user-plus"></i> صداقة</button>' : ''}
+            ${(isSelfPreview || canGift) ? '<button type="button" class="btn-primary btn-xs" style="background:#db2777" id="quGiftBtn"><i class="fa-solid fa-gift"></i> هدية</button>' : ''}
+          </div>
         </div>
 
         <div class="profile-lower-dark-stage">
@@ -5049,13 +5205,16 @@
                   <strong>${!isReg ? '-' : (interactionRank > 0 ? `#${interactionRank}` : '-')}</strong>
                 </div>
               </div>
-              ${u.bio ? `<div class="profile-about-card"><strong><i class="fa-solid fa-message"></i> رسالة معلوماتي</strong><p>${escapeHtml(u.bio)}</p></div>` : ''}
+              ${u.bio ? `<div class="profile-about-card"><strong><i class="fa-solid fa-message"></i> نبذة عني</strong><p>${escapeHtml(u.bio)}</p></div>` : ''}
               <div class="info-kv-list">
                 <div class="info-kv-row"><span><i class="fa-solid fa-ranking-star"></i> المستوى</span><strong>المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-circle-dot"></i> الحالة</span><strong>${escapeHtml(u.statusText || (u.online === false ? 'غير متصل' : 'متصل'))}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-cake-candles"></i> العمر</span><strong>${u.age ? escapeHtml(String(u.age)) : 'غير محدد'}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-venus-mars"></i> الجنس</span><strong>${escapeHtml(u.gender || 'غير محدد')}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-earth-asia"></i> البلد</span><strong>${escapeHtml(u.country || 'غير محدد')}</strong></div>
+                <div class="info-kv-row"><span><i class="fa-solid fa-language"></i> اللغة</span><strong>${escapeHtml(u.language || 'العربية')}</strong></div>
+                ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-calendar-check"></i> تاريخ الانضمام</span><strong>${escapeHtml(joinDateText)}</strong></div>` : ''}
+                ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-clock-rotate-left"></i> آخر تواجد</span><strong>${escapeHtml(lastSeenText)}</strong></div>` : ''}
                 <div class="info-kv-row"><span><i class="fa-solid fa-bolt"></i> نقاط التفاعل</span><strong>${Number(u.activityPoints || 0)}</strong></div>
                 ${dynFieldsHtml}
               </div>
@@ -5068,11 +5227,17 @@
 
             <div id="quPane_friends" class="qu-pane hidden">
               ${friendsList.length ? friendsList.map((f) => `
-                <div class="admin-list-card">
-                  <div><strong>${escapeHtml(f.friend_name)}</strong><div class="muted">صديق</div></div>
-                  <i class="fa-solid fa-user-check" style="color:#16a34a;"></i>
+                <div class="admin-list-card qu-friend-open-row" data-fk="${escapeHtml(f.friend_key)}" style="cursor:pointer;">
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                    <span class="member-presence-dot ${f.online ? 'online' : 'offline'}" style="flex-shrink:0;"></span>
+                    <div style="min-width:0;">
+                      <strong>${escapeHtml(f.friend_name)}</strong>
+                      <div class="muted">${f.online ? 'متصل الآن' : 'غير متصل'}</div>
+                    </div>
+                  </div>
+                  <i class="fa-solid fa-id-card" style="color:#60a5fa;"></i>
                 </div>
-              `).join('') : '<div class="muted" style="text-align:center;padding:12px;">لا توجد بيانات أصدقاء ظاهرة.</div>'}
+              `).join('') : '<div class="muted" style="text-align:center;padding:12px;">لا يوجد أصدقاء مضافون حتى الآن.</div>'}
             </div>
 
             <div id="quPane_gifts" class="qu-pane hidden">
@@ -5080,7 +5245,7 @@
                 <div class="stat-mini"><span><i class="fa-solid fa-gift"></i> مستلمة</span><strong>${Number(u.giftsReceived || 0)}</strong></div>
                 <div class="stat-mini"><span><i class="fa-solid fa-paper-plane"></i> مرسلة</span><strong>${Number(u.giftsSent || 0)}</strong></div>
               </div>
-              ${canGift ? `<button type="button" class="btn-primary btn-sm" id="quSendGiftInsideTabBtn" style="margin-top:8px;"><i class="fa-solid fa-gift"></i> أرسل هدية لـ ${escapeHtml(u.name)}</button>` : ''}
+              ${!isSelfPreview && canGift ? `<button type="button" class="btn-primary btn-sm" id="quSendGiftInsideTabBtn" style="margin-top:8px;"><i class="fa-solid fa-gift"></i> أرسل هدية لـ ${escapeHtml(u.name)}</button>` : ''}
             </div>
 
             <div id="quPane_relations" class="qu-pane hidden">
@@ -5156,6 +5321,7 @@
         if (!upd) return;
         u.visitorsCount = upd.visitorsCount;
         u.likesCount = upd.likesCount;
+        u.likedBy = upd.likedBy || u.likedBy;
         u.ratingSum = upd.ratingSum;
         u.ratingCount = upd.ratingCount;
         if ($('quVisitorsCountVal')) $('quVisitorsCountVal').textContent = String(upd.visitorsCount || 0);
@@ -5195,11 +5361,21 @@
       });
     });
 
-    $('quCopyLinkBtn')?.addEventListener('click', () => {
-      navigator.clipboard?.writeText(profileLink).then(
-        () => showToast('تم نسخ رابط الملف الشخصي.'),
-        () => showToast('انسخ الرابط من الحقل أعلاه.')
-      );
+    $('quPane_friends')?.querySelectorAll('.qu-friend-open-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const fk = row.dataset.fk;
+        if (!fk) return;
+        const match =
+          state.onlineUsers.find((x) => x.key === fk) ||
+          state.persistentMembers.find((x) => x.key === fk) ||
+          { key: fk, name: row.querySelector('strong')?.textContent || 'عضو' };
+        openQuickUserModal(match);
+      });
+    });
+
+    $('quCopyLinkBtn')?.addEventListener('click', async () => {
+      const copied = await copyTextWithFallback(profileLink);
+      showToast(copied ? 'تم نسخ رابط الملف الشخصي.' : 'انسخ الرابط من الحقل أعلاه.', !copied);
     });
 
     $('quLikeBtn')?.addEventListener('click', async () => {
@@ -5212,22 +5388,31 @@
           const base = Number(u.likesCount || 0);
           likesEl.textContent = String(nextLiked ? base + 1 : base);
         }
-        showToast('👍 هكذا يتفاعل الزوار مع زر الإعجاب في ملفك.');
+        showToast('❤️ هكذا يضع الزوار إعجاباً على ملفك.');
+        return;
+      }
+      if (!state.user || state.user.isGuest) {
+        showToast('الإعجاب متاح للأعضاء المسجلين فقط.', true);
         return;
       }
       try {
         const res = await api('/api/profile/interact', { method: 'POST', body: { targetKey: u.key, like: true } });
         const upd = res?.user || res?.target;
+        const nowLiked = Boolean(res?.liked);
         if (upd) {
           u.likesCount = upd.likesCount;
+          u.likedBy = upd.likedBy || u.likedBy;
           if ($('quLikesCount')) $('quLikesCount').textContent = String(upd.likesCount || 0);
           [state.roomUsers, state.onlineUsers, state.persistentMembers].forEach((arr) => {
             const match = Array.isArray(arr) ? arr.find((x) => x.key === u.key) : null;
-            if (match) match.likesCount = upd.likesCount;
+            if (match) {
+              match.likesCount = upd.likesCount;
+              match.likedBy = upd.likedBy || match.likedBy;
+            }
           });
         }
-        $('quLikeBtn')?.classList.add('is-liked');
-        showToast('👍 تم تسجيل إعجابك بالملف!');
+        $('quLikeBtn')?.classList.toggle('is-liked', nowLiked);
+        showToast(nowLiked ? '❤️ تم تسجيل إعجابك بالملف!' : 'تم إلغاء الإعجاب بالملف.');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -5264,16 +5449,19 @@
     });
 
     $('quMentionBtn')?.addEventListener('click', () => {
+      if (isSelfPreview) return showToast('معاينة زر النداء كما يظهر للزوار.');
       insertMention(u.name, u.key);
       closeModal('quickUserModal');
     });
 
     $('quPmBtn')?.addEventListener('click', () => {
+      if (isSelfPreview) return showToast('معاينة زر الرسالة الخاصة كما يظهر للزوار.');
       closeModal('quickUserModal');
       openSocialModal('pm', u);
     });
 
     $('quFriendBtn')?.addEventListener('click', async () => {
+      if (isSelfPreview) return showToast('معاينة زر طلب الصداقة كما يظهر للزوار.');
       try {
         await api('/api/friends/request', {
           method: 'POST',
@@ -5286,6 +5474,7 @@
     });
 
     const openGiftAction = () => {
+      if (isSelfPreview) return showToast('معاينة زر إرسال الهدية كما يظهر للزوار.');
       closeModal('quickUserModal');
       openGiftModal(u);
     };
@@ -6137,6 +6326,7 @@
     if ($('custAgeInput')) $('custAgeInput').value = u.age ? String(u.age) : '';
     if ($('custGenderSelect')) $('custGenderSelect').value = u.gender || '';
     if ($('custCountryInput')) $('custCountryInput').value = u.country || '';
+    if ($('custLanguageSelect')) $('custLanguageSelect').value = u.language || 'العربية';
 
     $('custNameColor').value = /^#[0-9a-f]{6}$/i.test(u.nameColor || '') ? u.nameColor : '#f8fafc';
     $('custTextColor').value = /^#[0-9a-f]{6}$/i.test(u.textColor || '') ? u.textColor : '#e2e8f0';
@@ -6698,19 +6888,20 @@
     const hasPendingMedia = state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined || Boolean(state.pendingAvatarBlob || state.pendingCoverBlob);
     $('saveCustomizeBtn')?.classList.toggle('has-pending-media', hasPendingMedia);
 
+    const hasBgEff = Boolean(u.profileBgEffect && u.profileBgEffect !== 'none');
     const card = document.querySelector('#customizeModal .profile-luxury-card');
     if (card) {
       const wasPreviewMode = card.classList.contains('profile-card-preview-mode');
       card.className = 'modal-card modal-card-md profile-luxury-card';
       if (isOwnerGalaxy) card.classList.add('owner-black-gold-theme', 'owner-galaxy-theme');
-      if (u.profileBgEffect && u.profileBgEffect !== 'none') {
-        card.classList.add(`bg-effect-${u.profileBgEffect}`);
-      }
+      card.dataset.hasBgEffect = (isOwnerGalaxy || hasBgEff) ? '1' : '0';
       if (wasPreviewMode) card.classList.add('profile-card-preview-mode');
     }
     const bgLayer = $('custBgEffectLayer');
     if (bgLayer) {
-      bgLayer.className = isOwnerGalaxy ? 'owner-cosmic-bg-layer' : 'profile-bg-effect-layer';
+      bgLayer.className = isOwnerGalaxy
+        ? 'owner-cosmic-bg-layer'
+        : `profile-bg-effect-layer ${hasBgEff ? `bg-effect-${u.profileBgEffect}` : 'bg-effect-none'}`;
     }
 
     const lvlNum = Math.max(1, Number(u.level) || Number(getRank(u.role)?.power) || 1);
@@ -6818,6 +7009,7 @@
         age: $('custAgeInput')?.value ? Number($('custAgeInput').value) : 0,
         gender: $('custGenderSelect')?.value || '',
         country: $('custCountryInput')?.value || '',
+        language: $('custLanguageSelect')?.value || 'العربية',
         allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : true,
         allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : true,
         nameColor: $('custNameColor').value,
@@ -6911,22 +7103,47 @@
     $('newsPublishBar').classList.toggle('hidden', !canPublish);
     renderNewsFeed();
     openModal('newsModal');
+    markNewsSeenNow();
   }
 
   function renderNewsFeed() {
     const canDel = state.user?.role === 'site_owner' || hasPerm('publish_news') || hasPerm('access_panel');
+    const myKey = state.user?.key || '';
+    const isGuestUser = !state.user || state.user.isGuest;
     $('newsFeedList').innerHTML = state.news.length
-      ? state.news.map((n) => `
-          <article class="news-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <strong style="font-size:15px;">📰 ${escapeHtml(n.title)}</strong>
-              ${canDel ? `<button type="button" class="btn-danger btn-xs del-news-btn" data-news-id="${n.id}">حذف</button>` : ''}
-            </div>
-            <div class="muted" style="margin-top:3px;">بقلم: ${escapeHtml(n.author_name)} • ${new Date(n.created_at).toLocaleString('ar-EG')}</div>
-            <p style="margin-top:8px;line-height:1.6;">${escapeHtml(n.content)}</p>
-            ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
-          </article>
-        `).join('')
+      ? state.news.map((n) => {
+          const likedBy = Array.isArray(n.liked_by) ? n.liked_by : [];
+          const isLiked = Boolean(myKey && likedBy.includes(myKey));
+          const comments = Array.isArray(n.comments) ? n.comments : [];
+          return `
+            <article class="news-card" data-news-card-id="${n.id}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:15px;">📰 ${escapeHtml(n.title)}</strong>
+                ${canDel ? `<button type="button" class="btn-danger btn-xs del-news-btn" data-news-id="${n.id}">حذف</button>` : ''}
+              </div>
+              <div class="muted" style="margin-top:3px;">بقلم: ${escapeHtml(n.author_name)} • ${new Date(n.created_at).toLocaleString('ar-EG')}</div>
+              <p style="margin-top:8px;line-height:1.6;">${escapeHtml(n.content)}</p>
+              ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
+              <div class="news-card-actions">
+                <button type="button" class="news-like-btn${isLiked ? ' is-liked' : ''}" data-news-id="${n.id}">
+                  <i class="fa-solid fa-heart"></i> <span>${Number(n.likes_count || 0)}</span> إعجاب
+                </button>
+                <span class="muted" style="font-size:12px;"><i class="fa-regular fa-comment-dots"></i> ${comments.length} تعليق</span>
+              </div>
+              <div class="news-comments-wrap">
+                ${comments.map((c) => `
+                  <div class="news-comment-item"><strong>${escapeHtml(c.author_name)}:</strong> ${escapeHtml(c.content)}</div>
+                `).join('')}
+                ${!isGuestUser ? `
+                  <div class="news-comment-composer">
+                    <input type="text" class="news-comment-input" data-news-id="${n.id}" maxlength="300" placeholder="اكتب تعليقاً على الخبر..." />
+                    <button type="button" class="btn-primary btn-xs news-comment-send-btn" data-news-id="${n.id}">إرسال</button>
+                  </div>
+                ` : '<div class="muted" style="font-size:11.5px;">سجّل عضوية دائمة للتعليق والإعجاب بالأخبار.</div>'}
+              </div>
+            </article>
+          `;
+        }).join('')
       : '<div class="muted">لا توجد أخبار منشورة حالياً.</div>';
 
     $('newsFeedList').querySelectorAll('.del-news-btn').forEach((btn) => {
@@ -6935,9 +7152,53 @@
           await api(`/api/news/${btn.dataset.newsId}`, { method: 'DELETE' });
           state.news = state.news.filter((x) => x.id !== Number(btn.dataset.newsId));
           renderNewsFeed();
+          updateNewsAndWallRedDots();
           showToast('تم حذف الخبر.');
         } catch (err) {
           showToast(err.message, true);
+        }
+      });
+    });
+
+    $('newsFeedList').querySelectorAll('.news-like-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state.user || state.user.isGuest) {
+          showToast('الإعجاب بالأخبار متاح للأعضاء المسجلين فقط.', true);
+          return;
+        }
+        try {
+          const res = await api(`/api/news/${btn.dataset.newsId}/like`, { method: 'POST' });
+          if (res?.item) {
+            state.news = state.news.map((x) => (Number(x.id) === Number(res.item.id) ? res.item : x));
+            renderNewsFeed();
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    $('newsFeedList').querySelectorAll('.news-comment-send-btn').forEach((btn) => {
+      const nid = btn.dataset.newsId;
+      const inp = $('newsFeedList').querySelector(`.news-comment-input[data-news-id="${CSS.escape(nid)}"]`);
+      const sendCmt = async () => {
+        const content = inp?.value.trim() || '';
+        if (!content) return;
+        try {
+          const res = await api(`/api/news/${nid}/comment`, { method: 'POST', body: { content } });
+          if (res?.item) {
+            state.news = state.news.map((x) => (Number(x.id) === Number(res.item.id) ? res.item : x));
+            renderNewsFeed();
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      };
+      btn.addEventListener('click', sendCmt);
+      inp?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          sendCmt();
         }
       });
     });
@@ -7384,7 +7645,7 @@
       $('socialModalTitle').textContent = '🔔 الإشعارات';
       await api('/api/notifications/read', { method: 'POST' }).catch(() => {});
       updateNotificationBadge(0);
-      const list = state.social.notifications || [];
+      const list = (state.social.notifications || []).filter((n) => n && n.category !== 'news');
       $('socialModalBody').innerHTML = list.length
         ? list.map((n) => `
             <div class="admin-list-card" style="flex-direction:column;align-items:flex-start;">
@@ -7646,6 +7907,7 @@
     if (mode === 'wall') {
       titleEl.innerHTML = '<i class="fa-solid fa-signs-post"></i> الحائط والمنشورات';
       renderWallFeedInto(bodyEl);
+      markWallSeenNow();
     }
   }
 
@@ -8211,14 +8473,29 @@
           else renderRoomUsers();
           syncLocalMirror(true);
 
+          updateNewsAndWallRedDots();
+          if (state.token && state.user) {
+            api('/api/social/state').then((socialRes) => {
+              if (!socialRes) return;
+              state.social = {
+                ...state.social,
+                ...socialRes,
+                notifications: (Array.isArray(socialRes.notifications) ? socialRes.notifications : []).filter((n) => n && n.category !== 'news')
+              };
+              updateFriendAndPmBadges();
+              updateNewsAndWallRedDots();
+            }).catch(() => {});
+          }
+
           if (!state.deepLinkHandled) {
             state.deepLinkHandled = true;
             const pKey = new URLSearchParams(window.location.search).get('profile');
             if (pKey) {
               const found =
                 state.onlineUsers.find((x) => x.key === pKey) ||
-                state.persistentMembers.find((x) => x.key === pKey);
-              if (found) openQuickUserModal(found);
+                state.persistentMembers.find((x) => x.key === pKey) ||
+                { key: pKey, name: 'عضو' };
+              openQuickUserModal(found);
             }
           }
         },
@@ -8485,7 +8762,7 @@
           state.giftsCatalog = catalog;
         },
         onNotification(notif) {
-          if (!notif) return;
+          if (!notif || notif.category === 'news') return;
           playNotificationChime('notif');
           const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
           if (!cur.some((n) => n.id && n.id === notif.id)) {
@@ -8500,7 +8777,8 @@
           if (!res) return;
           const pms = Array.isArray(res.privateMessages) ? res.privateMessages : [];
           const friends = Array.isArray(res.friends) ? res.friends : state.social.friends;
-          const notifs = Array.isArray(res.notifications) ? res.notifications : state.social.notifications;
+          const notifs = (Array.isArray(res.notifications) ? res.notifications : state.social.notifications || []).filter((n) => n && n.category !== 'news');
+          const wallPosts = Array.isArray(res.wallPosts) ? res.wallPosts : state.social.wallPosts;
           for (const pm of pms) {
             if (pm && pm.id && !lastSeenPmIds.has(pm.id)) {
               lastSeenPmIds.add(pm.id);
@@ -8514,6 +8792,7 @@
           state.social.friends = friends;
           state.social.privateMessages = pms;
           state.social.notifications = notifs;
+          if (Array.isArray(wallPosts)) state.social.wallPosts = wallPosts;
           updateFriendAndPmBadges();
           const unreadNotif = Number(res.unreadNotifCount || 0);
           if (unreadNotif > lastSeenNotifCount) {
@@ -8523,6 +8802,40 @@
           updateNotificationBadge(unreadNotif);
           if (state.activeSlideDrawer === 'pm' && $('slideSheetDrawer')?.classList.contains('open')) {
             openSlideSheetDrawer('pm', state.activeSlidePmTarget);
+          } else if (state.activeSlideDrawer === 'wall' && $('slideSheetDrawer')?.classList.contains('open')) {
+            renderWallFeedInto($('slideSheetBody'));
+            markWallSeenNow();
+          }
+        },
+        onNewsUpdated(payload) {
+          if (!payload) return;
+          if (Array.isArray(payload.news)) state.news = payload.news;
+          const newsModalOpen = !$('newsModal')?.classList.contains('hidden');
+          if (newsModalOpen) {
+            renderNewsFeed();
+            markNewsSeenNow();
+          } else {
+            updateNewsAndWallRedDots();
+            if (payload.latestNews && payload.latestNews.author_key !== state.user?.key) {
+              showToast(`📰 خبر جديد: ${payload.latestNews.title || 'أخبار الموقع'}`);
+            }
+          }
+        },
+        onWallUpdated(payload) {
+          if (!payload) return;
+          if (Array.isArray(payload.wallPosts)) {
+            state.social.wallPosts = payload.wallPosts;
+          } else if (payload.post) {
+            const exists = (state.social.wallPosts || []).some((x) => Number(x.id) === Number(payload.post.id));
+            state.social.wallPosts = exists
+              ? (state.social.wallPosts || []).map((x) => (Number(x.id) === Number(payload.post.id) ? payload.post : x))
+              : [payload.post, ...(state.social.wallPosts || [])];
+          }
+          if (state.activeSlideDrawer === 'wall' && $('slideSheetDrawer')?.classList.contains('open')) {
+            renderWallFeedInto($('slideSheetBody'));
+            markWallSeenNow();
+          } else {
+            updateNewsAndWallRedDots();
           }
         },
         onUnreadPmCount(count) {
@@ -8740,7 +9053,7 @@
     if (tab === 'animated') {
       const isAnimEmoji = (e) => {
         const u = String(e?.image_url || '');
-        return Boolean(e?.is_animated) || /\.(gif|webp|svg)(\?|$)/i.test(u) || /^data:image\/(gif|webp|svg\+xml)/i.test(u);
+        return Boolean(e?.is_animated) || /\.(gif|webp|apng|svg)(\?|$)/i.test(u) || /^data:image\/(gif|webp|apng|svg\+xml)/i.test(u);
       };
       const animatedCustom = (state.emojis || []).filter((e) => e.image_url && isAnimEmoji(e));
       const builtinHtml = ANIMATED_STICKERS.map((st) => `
@@ -8750,7 +9063,7 @@
       `).join('');
       const customGifHtml = animatedCustom.map((e) => `
         <button type="button" class="emoji-pick-btn sticker-gif-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}">
-          <img src="${escapeHtml(e.image_url)}" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" />
+          <img src="${escapeHtml(e.image_url)}" decoding="async" alt="${escapeHtml(e.code)}" />
         </button>
       `).join('');
       grid.innerHTML = builtinHtml + customGifHtml;
@@ -8784,7 +9097,7 @@
 
     if (tab === 'custom') {
       grid.innerHTML = state.emojis.length
-        ? state.emojis.map((e) => `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(e.code)}"><img src="${escapeHtml(e.image_url)}" loading="lazy" decoding="async" alt="" /></button>`).join('')
+        ? state.emojis.map((e) => `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}"><img src="${escapeHtml(e.image_url)}" decoding="async" alt="${escapeHtml(e.code)}" /></button>`).join('')
         : '<div class="muted" style="grid-column:1/-1;text-align:center;">لا توجد ملصقات مخصصة.</div>';
     } else {
       const list = EMOJI_CATEGORIES[tab] || EMOJI_CATEGORIES.faces;
@@ -9650,6 +9963,11 @@
         age: $('custAgeInput')?.value ? Number($('custAgeInput').value) : (u.age || 0),
         gender: $('custGenderSelect')?.value || u.gender || '',
         country: $('custCountryInput')?.value?.trim() || u.country || '',
+        language: $('custLanguageSelect')?.value || u.language || 'العربية',
+        profileBgEffect: u.profileBgEffect || 'none',
+        createdAt: u.createdAt,
+        lastSeenMs: u.lastSeenMs,
+        likedBy: u.likedBy || [],
         allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : u.allowCalls !== false,
         allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : u.allowPm !== false,
         nameColor: $('custNameColor')?.value || u.nameColor,
@@ -9750,12 +10068,14 @@
         return window.AsilMediaResizer.processImage(file, preset);
       }
       const isGif = await isGifUploadFile(file);
-      const gifCap = preset === 'frame' ? Math.round(2.5 * 1024 * 1024) : 700 * 1024;
+      const gifCap = preset === 'frame'
+        ? Math.round(2.5 * 1024 * 1024)
+        : (preset === 'emoji' ? Math.round(1.8 * 1024 * 1024) : 700 * 1024);
       if (isGif && file.size > gifCap) {
         throw new Error(
           preset === 'frame'
             ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
-            : 'حجم صورة GIF المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+            : 'حجم الصورة المتحركة يجب ألا يتجاوز الحد المسموح.'
         );
       }
       return { file, blob: file, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
@@ -9900,12 +10220,10 @@
         showToast(err.message, true);
       }
     });
-    $('custCopyLinkBtn')?.addEventListener('click', () => {
+    $('custCopyLinkBtn')?.addEventListener('click', async () => {
       const link = $('custProfileLinkInput')?.value || window.location.href;
-      navigator.clipboard?.writeText(link).then(
-        () => showToast('تم نسخ رابط حسابك الشخصي.'),
-        () => showToast('انسخ الرابط من الحقل.')
-      );
+      const copied = await copyTextWithFallback(link);
+      showToast(copied ? 'تم نسخ رابط حسابك الشخصي.' : 'انسخ الرابط من الحقل.', !copied);
     });
     $('custWallSubmitBtn')?.addEventListener('click', async () => {
       const content = $('custWallInput')?.value.trim();

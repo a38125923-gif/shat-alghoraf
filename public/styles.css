@@ -1663,10 +1663,12 @@ textarea:focus {
 }
 
 .inline-custom-emoji {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
   vertical-align: middle;
   margin: 0 2px;
+  border-radius: 6px;
 }
 
 /* SLIM JOIN STRIP */
@@ -2282,6 +2284,7 @@ textarea:focus {
 }
 
 .footer-nav-btn {
+  position: relative;
   background: transparent;
   border: none;
   color: #ffffff;
@@ -2468,8 +2471,8 @@ textarea:focus {
 }
 
 .emoji-pick-btn img {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   object-fit: contain;
 }
 
@@ -3212,7 +3215,11 @@ textarea:focus {
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.22;
+  opacity: 0.9;
+}
+
+.profile-bg-effect-layer.bg-effect-none {
+  opacity: 0;
 }
 
 .bg-effect-animated_flames {
@@ -3224,11 +3231,11 @@ textarea:focus {
 
 @keyframes flameBgPulse {
   from {
-    opacity: 0.16;
+    opacity: 0.72;
     filter: hue-rotate(0deg);
   }
   to {
-    opacity: 0.32;
+    opacity: 0.95;
     filter: hue-rotate(-14deg);
   }
 }
@@ -4151,11 +4158,16 @@ textarea:focus {
 }
 
 .profile-cover-hero.cover-preview-clean .profile-cover-overlay,
-.profile-cover-hero.cover-preview-clean .profile-cover-stats-bar,
 .profile-cover-hero.cover-preview-clean .owner-cosmic-cover-vortex,
 .profile-cover-hero.cover-preview-clean .owner-galaxy-corner-seal {
   opacity: 0 !important;
   pointer-events: none !important;
+}
+
+.profile-cover-hero.cover-preview-clean .profile-cover-stats-bar,
+.profile-cover-hero.cover-preview-clean .profile-cover-bottom-bar {
+  opacity: 1 !important;
+  pointer-events: auto !important;
 }
 
 .profile-cover-hero.cover-preview-clean .profile-cover-img {
@@ -4173,9 +4185,10 @@ textarea:focus {
 .profile-card-preview-mode #custDeleteCoverBtn,
 .profile-card-preview-mode #custSwitchToMoreBtn,
 .profile-card-preview-mode #quOwnerUploadCoverBtn,
-.profile-card-preview-mode #quOwnerCoverDelBtn {
-  opacity: 0;
-  pointer-events: none;
+.profile-card-preview-mode #quOwnerCoverDelBtn,
+.profile-card-preview-mode #quOwnerModMenuWrap {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 .profile-cover-top-actions.cover-actions-left {
@@ -8848,8 +8861,9 @@ textarea:focus {
 #customizeModal .profile-card-preview-mode .profile-below-cover-bar,
 #customizeModal .profile-card-preview-mode .avatar-inner-actions,
 #customizeModal .profile-card-preview-mode #custUploadCoverBtn,
+#customizeModal .profile-card-preview-mode #custDeleteCoverBtn,
 #customizeModal .profile-card-preview-mode #custMiniMusicEditBtn,
-#customizeModal .profile-card-preview-mode .profile-lower-dark-stage {
+#customizeModal .profile-card-preview-mode #custModalFooter {
   display: none !important;
 }
 
@@ -11821,6 +11835,176 @@ textarea:focus {
   font-weight: 700;
   cursor: pointer;
 }
+
+/* ==========================================================================
+   FULL-CARD PROFILE BACKGROUND EFFECT LAYER (TRANSLUCENT LOWER STAGE)
+   ========================================================================== */
+.profile-luxury-card[data-has-bg-effect="1"] .profile-lower-dark-stage,
+.owner-black-gold-theme.profile-luxury-card[data-has-bg-effect="1"] .profile-lower-dark-stage {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.56) 0%, rgba(15, 23, 42, 0.72) 100%) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.profile-luxury-card[data-has-bg-effect="1"] .profile-centered-identity,
+.owner-black-gold-theme.profile-luxury-card[data-has-bg-effect="1"] .profile-centered-identity {
+  background: rgba(15, 23, 42, 0.42) !important;
+}
+
+.profile-luxury-card[data-has-bg-effect="1"] .cust-tabs-nav.six-tabs,
+.profile-luxury-card[data-has-bg-effect="1"] .profile-6tabs-bar {
+  background: rgba(15, 23, 42, 0.68) !important;
+}
+
+.profile-luxury-card[data-has-bg-effect="1"] .info-kv-row,
+.profile-luxury-card[data-has-bg-effect="1"] .admin-list-card,
+.profile-luxury-card[data-has-bg-effect="1"] .stat-mini,
+.profile-luxury-card[data-has-bg-effect="1"] .addon-block,
+.profile-luxury-card[data-has-bg-effect="1"] .news-card {
+  background: rgba(15, 23, 42, 0.72) !important;
+  backdrop-filter: blur(4px);
+}
+
+/* PROFILE HEART LIKE TOGGLE */
+.qu-thumbs-like-btn.is-liked,
+.qu-thumbs-like-btn.is-liked:hover {
+  background: rgba(244, 63, 94, 0.18) !important;
+  border-color: rgba(251, 113, 133, 0.75) !important;
+  color: #fecdd3 !important;
+  box-shadow: 0 2px 10px rgba(244, 63, 94, 0.25);
+}
+.qu-thumbs-like-btn.is-liked i {
+  color: #fb7185 !important;
+}
+
+/* QUIZ BOT CARD SIZE VARIANTS */
+.cody-msg-row.quiz-bot-msg-card.quiz-size-small {
+  max-width: 78%;
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 10px;
+}
+.cody-msg-row.quiz-bot-msg-card.quiz-size-small .msg-text-inline {
+  font-size: 12px !important;
+}
+.cody-msg-row.quiz-bot-msg-card.quiz-size-medium {
+  max-width: 92%;
+  padding: 8px 11px;
+}
+.cody-msg-row.quiz-bot-msg-card.quiz-size-large {
+  max-width: 100%;
+  padding: 12px 15px;
+  font-size: 15.5px;
+  border-width: 2px;
+}
+.cody-msg-row.quiz-bot-msg-card.quiz-size-large .msg-text-inline {
+  font-size: 15.5px !important;
+  line-height: 1.65;
+}
+
+/* RED DOT BADGES FOR NEWS & FRIEND WALL */
+.topbar-red-dot,
+.footer-red-dot {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.menu-red-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.85);
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+/* NEWS CARD LIKES & COMMENTS */
+.news-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  flex-wrap: wrap;
+}
+
+.news-like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.news-like-btn.is-liked {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: rgba(251, 113, 133, 0.7);
+  color: #fecdd3;
+}
+
+.news-like-btn.is-liked i {
+  color: #fb7185;
+}
+
+.news-comments-wrap {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.news-comment-item {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  padding: 6px 9px;
+  font-size: 12px;
+  color: #e2e8f0;
+}
+
+.news-comment-item strong {
+  color: #fbbf24;
+}
+
+.news-comment-composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.news-comment-composer input {
+  flex: 1;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
 
 
 
