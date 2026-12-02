@@ -437,6 +437,26 @@
     const getRank = rawCtx.getRank;
     const hasPerm = rawCtx.hasPerm;
     const roleBadgeHTML = rawCtx.roleBadgeHTML;
+    const formatAvatarHTML = typeof rawCtx.formatAvatarHTML === 'function'
+      ? rawCtx.formatAvatarHTML
+      : (userObj, sizeClass = '') => {
+          const name = String(userObj?.sender_name || userObj?.name || 'ع').trim();
+          const avatarUrl = userObj?.avatar_url || userObj?.avatarUrl || '';
+          const frame = userObj?.avatar_frame || userObj?.avatarFrame || 'none';
+          const letter = escapeHtml(name.slice(0, 1) || 'ع');
+          const inner = avatarUrl
+            ? `<img src="${escapeHtml(avatarUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(name)}" />`
+            : `<span class="avatar-letter">${letter}</span>`;
+          return `<span class="avatar-wrap ${sizeClass} frame-${escapeHtml(frame)}"><span class="avatar-core-circle">${inner}</span></span>`;
+        };
+    const formatNameHTML = typeof rawCtx.formatNameHTML === 'function'
+      ? rawCtx.formatNameHTML
+      : (userObj) => {
+          const name = escapeHtml(userObj?.sender_name || userObj?.name || 'عضو');
+          const role = userObj?.sender_role || userObj?.role || 'member';
+          const col = role === 'site_owner' ? '#fbbf24' : (userObj?.name_color || userObj?.nameColor || '#f8fafc');
+          return `<span class="sender-name-btn" style="color:${escapeHtml(col)};font-weight:800;">${role === 'site_owner' ? '👑 ' : ''}${name}</span>`;
+        };
     const formatRemainingMmSs = rawCtx.formatRemainingMmSs;
     const RANK_ICON_PRESETS = rawCtx.RANK_ICON_PRESETS || DEFAULT_ICON_PRESETS;
     const RANK_BADGE_STYLES = rawCtx.RANK_BADGE_STYLES || DEFAULT_BADGE_STYLES;
@@ -1231,6 +1251,14 @@
               <button type="button" id="ownerSaveProtBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الحماية</button>
             </div>
             <div class="owner-suite-section">
+              <h4><i class="fa-solid fa-users-viewfinder" style="color:#fbbf24;"></i> الرقم الإضافي (الوهمي) لعدّاد المتواجدين</h4>
+              <p class="muted" style="margin:0 0 6px;">يُضاف إلى عدّاد المتواجدين الظاهر في واجهة الشات فقط (عدد صحيح ≥ 0) ويُحفظ في Firebase مع بث التحديث فوراً دون إنشاء أي أسماء أو صور وهمية في القائمة.</p>
+              <div class="inline-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
+                <input type="number" id="ownerProtOnlineBoost" min="0" max="5000" step="1" value="${Math.max(0, Math.floor(Number(prot.online_boost) || 0))}" style="max-width:160px;" />
+                <button type="button" id="ownerSaveOnlineBoostBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وبث العدّاد فوراً</button>
+              </div>
+            </div>
+            <div class="owner-suite-section">
               <h4><i class="fa-solid fa-door-closed"></i> تحكم فوري بالغرف والمايكات</h4>
               <select id="ownerRoomCtrlSel">${roomOpts}</select>
               <div class="inline-row" style="flex-wrap:wrap;">
@@ -1344,6 +1372,14 @@
             banned_words: words
           }
         }, 'تم حفظ إعدادات الحماية ومكافحة التكرار!', 'protection', 'rules');
+      });
+      $('ownerSaveOnlineBoostBtn')?.addEventListener('click', () => {
+        const boostVal = Math.max(0, Math.min(5000, Math.floor(Number($('ownerProtOnlineBoost')?.value) || 0)));
+        if ($('ownerProtOnlineBoost')) $('ownerProtOnlineBoost').value = String(boostVal);
+        runOwnerCmdAction({
+          action: 'update_protections',
+          protections: { online_boost: boostVal }
+        }, `تم حفظ وبث الرقم الإضافي (+${boostVal}) لعدّاد المتواجدين فوراً!`, 'protection', 'rules');
       });
       $('ownerFreezeRoomOnBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'freeze_room', roomId: $('ownerRoomCtrlSel').value, enabled: true }, 'تم تجميد الغرفة.', 'protection', 'rules'));
       $('ownerFreezeRoomOffBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'freeze_room', roomId: $('ownerRoomCtrlSel').value, enabled: false }, 'تم فك تجميد الغرفة.', 'protection', 'rules'));
@@ -2414,7 +2450,7 @@
               <div class="form-grid-2">
                 <div><label class="muted">أقل جائزة</label><input type="number" id="ownerLuckyMin" value="${Number(prot.lucky_box_min) || 50}" min="10" /></div>
                 <div><label class="muted">أكبر جائزة</label><input type="number" id="ownerLuckyMax" value="${Number(prot.lucky_box_max) || 500}" min="10" /></div>
-                <div><label class="muted">تعزيز المتواجدين (+)</label><input type="number" id="ownerOnlineBoost" value="${Number(prot.online_boost) || 0}" min="0" max="5000" /></div>
+                <div><label class="muted">الرقم الإضافي لعدّاد المتواجدين (+)</label><input type="number" id="ownerOnlineBoost" value="${Math.max(0, Math.floor(Number(prot.online_boost) || 0))}" min="0" max="5000" step="1" /></div>
                 <div><label class="muted">مكافأة الدعوة</label><input type="number" id="ownerRefBonus" value="${Number(prot.referral_bonus) || 200}" min="0" max="10000" /></div>
               </div>
               <button type="button" id="ownerSaveBoostsBtn" class="btn-primary btn-sm">حفظ إعدادات التنشيط</button>
@@ -2995,10 +3031,10 @@
           lucky_box_enabled: $('ownerLuckyEnabled').checked ? 1 : 0,
           lucky_box_min: Number($('ownerLuckyMin').value) || 50,
           lucky_box_max: Number($('ownerLuckyMax').value) || 500,
-          online_boost: Number($('ownerOnlineBoost').value) || 0,
+          online_boost: Math.max(0, Math.min(5000, Math.floor(Number($('ownerOnlineBoost').value) || 0))),
           referral_bonus: Number($('ownerRefBonus').value) || 200
         }
-      }, 'تم حفظ إعدادات التنشيط!', 'members_control', 'engagement'));
+      }, 'تم حفظ إعدادات التنشيط وبث العدّاد فوراً!', 'members_control', 'engagement'));
     }
 
     function renderBansMutesTab(body, ov, suite, isOwner) {
@@ -3296,158 +3332,531 @@
       const radarMap = new Map();
       const initialRooms = Array.isArray(ov.rooms) ? ov.rooms : (Array.isArray(state.rooms) ? state.rooms : []);
       initialRooms.forEach((rm) => {
+        if (!rm?.id) return;
         radarMap.set(rm.id, {
           room: rm,
-          onlineCount: Number(rm.realOnlineCount ?? rm.onlineCount ?? 0),
+          onlineCount: Number(rm.realOnlineCount ?? 0),
+          activeMicsCount: 0,
           activeMics: [],
-          messages: []
+          messages: [],
+          loadedDetail: false
         });
       });
 
+      let activeRoomId = null;
+      let lockedRoomOrder = null;
+      let radarRequestSeq = 0;
+
+      const THEME_SWATCHES = {
+        classic_light: 'linear-gradient(135deg, #334155 0%, #1e293b 100%)',
+        warm_peach: 'linear-gradient(135deg, #fb923c 0%, #7c2d12 100%)',
+        sunset_rose: 'linear-gradient(135deg, #fb7185 0%, #881337 100%)',
+        sky_breeze: 'linear-gradient(135deg, #38bdf8 0%, #0c4a6e 100%)',
+        royal_night: 'linear-gradient(135deg, #1e293b 0%, #090d16 100%)'
+      };
+
+      const getOrderedEntries = () => {
+        const entries = [...radarMap.values()];
+        if (activeRoomId && Array.isArray(lockedRoomOrder) && lockedRoomOrder.length) {
+          const idxMap = new Map(lockedRoomOrder.map((id, idx) => [id, idx]));
+          return entries.sort((a, b) => {
+            const ia = idxMap.has(a.room.id) ? idxMap.get(a.room.id) : 9999;
+            const ib = idxMap.has(b.room.id) ? idxMap.get(b.room.id) : 9999;
+            return ia - ib;
+          });
+        }
+        return entries.sort((a, b) => {
+          const aLive = (Number(a.onlineCount) || 0) * 1000 + (Number(a.activeMicsCount) || 0) * 500 + (Number(a.room?.activity_points) || 0);
+          const bLive = (Number(b.onlineCount) || 0) * 1000 + (Number(b.activeMicsCount) || 0) * 500 + (Number(b.room?.activity_points) || 0);
+          if (bLive !== aLive) return bLive - aLive;
+          return String(a.room?.name || '').localeCompare(String(b.room?.name || ''), 'ar');
+        });
+      };
+
       body.innerHTML = `
-        <div class="radar-toolbar">
-          <div class="radar-live-badge">
-            <span class="radar-live-dot"></span>
-            <span>رادار الغرف المباشر — بث حي لآخر 30 رسالة بكل غرفة (يُفعّل أثناء فتح هذا التبويب فقط)</span>
+        <div class="radar-cabin-shell">
+          <div class="radar-toolbar radar-cabin-toolbar">
+            <div class="radar-live-badge">
+              <span class="radar-live-dot"></span>
+              <span>رادار المقصورة العلوية — اضغط على أي غرفة لفتح بثها المباشر</span>
+            </div>
+            <div class="inline-row" style="gap:8px;">
+              <span class="muted" id="radarRoomsCountBadge">${radarMap.size} غرف</span>
+              <button type="button" id="radarRefreshAllBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> تحديث</button>
+            </div>
           </div>
-          <div class="inline-row" style="gap:8px;">
-            <span class="muted" id="radarRoomsCountBadge">${initialRooms.length} غرف</span>
-            <button type="button" id="radarRefreshAllBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> تحديث فوري</button>
+
+          <div id="radarCabinStrip" class="radar-cabin-strip" role="tablist" aria-label="شريط الغرف المباشر"></div>
+
+          <div id="radarCabinActiveBar" class="radar-cabin-active-bar hidden"></div>
+
+          <div id="radarCabinStageWrap" class="radar-cabin-stage-wrap hidden">
+            <div id="radarCabinStage" class="radar-cabin-stage"></div>
           </div>
-        </div>
-        <div id="radarRoomsGrid" class="radar-rooms-grid">
-          <div class="muted" style="padding:18px;text-align:center;">جاري الاتصال برادار الغرف المباشر...</div>
+
+          <div id="radarCabinEmptyHint" class="radar-cabin-empty-hint">
+            <i class="fa-solid fa-tower-broadcast" style="font-size:22px;color:#fbbf24;"></i>
+            <div>اختر غرفة من الشريط العلوي لفتح المراقبة الحية لآخر 30 رسالة والمايكات والتحكم الفوري</div>
+          </div>
         </div>
       `;
 
-      const formatMsgSummaryHtml = (rid, m) => {
+      const formatRadarTime = (ms) => {
+        if (!ms) return '';
+        try {
+          return new Date(Number(ms)).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+        } catch {
+          return '';
+        }
+      };
+
+      const renderCabinMsgHtml = (rid, m) => {
         if (!m || !m.id) return '';
-        const isSys = Boolean(m.is_admin_notice || m.msg_type === 'system' || m.sender_key === 'system:official');
+        const isSys = Boolean(m.is_admin_notice || m.msg_type === 'system' || m.sender_key === 'system:official' || m.sender_key === 'system:quizbot' || m.sender_key === 'system:welcomebot');
         const senderKey = String(m.sender_key || '');
-        const isOwnerSender = m.sender_role === 'site_owner' || senderKey === state.user?.key;
-        let textPreview = String(m.content || '').trim();
-        if (m.msg_type === 'youtube') textPreview = `📺 فيديو يوتيوب: ${textPreview || m.video_meta?.title || 'فيديو'}`;
-        else if (!textPreview && m.msg_type === 'image') textPreview = '[صورة]';
-        else if (!textPreview && m.msg_type === 'audio') textPreview = '[رسالة صوتية]';
-        else if (!textPreview && m.msg_type === 'sticker') textPreview = '[ملصق]';
-        else if (m.msg_type === 'image' && textPreview) textPreview = `🖼️ ${textPreview}`;
-        else if (m.msg_type === 'audio' && textPreview) textPreview = `🎙️ ${textPreview}`;
+        const isOwnerSender = m.sender_role === 'site_owner' && !isSys;
+        const rawTxt = String(m.content || '').trim();
+        const rawCol = String(m.text_color || '').trim();
+        let txtColor = '#f1f5f9';
+        if (/^#[0-9a-fA-F]{6}$/.test(rawCol)) {
+          const rC = parseInt(rawCol.slice(1, 3), 16);
+          const gC = parseInt(rawCol.slice(3, 5), 16);
+          const bC = parseInt(rawCol.slice(5, 7), 16);
+          const lum = (0.299 * rC + 0.587 * gC + 0.114 * bC) / 255;
+          if (lum >= 0.42) txtColor = rawCol;
+        }
+        const fontSize = Math.max(12, Math.min(17, Number(m.font_size || m.fontSize) || 13.5));
+
+        let bodyContentHtml = '';
+        if (m.msg_type === 'youtube' && m.video_meta?.videoId) {
+          const ytTitle = String(m.video_meta?.title || rawTxt || 'فيديو يوتيوب').trim();
+          const ytThumb = String(m.video_meta?.thumbnail || `https://i.ytimg.com/vi/${m.video_meta.videoId}/hqdefault.jpg`);
+          bodyContentHtml = `
+            <div class="radar-cabin-media-yt">
+              <img src="${escapeHtml(ytThumb)}" loading="lazy" alt="" />
+              <span>📺 ${escapeHtml(ytTitle)}</span>
+            </div>
+          `;
+        } else if (m.msg_type === 'image' && m.media_url) {
+          bodyContentHtml = `
+            ${rawTxt ? `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>` : ''}
+            <img src="${escapeHtml(m.media_url)}" class="radar-cabin-msg-img" loading="lazy" alt="صورة" onclick="window.open(this.src,'_blank')" />
+          `;
+        } else if (m.msg_type === 'audio' && m.media_url) {
+          bodyContentHtml = `
+            ${rawTxt ? `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>` : ''}
+            <audio controls src="${escapeHtml(m.media_url)}" class="radar-cabin-msg-audio"></audio>
+          `;
+        } else {
+          bodyContentHtml = `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>`;
+        }
+
+        const replyHtml = m.reply_to && (m.reply_to.senderName || m.reply_to.content)
+          ? `<div class="radar-cabin-reply">↩️ ${escapeHtml(m.reply_to.senderName || 'عضو')}: ${escapeHtml(String(m.reply_to.content || '').slice(0, 70))}</div>`
+          : '';
+
+        const avatarHtml = formatAvatarHTML(m, 'sm');
+        const badgeHtml = roleBadgeHTML(m.sender_role || (isSys ? 'system' : 'member'), true);
+        const nameHtml = formatNameHTML(m, { surface: 'dark' });
+        const timeStr = formatRadarTime(m.created_at_ms || m.created_at);
 
         return `
-          <div class="radar-msg-row" data-radar-msg-id="${escapeHtml(m.id)}">
-            <div class="radar-msg-body">
-              <strong style="color:${isSys ? '#fbbf24' : '#93c5fd'};">${escapeHtml(m.sender_name || 'مستخدم')}:</strong>
-              <span>${escapeHtml(textPreview.slice(0, 180))}</span>
-            </div>
-            <div class="radar-msg-actions">
-              ${!isSys && senderKey && !isOwnerSender ? `
-                <button type="button" class="radar-mini-btn warn radar-mute-user-btn" data-rid="${escapeHtml(rid)}" data-uk="${escapeHtml(senderKey)}" data-uname="${escapeHtml(m.sender_name || '')}" title="كتم العضو (15 دقيقة)">
-                  <i class="fa-solid fa-volume-xmark"></i>
-                </button>
-              ` : ''}
-              <button type="button" class="radar-mini-btn danger radar-del-msg-btn" data-rid="${escapeHtml(rid)}" data-mid="${escapeHtml(m.id)}" title="حذف الرسالة">
-                <i class="fa-solid fa-trash-can"></i>
-              </button>
+          <div class="radar-cabin-msg-row ${isOwnerSender ? 'is-owner-msg' : ''} ${isSys ? 'is-sys-msg' : ''}" data-radar-msg-id="${escapeHtml(m.id)}">
+            <div class="radar-cabin-msg-avatar">${avatarHtml}</div>
+            <div class="radar-cabin-msg-main">
+              <div class="radar-cabin-msg-head">
+                <div class="radar-cabin-msg-identity">
+                  ${badgeHtml}
+                  ${nameHtml}
+                  ${timeStr ? `<span class="radar-cabin-msg-time">${escapeHtml(timeStr)}</span>` : ''}
+                </div>
+                <div class="radar-msg-actions">
+                  ${!isSys && senderKey && !isOwnerSender && senderKey !== state.user?.key ? `
+                    <button type="button" class="radar-mini-btn warn radar-mute-user-btn" data-rid="${escapeHtml(rid)}" data-uk="${escapeHtml(senderKey)}" data-uname="${escapeHtml(m.sender_name || '')}" title="كتم العضو (15 دقيقة)">
+                      <i class="fa-solid fa-volume-xmark"></i>
+                    </button>
+                  ` : ''}
+                  <button type="button" class="radar-mini-btn danger radar-del-msg-btn" data-rid="${escapeHtml(rid)}" data-mid="${escapeHtml(m.id)}" title="حذف الرسالة">
+                    <i class="fa-solid fa-trash-can"></i>
+                  </button>
+                </div>
+              </div>
+              ${replyHtml}
+              ${bodyContentHtml}
             </div>
           </div>
         `;
       };
 
-      const renderCardMics = (rid) => {
-        const entry = radarMap.get(rid);
-        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
-        if (!entry || !card) return;
-        const micsEl = card.querySelector('.radar-mics-strip');
-        if (!micsEl) return;
+      const renderTopStrip = () => {
+        const strip = $('radarCabinStrip');
+        if (!strip) return;
+        const ordered = getOrderedEntries();
+        if ($('radarRoomsCountBadge')) {
+          $('radarRoomsCountBadge').textContent = `${ordered.length} غرف`;
+        }
+        if (!ordered.length) {
+          strip.innerHTML = '<div class="muted" style="padding:12px;">لا توجد غرف متاحة للمراقبة.</div>';
+          return;
+        }
+        strip.innerHTML = ordered.map((entry) => {
+          const r = entry.room || {};
+          const rid = r.id;
+          const cnt = Number(entry.onlineCount) || 0;
+          const micsCnt = Number(entry.activeMicsCount) || 0;
+          const isActiveRoom = cnt > 0 || micsCnt > 0;
+          const isOpen = activeRoomId === rid;
+          const thumbSrc = r.wallpaper_url || r.image_url || '';
+          const themeBg = r.bg_custom || THEME_SWATCHES[r.bg_theme] || THEME_SWATCHES.royal_night;
+          return `
+            <button type="button"
+              class="radar-strip-card ${isActiveRoom ? 'is-live-room' : ''} ${isOpen ? 'is-open-room' : ''}"
+              data-radar-strip-rid="${escapeHtml(rid)}"
+              aria-pressed="${isOpen ? 'true' : 'false'}">
+              <div class="radar-strip-thumb" style="background:${escapeHtml(themeBg)};">
+                ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" loading="lazy" decoding="async" alt="" />` : `<span class="radar-strip-ico">${escapeHtml(r.icon || '💬')}</span>`}
+                ${isActiveRoom ? '<span class="radar-strip-live-pill"><span class="radar-strip-live-dot"></span> نشطة</span>' : ''}
+              </div>
+              <div class="radar-strip-meta">
+                <div class="radar-strip-name" title="${escapeHtml(r.name || rid)}">${escapeHtml(r.icon || '💬')} ${escapeHtml(r.name || rid)}</div>
+                <div class="radar-strip-count">
+                  <i class="fa-solid fa-users"></i>
+                  <span>${cnt}</span>
+                  ${micsCnt > 0 ? `<span class="radar-strip-mics-tag"><i class="fa-solid fa-microphone"></i> ${micsCnt}</span>` : ''}
+                </div>
+              </div>
+            </button>
+          `;
+        }).join('');
+      };
+
+      const renderActiveBar = () => {
+        const bar = $('radarCabinActiveBar');
+        if (!bar) return;
+        const entry = activeRoomId ? radarMap.get(activeRoomId) : null;
+        if (!entry) {
+          bar.classList.add('hidden');
+          bar.innerHTML = '';
+          return;
+        }
+        const r = entry.room || {};
+        bar.classList.remove('hidden');
+        bar.innerHTML = `
+          <div class="radar-cabin-active-info">
+            <span class="radar-live-dot"></span>
+            <span>👑 الغرفة المفتوحة الآن:</span>
+            <strong>${escapeHtml(r.icon || '💬')} ${escapeHtml(r.name || activeRoomId)}</strong>
+            <span class="radar-online-pill" id="radarCabinHeaderOnlinePill"><i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل</span>
+          </div>
+          <div class="inline-row" style="gap:6px;">
+            <button type="button" class="radar-mini-btn danger radar-clear-room-btn" data-rid="${escapeHtml(activeRoomId)}" title="تنظيف الغرفة"><i class="fa-solid fa-broom"></i> تنظيف</button>
+            <button type="button" id="radarCloseStageBtn" class="radar-mini-btn" title="إغلاق المعاينة"><i class="fa-solid fa-xmark"></i> إغلاق</button>
+          </div>
+        `;
+        $('radarCloseStageBtn')?.addEventListener('click', () => closeCabinRoom());
+      };
+
+      const renderStageMics = () => {
+        if (!activeRoomId) return;
+        const entry = radarMap.get(activeRoomId);
+        const micsEl = $('radarCabinMics');
+        if (!entry || !micsEl) return;
         const activeMics = Array.isArray(entry.activeMics) ? entry.activeMics.filter((s) => s && s.holderKey) : [];
+        entry.activeMicsCount = activeMics.length;
         if (!activeMics.length) {
-          micsEl.innerHTML = '<span class="muted" style="font-size:11px;"><i class="fa-solid fa-microphone-slash"></i> لا يوجد متحدثون على المايك حالياً</span>';
+          micsEl.innerHTML = '<span class="muted" style="font-size:11.5px;"><i class="fa-solid fa-microphone-slash"></i> لا يوجد متحدثون على المايك حالياً</span>';
           return;
         }
         micsEl.innerHTML = activeMics.map((s) => `
           <div class="radar-mic-chip">
-            <span><i class="fa-solid fa-microphone"></i> #${s.slot} ${escapeHtml(s.holderName || s.holderKey)}</span>
+            <span><i class="fa-solid fa-microphone"></i> #${Number(s.slot)} ${escapeHtml(s.holderName || s.holderKey)}</span>
             ${s.holderRole !== 'site_owner' && s.holderKey !== state.user?.key ? `
-              <button type="button" class="radar-mini-btn danger radar-kick-mic-btn" data-rid="${escapeHtml(rid)}" data-slot="${Number(s.slot)}" data-uk="${escapeHtml(s.holderKey)}" title="سحب المايك">
-                <i class="fa-solid fa-arrow-down"></i>
+              <button type="button" class="radar-mini-btn danger radar-kick-mic-btn" data-rid="${escapeHtml(activeRoomId)}" data-slot="${Number(s.slot)}" data-uk="${escapeHtml(s.holderKey)}" title="سحب من المايك">
+                <i class="fa-solid fa-arrow-down"></i> سحب
               </button>
             ` : ''}
           </div>
         `).join('');
       };
 
-      const renderCardOnlineCount = (rid) => {
-        const entry = radarMap.get(rid);
-        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
-        if (!entry || !card) return;
-        const pill = card.querySelector('.radar-online-pill');
-        if (pill) {
-          pill.innerHTML = `<i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل`;
+      const renderStageOnlineCount = () => {
+        if (!activeRoomId) return;
+        const entry = radarMap.get(activeRoomId);
+        if (!entry) return;
+        const pill = $('radarCabinHeaderOnlinePill');
+        if (pill) pill.innerHTML = `<i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل`;
+        const stripCard = $('radarCabinStrip')?.querySelector(`.radar-strip-card[data-radar-strip-rid="${CSS.escape(activeRoomId)}"]`);
+        if (stripCard) {
+          const cntSpan = stripCard.querySelector('.radar-strip-count span');
+          if (cntSpan) cntSpan.textContent = String(Number(entry.onlineCount) || 0);
         }
       };
 
-      const renderCardMessages = (rid, scrollBottom = false) => {
-        const entry = radarMap.get(rid);
-        const card = body.querySelector(`.radar-room-card[data-radar-room="${CSS.escape(rid)}"]`);
-        if (!entry || !card) return;
-        const feed = card.querySelector('.radar-messages-feed');
-        if (!feed) return;
-        const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+      const renderStageMessages = (scrollBottom = false) => {
+        if (!activeRoomId) return;
+        const entry = radarMap.get(activeRoomId);
+        const feed = $('radarCabinFeed');
+        if (!entry || !feed) return;
+        const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
         const msgs = (Array.isArray(entry.messages) ? entry.messages : []).slice(-30);
         feed.innerHTML = msgs.length
-          ? msgs.map((m) => formatMsgSummaryHtml(rid, m)).join('')
-          : '<div class="muted" style="text-align:center;padding:24px 8px;">لا توجد رسائل في هذه الغرفة حالياً.</div>';
+          ? msgs.map((m) => renderCabinMsgHtml(activeRoomId, m)).join('')
+          : '<div class="muted" style="text-align:center;padding:30px 10px;">لا توجد رسائل في هذه الغرفة حالياً.</div>';
         if (scrollBottom || wasNearBottom) {
           feed.scrollTop = feed.scrollHeight;
         }
       };
 
-      const renderAllRadarCards = () => {
-        const grid = $('radarRoomsGrid');
-        if (!grid) return;
-        const entries = [...radarMap.values()];
-        if ($('radarRoomsCountBadge')) {
-          $('radarRoomsCountBadge').textContent = `${entries.length} غرف`;
-        }
-        if (!entries.length) {
-          grid.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">لا توجد غرف متاحة للمراقبة.</div>';
+      const renderStageShell = () => {
+        const wrap = $('radarCabinStageWrap');
+        const stage = $('radarCabinStage');
+        const emptyHint = $('radarCabinEmptyHint');
+        if (!wrap || !stage) return;
+        const entry = activeRoomId ? radarMap.get(activeRoomId) : null;
+        if (!entry) {
+          wrap.classList.add('hidden');
+          stage.innerHTML = '';
+          stage.style.backgroundImage = '';
+          stage.style.background = '';
+          emptyHint?.classList.remove('hidden');
+          renderActiveBar();
+          renderTopStrip();
           return;
         }
-        grid.innerHTML = entries.map((entry) => {
-          const r = entry.room || {};
-          const rid = r.id;
-          return `
-            <div class="radar-room-card" data-radar-room="${escapeHtml(rid)}">
-              <div class="radar-room-head">
-                <div class="radar-room-title">
-                  <span>${escapeHtml(r.icon || '💬')}</span>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.name || rid)}</span>
-                </div>
-                <div class="inline-row" style="gap:6px;">
-                  <span class="radar-online-pill"><i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل</span>
-                  <button type="button" class="radar-mini-btn danger radar-clear-room-btn" data-rid="${escapeHtml(rid)}" title="تنظيف الغرفة"><i class="fa-solid fa-broom"></i></button>
-                </div>
-              </div>
-              <div class="radar-mics-strip"></div>
-              <div class="radar-messages-feed"></div>
-              <form class="radar-composer-row" data-rid="${escapeHtml(rid)}">
-                <input type="text" class="radar-quick-input" maxlength="500" placeholder="أرسل رسالة مباشرة لغرفة ${escapeHtml(r.name || rid)}..." />
-                <button type="submit" class="btn-primary btn-xs" style="min-height:36px;"><i class="fa-solid fa-paper-plane"></i> إرسال</button>
-              </form>
-            </div>
-          `;
-        }).join('');
 
-        entries.forEach((entry) => {
-          renderCardMics(entry.room.id);
-          renderCardOnlineCount(entry.room.id);
-          renderCardMessages(entry.room.id, true);
+        const r = entry.room || {};
+        emptyHint?.classList.add('hidden');
+        wrap.classList.remove('hidden');
+        stage.style.backgroundImage = '';
+        stage.style.background = '';
+        if (r.wallpaper_url) {
+          stage.style.backgroundImage = `url("${r.wallpaper_url}")`;
+        } else if (r.bg_custom) {
+          stage.style.background = r.bg_custom;
+        } else {
+          stage.style.background = THEME_SWATCHES[r.bg_theme] || THEME_SWATCHES.royal_night;
+        }
+
+        stage.innerHTML = `
+          <div class="radar-cabin-backdrop-overlay"></div>
+          <div class="radar-cabin-stage-inner">
+            <div id="radarCabinMics" class="radar-mics-strip radar-cabin-mics"></div>
+            <div id="radarCabinFeed" class="radar-cabin-feed">
+              ${!entry.loadedDetail ? '<div class="muted" style="text-align:center;padding:28px 10px;"><i class="fa-solid fa-spinner fa-spin"></i> جاري تحميل آخر 30 رسالة للغرفة...</div>' : ''}
+            </div>
+            <form id="radarCabinComposer" class="radar-composer-row radar-cabin-composer" data-rid="${escapeHtml(activeRoomId)}">
+              <input type="text" class="radar-quick-input" maxlength="500" placeholder="اكتب رسالة باسم المالك إلى ${escapeHtml(r.name || activeRoomId)}..." />
+              <button type="submit" class="btn-primary btn-xs" style="min-height:38px;padding:0 14px;"><i class="fa-solid fa-paper-plane"></i> إرسال</button>
+            </form>
+          </div>
+        `;
+        renderActiveBar();
+        renderTopStrip();
+        renderStageMics();
+        if (entry.loadedDetail) {
+          renderStageMessages(true);
+        }
+      };
+
+      const startRadarSubscription = () => {
+        if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
+        const listenIds = activeRoomId ? [activeRoomId] : [];
+        window.AsilRealtime?.startMultiRoomRadar?.(listenIds, {
+          summaryOnly: !activeRoomId,
+          onRoomMessages(rid, msgs) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.loadedDetail = true;
+            entry.messages = Array.isArray(msgs) ? msgs.slice(-30) : [];
+            renderStageMessages(false);
+          },
+          onNewMessage(msg) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id || msg.room_id !== activeRoomId) return;
+            const entry = radarMap.get(msg.room_id);
+            if (!entry) return;
+            entry.loadedDetail = true;
+            if (!entry.messages.some((m) => String(m.id) === String(msg.id))) {
+              entry.messages.push(msg);
+              entry.messages = entry.messages.slice(-30);
+              renderStageMessages(true);
+            }
+          },
+          onMessageUpdated(msg) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id || msg.room_id !== activeRoomId) return;
+            const entry = radarMap.get(msg.room_id);
+            if (!entry) return;
+            const idx = entry.messages.findIndex((m) => String(m.id) === String(msg.id));
+            if (idx >= 0) {
+              entry.messages[idx] = msg;
+              renderStageMessages(false);
+            }
+          },
+          onMessageDeleted(rid, msgId) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.messages = entry.messages.filter((m) => String(m.id) !== String(msgId));
+            renderStageMessages(false);
+          },
+          onRoomCleared(rid) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.messages = [];
+            renderStageMessages(false);
+          },
+          onRoomMics(rid, slots) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.activeMics = (Array.isArray(slots) ? slots : []).filter((s) => s && s.holderKey);
+            entry.activeMicsCount = entry.activeMics.length;
+            renderStageMics();
+            renderTopStrip();
+          },
+          onRoomUsers(rid, users) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
+            const entry = radarMap.get(rid);
+            if (!entry) return;
+            entry.onlineCount = Array.isArray(users) ? users.length : 0;
+            renderStageOnlineCount();
+            renderTopStrip();
+          },
+          onPresenceMap(byRoom) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !byRoom || !activeRoomId) return;
+            if (Array.isArray(byRoom[activeRoomId])) {
+              const entry = radarMap.get(activeRoomId);
+              if (entry) {
+                entry.onlineCount = byRoom[activeRoomId].length;
+                renderStageOnlineCount();
+                renderTopStrip();
+              }
+            }
+          },
+          onRooms(rooms) {
+            if (state.activeAdminTab !== 'live_rooms_monitor' || !Array.isArray(rooms)) return;
+            rooms.forEach((rm) => {
+              if (!rm?.id) return;
+              const existing = radarMap.get(rm.id);
+              if (existing) {
+                existing.room = rm;
+                if (rm.realOnlineCount !== undefined) existing.onlineCount = Number(rm.realOnlineCount) || 0;
+              } else {
+                radarMap.set(rm.id, {
+                  room: rm,
+                  onlineCount: Number(rm.realOnlineCount ?? 0),
+                  activeMicsCount: 0,
+                  activeMics: [],
+                  messages: [],
+                  loadedDetail: false
+                });
+              }
+            });
+            renderTopStrip();
+            if (activeRoomId) renderStageOnlineCount();
+          }
         });
       };
 
-      // Delegated events inside radarRoomsGrid so partial updates preserve fast interactivity
-      const gridEl = $('radarRoomsGrid');
-      gridEl?.addEventListener('click', async (e) => {
+      const closeCabinRoom = () => {
+        activeRoomId = null;
+        lockedRoomOrder = null;
+        radarRequestSeq += 1;
+        renderStageShell();
+        startRadarSubscription();
+      };
+
+      const openCabinRoom = async (rid) => {
+        if (!rid || !radarMap.has(rid)) return;
+        if (activeRoomId === rid) {
+          closeCabinRoom();
+          return;
+        }
+        if (!Array.isArray(lockedRoomOrder)) {
+          lockedRoomOrder = getOrderedEntries().map((e) => e.room.id);
+        }
+        activeRoomId = rid;
+        const entry = radarMap.get(rid);
+        entry.loadedDetail = false;
+        renderStageShell();
+        startRadarSubscription();
+
+        const mySeq = ++radarRequestSeq;
+        try {
+          const res = await api(`/api/owner/live-rooms-radar?roomId=${encodeURIComponent(rid)}`);
+          if (state.activeAdminTab !== 'live_rooms_monitor' || mySeq !== radarRequestSeq || activeRoomId !== rid) return;
+          const item = res?.item;
+          if (item?.room?.id) {
+            entry.room = item.room;
+            entry.onlineCount = Number(item.realOnlineCount ?? item.onlineCount ?? 0);
+            entry.activeMics = Array.isArray(item.activeMics) ? item.activeMics : [];
+            entry.activeMicsCount = entry.activeMics.length;
+            entry.messages = Array.isArray(item.messages) ? item.messages.slice(-30) : [];
+            entry.loadedDetail = true;
+            renderStageMics();
+            renderStageOnlineCount();
+            renderActiveBar();
+            renderTopStrip();
+            renderStageMessages(true);
+          }
+        } catch (err) {
+          if (activeRoomId === rid) showToast(err.message || 'تعذر تحميل بث الغرفة.', true);
+        }
+      };
+
+      const hydrateSummaryAndStart = async () => {
+        try {
+          const res = await api('/api/owner/live-rooms-radar?summary=1');
+          if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
+          if (Array.isArray(res?.rooms)) {
+            const nextIds = new Set();
+            res.rooms.forEach((item) => {
+              if (!item?.room?.id) return;
+              nextIds.add(item.room.id);
+              const existing = radarMap.get(item.room.id);
+              if (existing) {
+                existing.room = item.room;
+                existing.onlineCount = Number(item.realOnlineCount ?? item.onlineCount ?? 0);
+                existing.activeMicsCount = Number(item.activeMicsCount) || 0;
+              } else {
+                radarMap.set(item.room.id, {
+                  room: item.room,
+                  onlineCount: Number(item.realOnlineCount ?? item.onlineCount ?? 0),
+                  activeMicsCount: Number(item.activeMicsCount) || 0,
+                  activeMics: [],
+                  messages: [],
+                  loadedDetail: false
+                });
+              }
+            });
+            for (const oldId of [...radarMap.keys()]) {
+              if (!nextIds.has(oldId)) radarMap.delete(oldId);
+            }
+          }
+        } catch (err) {
+          showToast(err.message || 'تعذر تحميل ملخص الغرف.', true);
+        }
+        if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
+        renderTopStrip();
+        if (activeRoomId && radarMap.has(activeRoomId)) {
+          const curId = activeRoomId;
+          activeRoomId = null;
+          await openCabinRoom(curId);
+        } else {
+          startRadarSubscription();
+        }
+      };
+
+      $('radarCabinStrip')?.addEventListener('click', (e) => {
+        const card = e.target.closest('.radar-strip-card');
+        if (!card) return;
+        const rid = card.dataset.radarStripRid;
+        if (rid) openCabinRoom(rid);
+      });
+
+      const cabinShell = body.querySelector('.radar-cabin-shell');
+      cabinShell?.addEventListener('click', async (e) => {
         const delBtn = e.target.closest('.radar-del-msg-btn');
         if (delBtn) {
           const rid = delBtn.dataset.rid;
@@ -3458,7 +3867,7 @@
             const entry = radarMap.get(rid);
             if (entry) {
               entry.messages = entry.messages.filter((m) => String(m.id) !== String(mid));
-              renderCardMessages(rid, false);
+              if (activeRoomId === rid) renderStageMessages(false);
             }
             showToast('تم حذف الرسالة من الغرفة.');
           } catch (err) { showToast(err.message, true); }
@@ -3489,9 +3898,11 @@
             const entry = radarMap.get(rid);
             if (entry && Array.isArray(res?.slots)) {
               entry.activeMics = res.slots.filter((s) => s && s.holderKey);
-              renderCardMics(rid);
+              entry.activeMicsCount = entry.activeMics.length;
+              if (activeRoomId === rid) renderStageMics();
+              renderTopStrip();
             }
-            showToast('تم سحب المايك بنجاح.');
+            showToast('تم سحب العضو من المايك بنجاح.');
           } catch (err) { showToast(err.message, true); }
           return;
         }
@@ -3505,15 +3916,15 @@
             const entry = radarMap.get(rid);
             if (entry) {
               entry.messages = [];
-              renderCardMessages(rid, false);
+              if (activeRoomId === rid) renderStageMessages(false);
             }
             showToast('تم تنظيف الغرفة بنجاح.');
           } catch (err) { showToast(err.message, true); }
         }
       });
 
-      gridEl?.addEventListener('submit', async (e) => {
-        const form = e.target.closest('.radar-composer-row');
+      cabinShell?.addEventListener('submit', async (e) => {
+        const form = e.target.closest('#radarCabinComposer');
         if (!form) return;
         e.preventDefault();
         const rid = form.dataset.rid;
@@ -3531,7 +3942,7 @@
             if (entry && !entry.messages.some((m) => String(m.id) === String(res.msg.id))) {
               entry.messages.push(res.msg);
               entry.messages = entry.messages.slice(-30);
-              renderCardMessages(rid, true);
+              if (activeRoomId === rid) renderStageMessages(true);
             }
           }
         } catch (err) {
@@ -3540,104 +3951,11 @@
         }
       });
 
-      const hydrateAndStartRadar = async () => {
-        try {
-          const res = await api('/api/owner/live-rooms-radar');
-          if (state.activeAdminTab !== 'live_rooms_monitor') return;
-          if (Array.isArray(res?.rooms)) {
-            radarMap.clear();
-            res.rooms.forEach((item) => {
-              if (!item?.room?.id) return;
-              radarMap.set(item.room.id, {
-                room: item.room,
-                onlineCount: Number(item.onlineCount) || 0,
-                activeMics: Array.isArray(item.activeMics) ? item.activeMics : [],
-                messages: Array.isArray(item.messages) ? item.messages.slice(-30) : []
-              });
-            });
-          }
-        } catch (err) {
-          showToast(err.message || 'تعذر تحميل بيانات الرادار.', true);
-        }
-
-        if (state.activeAdminTab !== 'live_rooms_monitor') return;
-        renderAllRadarCards();
-
-        const roomIds = [...radarMap.keys()];
-        window.AsilRealtime?.startMultiRoomRadar?.(roomIds, {
-          onRoomMessages(rid, msgs) {
-            if (state.activeAdminTab !== 'live_rooms_monitor') return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.messages = Array.isArray(msgs) ? msgs.slice(-30) : [];
-            renderCardMessages(rid, false);
-          },
-          onNewMessage(msg) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id) return;
-            const entry = radarMap.get(msg.room_id);
-            if (!entry) return;
-            if (!entry.messages.some((m) => String(m.id) === String(msg.id))) {
-              entry.messages.push(msg);
-              entry.messages = entry.messages.slice(-30);
-              renderCardMessages(msg.room_id, true);
-            }
-          },
-          onMessageUpdated(msg) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id) return;
-            const entry = radarMap.get(msg.room_id);
-            if (!entry) return;
-            const idx = entry.messages.findIndex((m) => String(m.id) === String(msg.id));
-            if (idx >= 0) {
-              entry.messages[idx] = msg;
-              renderCardMessages(msg.room_id, false);
-            }
-          },
-          onMessageDeleted(rid, msgId) {
-            if (state.activeAdminTab !== 'live_rooms_monitor') return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.messages = entry.messages.filter((m) => String(m.id) !== String(msgId));
-            renderCardMessages(rid, false);
-          },
-          onRoomCleared(rid) {
-            if (state.activeAdminTab !== 'live_rooms_monitor') return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.messages = [];
-            renderCardMessages(rid, false);
-          },
-          onRoomMics(rid, slots) {
-            if (state.activeAdminTab !== 'live_rooms_monitor') return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.activeMics = (Array.isArray(slots) ? slots : []).filter((s) => s && s.holderKey);
-            renderCardMics(rid);
-          },
-          onRoomUsers(rid, users) {
-            if (state.activeAdminTab !== 'live_rooms_monitor') return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.onlineCount = Array.isArray(users) ? users.length : 0;
-            renderCardOnlineCount(rid);
-          },
-          onPresenceMap(byRoom) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !byRoom) return;
-            for (const [rid, list] of Object.entries(byRoom)) {
-              const entry = radarMap.get(rid);
-              if (entry && Array.isArray(list)) {
-                entry.onlineCount = list.length;
-                renderCardOnlineCount(rid);
-              }
-            }
-          }
-        });
-      };
-
       $('radarRefreshAllBtn')?.addEventListener('click', () => {
-        hydrateAndStartRadar();
+        hydrateSummaryAndStart();
       });
 
-      hydrateAndStartRadar();
+      hydrateSummaryAndStart();
     }
 
     function renderAuditLogTab(body, ov, suite, isOwner) {

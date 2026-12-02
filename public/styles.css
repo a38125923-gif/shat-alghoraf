@@ -10793,21 +10793,21 @@ textarea:focus {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  margin-bottom: 12px;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.88));
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  margin-bottom: 10px;
 }
 
 .radar-live-badge {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 800;
-  color: #34d399;
+  color: #fde68a;
 }
 
 .radar-live-dot {
@@ -10817,42 +10817,317 @@ textarea:focus {
   background: #10b981;
   box-shadow: 0 0 10px #10b981;
   animation: pulse 1.6s infinite;
+  flex-shrink: 0;
 }
 
-.radar-rooms-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-  gap: 12px;
+.radar-cabin-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.radar-room-card {
+.radar-cabin-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 4px 2px 6px;
+}
+
+.radar-cabin-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.radar-strip-card {
+  flex: 0 0 156px;
+  min-height: 112px;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  background: rgba(15, 23, 42, 0.88);
-  border: 1px solid rgba(148, 163, 184, 0.24);
   overflow: hidden;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  padding: 0;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1.5px solid rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  cursor: pointer;
+  text-align: right;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.radar-room-head {
+.radar-strip-card:active {
+  transform: scale(0.97);
+}
+
+.radar-strip-card.is-live-room {
+  border-color: rgba(245, 158, 11, 0.72);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.22);
+}
+
+.radar-strip-card.is-open-room {
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.35), 0 10px 24px rgba(245, 158, 11, 0.28);
+  background: rgba(30, 27, 18, 0.96);
+}
+
+.radar-strip-thumb {
+  position: relative;
+  height: 54px;
+  width: 100%;
   display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.radar-strip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.radar-strip-ico {
+  font-size: 22px;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}
+
+.radar-strip-live-pill {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(6, 78, 59, 0.9);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  color: #6ee7b7;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.radar-strip-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
+  animation: pulse 1.4s infinite;
+}
+
+.radar-strip-meta {
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radar-strip-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radar-strip-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.radar-strip-mics-tag {
+  margin-right: auto;
+  color: #6ee7b7;
+  font-size: 10.5px;
+}
+
+.radar-cabin-active-bar {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  background: linear-gradient(90deg, rgba(30, 41, 59, 0.96), rgba(15, 23, 42, 0.96));
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.18), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
 }
 
-.radar-room-title {
+.radar-cabin-active-info {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  font-size: 13.5px;
-  font-weight: 900;
-  color: #f8fafc;
+  font-size: 12.5px;
+}
+
+.radar-cabin-stage-wrap {
+  width: 100%;
+}
+
+.radar-cabin-stage {
+  position: relative;
+  width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1.5px solid rgba(251, 191, 36, 0.45);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48);
+}
+
+.radar-cabin-backdrop-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(7, 11, 20, 0.72) 0%, rgba(10, 15, 28, 0.82) 100%);
+  pointer-events: none;
+}
+
+.radar-cabin-stage-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.radar-cabin-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  height: 360px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.radar-cabin-msg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.radar-cabin-msg-row.is-owner-msg {
+  background: linear-gradient(135deg, rgba(30, 27, 18, 0.88), rgba(15, 23, 42, 0.84));
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.radar-cabin-msg-row.is-sys-msg {
+  background: rgba(30, 41, 59, 0.82);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.radar-cabin-msg-avatar {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.radar-cabin-msg-main {
+  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radar-cabin-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.radar-cabin-msg-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.radar-cabin-msg-time {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.radar-cabin-msg-text {
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.radar-cabin-reply {
+  padding: 4px 8px;
+  border-right: 2px solid #fbbf24;
+  background: rgba(2, 6, 23, 0.45);
+  border-radius: 6px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.radar-cabin-msg-img {
+  max-width: 190px;
+  max-height: 150px;
+  border-radius: 10px;
+  object-fit: cover;
+  cursor: pointer;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.radar-cabin-msg-audio {
+  max-width: 240px;
+  height: 34px;
+}
+
+.radar-cabin-media-yt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.radar-cabin-media-yt img {
+  width: 48px;
+  height: 36px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.radar-cabin-empty-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  padding: 28px 14px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px dashed rgba(251, 191, 36, 0.35);
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 .radar-online-pill {
@@ -10872,52 +11147,22 @@ textarea:focus {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 7px 10px;
-  background: rgba(2, 6, 23, 0.45);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 8px 10px;
+  background: rgba(2, 6, 23, 0.58);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.22);
 }
 
 .radar-mic-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 7px;
+  padding: 3px 8px;
   border-radius: 8px;
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(245, 158, 11, 0.32);
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(245, 158, 11, 0.38);
   font-size: 11px;
   color: #fde68a;
   font-weight: 700;
-}
-
-.radar-messages-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  height: 250px;
-  overflow-y: auto;
-  background: rgba(2, 6, 23, 0.36);
-}
-
-.radar-msg-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 9px;
-  background: rgba(30, 41, 59, 0.68);
-  border: 1px solid rgba(148, 163, 184, 0.12);
-  font-size: 12px;
-}
-
-.radar-msg-body {
-  min-width: 0;
-  flex: 1;
-  line-height: 1.45;
-  color: #e2e8f0;
-  word-break: break-word;
 }
 
 .radar-msg-actions {
@@ -10928,47 +11173,63 @@ textarea:focus {
 }
 
 .radar-mini-btn {
-  min-width: 26px;
-  min-height: 26px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  background: rgba(15, 23, 42, 0.85);
-  color: #cbd5e1;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e2e8f0;
   font-size: 11px;
+  font-weight: 700;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
 }
 
 .radar-mini-btn.danger:hover {
   border-color: #ef4444;
   color: #fca5a5;
-  background: rgba(220, 38, 38, 0.2);
+  background: rgba(220, 38, 38, 0.22);
 }
 
 .radar-mini-btn.warn:hover {
   border-color: #f59e0b;
   color: #fde68a;
-  background: rgba(245, 158, 11, 0.2);
+  background: rgba(245, 158, 11, 0.22);
 }
 
 .radar-composer-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  background: rgba(15, 23, 42, 0.95);
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 9px 10px;
+  background: rgba(15, 23, 42, 0.94);
+  border-top: 1px solid rgba(251, 191, 36, 0.26);
 }
 
 .radar-composer-row input {
   flex: 1;
   min-width: 0;
-  min-height: 36px;
-  font-size: 12px;
+  min-height: 38px;
+  font-size: 12.5px;
   padding: 6px 10px;
+}
+
+@media (max-width: 640px) {
+  .radar-strip-card {
+    flex: 0 0 138px;
+    min-height: 104px;
+  }
+  .radar-strip-thumb {
+    height: 48px;
+  }
+  .radar-cabin-feed {
+    height: 310px;
+    padding: 8px;
+  }
 }
 
 /* ==========================================================================

@@ -1331,7 +1331,25 @@ function hasOwnerRadarSubscribers() {
 }
 function emitToOwnerRadar(event, payload) {
   if (!io || !event || !hasOwnerRadarSubscribers()) return;
-  io.to(OWNER_RADAR_ROOM).emit(event, payload);
+  if (event === 'radar_rooms') {
+    io.to(OWNER_RADAR_ROOM).emit(event, payload);
+    return;
+  }
+  const targetRoomId = String(payload?.room_id || payload?.roomId || '').trim();
+  const roomSockets = io.sockets?.adapter?.rooms?.get(OWNER_RADAR_ROOM);
+  if (!roomSockets) return;
+  for (const sid of roomSockets) {
+    const sock = io.sockets.sockets.get(sid);
+    if (!sock) continue;
+    if (sock.data?.radarSummaryOnly) continue;
+    const subRoomId = String(sock.data?.radarRoomId || '').trim();
+    if (subRoomId && targetRoomId && subRoomId !== targetRoomId) continue;
+    try {
+      sock.emit(event, payload);
+    } catch {
+      // ignore
+    }
+  }
 }
 const recentDeletedMsgLog = new Map(); // msgId -> deletedAtMs
 const recentUpdatedMsgLog = new Map(); // msgId -> updatedAtMs
@@ -4614,6 +4632,7 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
   db.updateSiteSettings(body);
   const pubSettings = db.getPublicSiteSettings();
   if (io) io.emit('settings', pubSettings);
+  broadcastRoomsList();
   await db.flushWrites();
   return res.json({ settings: pubSettings });
 });
@@ -6367,8 +6386,42 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
   });
 });
 
-app.get('/api/owner/live-rooms-radar', requireOwner, (_req, res) => {
-  const rooms = buildRoomsPayload(true).map((r) => {
+app.get('/api/owner/live-rooms-radar', requireOwner, (req, res) => {
+  const reqRoomId = String(req.query?.roomId || '').trim();
+  const summaryOnly = String(req.query?.summary || '') === '1';
+  const allPayloadRooms = buildRoomsPayload(true);
+  if (reqRoomId) {
+    const rm = allPayloadRooms.find((r) => r.id === reqRoomId);
+    if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
+    const users = getRoomUsersList(rm.id, true);
+    const messages = db.getRoomMessages(rm.id, 30);
+    const activeMics = getPublicMicSlots(rm.id).filter((s) => Boolean(s.holderKey));
+    return res.json({
+      ok: true,
+      item: {
+        room: rm,
+        onlineCount: users.length,
+        realOnlineCount: users.length,
+        users,
+        activeMics,
+        messages
+      }
+    });
+  }
+  if (summaryOnly) {
+    const rooms = allPayloadRooms.map((r) => {
+      const users = getRoomUsersList(r.id, true);
+      const activeMics = getPublicMicSlots(r.id).filter((s) => Boolean(s.holderKey));
+      return {
+        room: r,
+        onlineCount: users.length,
+        realOnlineCount: users.length,
+        activeMicsCount: activeMics.length
+      };
+    });
+    return res.json({ ok: true, rooms });
+  }
+  const rooms = allPayloadRooms.map((r) => {
     const users = getRoomUsersList(r.id, true);
     const messages = db.getRoomMessages(r.id, 30);
     const activeMics = getPublicMicSlots(r.id).filter((s) => Boolean(s.holderKey));
@@ -6837,11 +6890,18 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       senderName: actor.name,
       senderRole: 'site_owner',
       nameColor: actor.nameColor || '#fbbf24',
-      textColor: actor.textColor || '#0f172a',
+      textColor: actor.textColor || '#f8fafc',
       nameBgColor: actor.nameBgColor || '',
       neonColor: actor.neonColor || '',
       fontFamily: actor.fontFamily || 'Cairo',
       fontStyle: actor.fontStyle || 'Normal',
+      nameFontStyle: actor.nameFontStyle || actor.fontStyle || 'Normal',
+      fontSize: Number(actor.fontSize) || 14,
+      nameFontSize: Number(actor.nameFontSize) || 14,
+      nameStyleMode: actor.nameStyleMode || 'solid',
+      nameGradient: actor.nameGradient || 'gold_royal',
+      nameAnim: actor.nameAnim || 'none',
+      nameAnimSpeed: actor.nameAnimSpeed || 'normal',
       avatarUrl: actor.avatarUrl || '',
       avatarFrame: actor.avatarFrame || 'owner_sovereign',
       nameplateStyle: actor.nameplateStyle || 'crimson_royal',
@@ -6992,6 +7052,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     db.updateSiteSettings(protections || {});
     const pubSettings = db.getPublicSiteSettings();
     if (io) io.emit('settings', pubSettings);
+    broadcastRoomsList();
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تحديث إعدادات الحماية والمميزات' });
     await db.flushWrites();
     emitAdminSyncEvent('settings_updated');
@@ -9717,8 +9778,12 @@ io.on('connection', (socket) => {
     }
     const enabled = Boolean(payload?.enabled !== false);
     if (enabled) {
+      socket.data.radarSummaryOnly = Boolean(payload?.summaryOnly);
+      socket.data.radarRoomId = String(payload?.roomId || '').trim();
       socket.join(OWNER_RADAR_ROOM);
     } else {
+      socket.data.radarSummaryOnly = false;
+      socket.data.radarRoomId = '';
       socket.leave(OWNER_RADAR_ROOM);
     }
     if (typeof ack === 'function') ack({ ok: true, enabled });

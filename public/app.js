@@ -7973,6 +7973,8 @@
         showToast,
         escapeHtml,
         roleBadgeHTML,
+        formatAvatarHTML,
+        formatNameHTML,
         getRank,
         hasPerm,
         formatRemainingMmSs,

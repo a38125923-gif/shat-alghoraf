@@ -3589,8 +3589,8 @@ function updateSiteSettings(patch = {}) {
           : [],
     online_boost:
       patch.online_boost !== undefined
-        ? Math.max(0, Math.min(2000, Number(patch.online_boost) || 0))
-        : Number(cur.online_boost) || 0,
+        ? Math.max(0, Math.min(5000, Math.floor(Number(patch.online_boost) || 0)))
+        : Math.max(0, Math.floor(Number(cur.online_boost) || 0)),
     lucky_box_enabled:
       patch.lucky_box_enabled !== undefined ? (patch.lucky_box_enabled ? 1 : 0) : cur.lucky_box_enabled !== 0 ? 1 : 0,
     lucky_box_min:

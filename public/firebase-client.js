@@ -1068,9 +1068,11 @@
     session.radarActive = true;
     const cleanIds = [...new Set((Array.isArray(roomIds) ? roomIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
     const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
+    const summaryOnly = Boolean(cb.summaryOnly || cleanIds.length === 0);
+    const activeRoomId = !summaryOnly ? cleanIds[0] : '';
 
-    // 1. Firestore real-time per-room listeners (limit 30 messages per room + mics + presence)
-    if (session.firestoreActive && sdkState.db && sdkState.mods?.fsMod) {
+    // 1. Firestore real-time listeners: attach ONLY for the currently open room (never all rooms at once)
+    if (!summaryOnly && session.firestoreActive && sdkState.db && sdkState.mods?.fsMod) {
       const fsDb = sdkState.db;
       const { collection, doc, limit, onSnapshot, orderBy, query, where } = sdkState.mods.fsMod;
 
@@ -1121,62 +1123,61 @@
               () => {}
             )
           );
+          session.radarUnsubs.push(
+            onSnapshot(
+              query(collection(fsDb, 'online_presence'), where('roomId', '==', rid)),
+              (snap) => {
+                if (!session.active || !session.radarActive) return;
+                const nowMs = Date.now();
+                const list = [];
+                snap.docs.forEach((d) => {
+                  const p = d.data();
+                  if (!p || !p.roomId) return;
+                  if (p.lastSeenMs && nowMs - Number(p.lastSeenMs) > 900000) return;
+                  list.push(p);
+                });
+                if (typeof cb.onPresenceMap === 'function') cb.onPresenceMap({ [rid]: list });
+              },
+              () => {}
+            )
+          );
         } catch {
           // ignore
         }
       });
-
-      try {
-        session.radarUnsubs.push(
-          onSnapshot(
-            collection(fsDb, 'online_presence'),
-            (snap) => {
-              if (!session.active || !session.radarActive) return;
-              const nowMs = Date.now();
-              const byRoom = {};
-              cleanIds.forEach((rid) => { byRoom[rid] = []; });
-              snap.docs.forEach((d) => {
-                const p = d.data();
-                if (!p || !p.roomId) return;
-                if (p.lastSeenMs && nowMs - Number(p.lastSeenMs) > 900000) return;
-                if (!byRoom[p.roomId]) byRoom[p.roomId] = [];
-                byRoom[p.roomId].push(p);
-              });
-              if (typeof cb.onPresenceMap === 'function') cb.onPresenceMap(byRoom);
-            },
-            () => {}
-          )
-        );
-      } catch {
-        // ignore
-      }
     }
 
-    // 2. Owner-only Socket.IO radar channel for zero-latency updates across all rooms
+    // 2. Owner-only Socket.IO radar channel scoped to summaryOnly or single open roomId
     const sock = session.socket;
     if (sock) {
       const onMsg = (msg) => {
-        if (!session.active || !session.radarActive || !msg || !msg.room_id) return;
+        if (!session.active || !session.radarActive || summaryOnly || !msg || !msg.room_id) return;
+        if (activeRoomId && String(msg.room_id) !== activeRoomId) return;
         if (typeof cb.onNewMessage === 'function') cb.onNewMessage(msg);
       };
       const onMsgUpd = (msg) => {
-        if (!session.active || !session.radarActive || !msg || !msg.room_id) return;
+        if (!session.active || !session.radarActive || summaryOnly || !msg || !msg.room_id) return;
+        if (activeRoomId && String(msg.room_id) !== activeRoomId) return;
         if (typeof cb.onMessageUpdated === 'function') cb.onMessageUpdated(msg);
       };
       const onMsgDel = (data) => {
-        if (!session.active || !session.radarActive || !data?.id) return;
+        if (!session.active || !session.radarActive || summaryOnly || !data?.id) return;
+        if (activeRoomId && String(data.roomId || '') !== activeRoomId) return;
         if (typeof cb.onMessageDeleted === 'function') cb.onMessageDeleted(data.roomId, data.id);
       };
       const onRoomClr = (data) => {
-        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
+        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
         if (typeof cb.onRoomCleared === 'function') cb.onRoomCleared(data.roomId);
       };
       const onMics = (data) => {
-        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
+        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
         if (typeof cb.onRoomMics === 'function') cb.onRoomMics(data.roomId, data.slots || []);
       };
       const onRoomUsers = (data) => {
-        if (!session.active || !session.radarActive || !data?.roomId) return;
+        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
+        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
         if (typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomId, data.users || []);
       };
       const onRooms = (data) => {
@@ -1192,7 +1193,11 @@
       sock.on('radar_room_users', onRoomUsers);
       sock.on('radar_rooms', onRooms);
       try {
-        sock.emit('owner_radar_subscribe', { enabled: true });
+        sock.emit('owner_radar_subscribe', {
+          enabled: true,
+          summaryOnly,
+          roomId: activeRoomId
+        });
       } catch {
         // ignore
       }
