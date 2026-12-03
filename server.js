@@ -6370,12 +6370,33 @@ function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
   return q;
 }
 
-async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useThinkingConfig = true) {
+function formatGeminiApiErrorDetails(data) {
+  const details = Array.isArray(data?.error?.details) ? data.error.details : [];
+  const parts = [];
+  for (const d of details) {
+    if (d?.reason) parts.push(String(d.reason));
+    if (Array.isArray(d?.fieldViolations)) {
+      for (const fv of d.fieldViolations) {
+        if (fv?.field || fv?.description) {
+          parts.push(`${fv.field || 'field'}: ${fv.description || ''}`.trim());
+        }
+      }
+    }
+  }
+  return parts.length ? ` (${parts.slice(0, 2).join('; ')})` : '';
+}
+
+function isGeminiApiKeyError(status, apiMsg, data) {
+  const blob = `${apiMsg || ''} ${JSON.stringify(data?.error?.details || [])}`;
+  return Number(status) === 401 || Number(status) === 403 || /api[ _-]?key|key_invalid|api_key_invalid|expired/i.test(blob);
+}
+
+async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useMinimalPayload = false) {
   let timeout = null;
   try {
     const key = sanitizeApiKeyValue(rawKey);
     if (!key) {
-      return { text: null, status: 400, errorReason: `${modelName}: مفتاح Gemini API فارغ أو غير صالح` };
+      return { text: null, status: 400, isKeyError: true, errorReason: `${modelName}: مفتاح Gemini API فارغ أو غير صالح` };
     }
     if (typeof fetch !== 'function') {
       return { text: null, status: 0, errorReason: `${modelName}: fetch API غير متاحة في بيئة الخادم` };
@@ -6387,22 +6408,31 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
       }, 12000);
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
-    const supportsThinkingZero = useThinkingConfig && /^gemini-(?:2\.5|3\.)/i.test(modelName);
     const generationConfig = {
       temperature: 0.75,
-      maxOutputTokens: 300,
-      ...(supportsThinkingZero ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+      maxOutputTokens: 450
     };
+    const requestPayload = useMinimalPayload
+      ? {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: `${sysPrompt}\n\nرسالة المستخدم: ${userPrompt}` }]
+            }
+          ],
+          generationConfig
+        }
+      : {
+          systemInstruction: { parts: [{ text: sysPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          safetySettings: GEMINI_CHAT_SAFETY_SETTINGS,
+          generationConfig
+        };
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       ...(controller ? { signal: controller.signal } : {}),
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: sysPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        safetySettings: GEMINI_CHAT_SAFETY_SETTINGS,
-        generationConfig
-      })
+      body: JSON.stringify(requestPayload)
     });
     const rawBody = await resp.text().catch(() => '');
     let data = null;
@@ -6414,10 +6444,17 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
     if (!resp.ok) {
       const apiStatus = data?.error?.status ? ` [${data.error.status}]` : '';
       const apiMsg = data?.error?.message || resp.statusText || rawBody.slice(0, 140) || `HTTP ${resp.status}`;
-      if (resp.status === 400 && supportsThinkingZero && /thinking|budget|unknown name/i.test(String(apiMsg))) {
-        return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, false);
+      const keyErr = isGeminiApiKeyError(resp.status, apiMsg, data);
+      if (resp.status === 400 && !useMinimalPayload && !keyErr) {
+        return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
       }
-      return { text: null, status: resp.status, errorReason: `${modelName} (${resp.status}${apiStatus}): ${apiMsg}` };
+      const extraDetails = formatGeminiApiErrorDetails(data);
+      return {
+        text: null,
+        status: resp.status,
+        isKeyError: keyErr,
+        errorReason: `${modelName} (${resp.status}${apiStatus}): ${apiMsg}${extraDetails}`
+      };
     }
     if (data?.promptFeedback?.blockReason) {
       return { text: null, status: resp.status, errorReason: `${modelName}: حظر من Google (${data.promptFeedback.blockReason})` };
@@ -6449,10 +6486,10 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt) {
     const key = sanitizeApiKeyValue(apiKey);
     if (!key) return { text: null, status: 400, errorReason: 'لا يوجد مفتاح Gemini API محفوظ' };
 
-    let res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, true);
+    let res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false);
     if (!res?.text && Number(res?.status) === 503) {
       await new Promise((resolve) => setTimeout(resolve, 450));
-      res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, true);
+      res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false);
     }
     if (res?.text) {
       recordWelcomeBotGeminiStatus({ ok: true, model: res.model || GEMINI_PRIMARY_MODEL, provider: 'gemini' });
@@ -6462,14 +6499,14 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt) {
     const errors = [];
     if (res?.errorReason) errors.push(res.errorReason);
 
-    // Only try fallback model if primary model was unavailable/overloaded/network timeout — never hide key/permission/quota errors
-    const shouldTryFallbackModel = [0, 404, 503].includes(Number(res?.status));
+    // Try fallback model if primary model was unavailable/overloaded/rejected payload (never hide invalid API key/permission/quota errors)
+    const shouldTryFallbackModel = !res?.isKeyError && [0, 400, 404, 503].includes(Number(res?.status));
     if (shouldTryFallbackModel) {
       for (const fallbackModel of GEMINI_FALLBACK_MODELS) {
-        let fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, true);
+        let fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false);
         if (!fbRes?.text && Number(fbRes?.status) === 503) {
           await new Promise((resolve) => setTimeout(resolve, 450));
-          fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, true);
+          fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false);
         }
         if (fbRes?.text) {
           recordWelcomeBotGeminiStatus({ ok: true, model: fbRes.model || fallbackModel, provider: 'gemini' });
