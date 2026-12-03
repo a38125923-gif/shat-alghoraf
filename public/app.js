@@ -2168,21 +2168,23 @@
     unicodeEmojiWrapRegex = null;
   }
 
-  function renderContentWithEmojis(rawText) {
+  function renderContentWithEmojis(rawText, options = {}) {
+    const scaleEmojis = options?.scaleEmojis !== false;
     let html = escapeHtml(rawText);
     const customTokens = [];
+    const customClass = scaleEmojis ? 'inline-custom-emoji' : 'inline-custom-emoji is-fixed-size';
     for (const e of state.emojis) {
       if (!e.code || !e.image_url) continue;
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       html = html.replace(new RegExp(escapedCode, 'g'), () => {
         const idx = customTokens.length;
         customTokens.push(
-          `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+          `<img src="${escapeHtml(e.image_url)}" class="${customClass}" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
         );
         return `\u0001CEMO${idx}\u0001`;
       });
     }
-    if (unicodeEmojiWrapRegex) {
+    if (scaleEmojis && unicodeEmojiWrapRegex) {
       html = html.replace(unicodeEmojiWrapRegex, (match) => `<span class="inline-unicode-emoji">${match}</span>`);
     }
     if (customTokens.length) {
@@ -2191,8 +2193,8 @@
     return html;
   }
 
-  function renderMessageTextWithMentions(rawText, msg = null) {
-    let html = renderContentWithEmojis(rawText);
+  function renderMessageTextWithMentions(rawText, msg = null, options = {}) {
+    let html = renderContentWithEmojis(rawText, options);
     const knownNames = collectKnownUsersForMentions();
     const explicitId = msg?.mentioned_user_id ? String(msg.mentioned_user_id).trim() : '';
     const explicitName = msg?.mentioned_user_name ? String(msg.mentioned_user_name).replace(/^@+/, '').trim() : '';
@@ -4252,7 +4254,9 @@
     const isWelcomeBotMsg = Boolean(msg.is_welcome_bot) || msg.sender_key === 'system:welcomebot' || isVirtualSender;
     const isAdminNotice = Boolean(msg.is_admin_notice) && !isQuizBotMsg && !isWelcomeBotMsg;
     const isGift = Boolean(msg.is_gift);
-    const isOwnerSender = msg.sender_role === 'site_owner' && !isQuizBotMsg && !isWelcomeBotMsg && msg.sender_key !== 'system:official';
+    const isSystemSender = String(msg.sender_key || '').startsWith('system:');
+    const isOwnerSender = msg.sender_role === 'site_owner' && !isQuizBotMsg && !isWelcomeBotMsg && !isSystemSender;
+    const isMemberChatMsg = !isQuizBotMsg && !isWelcomeBotMsg && !isAdminNotice && !isGift && !isSystemSender && !isVirtualSender;
     const rawContent = String(msg.content || '');
     const myName = String(state.user?.name || '').trim();
     const myUser = String(state.user?.username || '').trim();
@@ -4386,7 +4390,7 @@
         inlineTextHtml = `<span class="msg-sticker-pill">${escapeHtml(rawStk)}</span>`;
       }
     } else {
-      const rendered = renderMessageTextWithMentions(msg.content, msg);
+      const rendered = renderMessageTextWithMentions(msg.content, msg, { scaleEmojis: isMemberChatMsg });
       hasMention = rendered.hasMention;
       const prefix = isQuizBotMsg
         ? '<span class="quiz-bot-badge">مسابقة</span>'
@@ -4421,7 +4425,7 @@
     const quizSizeKey = ['small', 'medium', 'large'].includes(msg.quiz_card_size || state.settings?.quiz_card_size)
       ? (msg.quiz_card_size || state.settings?.quiz_card_size)
       : 'medium';
-    row.className = `cody-msg-row ${tierMeta.tierClass}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)} wbar-size-${escapeHtml(wbotSizeKey)}${wbotBorderKey ? ` wbar-border-${escapeHtml(wbotBorderKey)}` : ''}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
+    row.className = `cody-msg-row ${tierMeta.tierClass}${isMemberChatMsg ? ' member-chat-msg' : ''}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)} wbar-size-${escapeHtml(wbotSizeKey)}${wbotBorderKey ? ` wbar-border-${escapeHtml(wbotBorderKey)}` : ''}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
     if (isWelcomeBotMsg && wbotCustomBg) {
       row.style.background = wbotCustomBg;
       if (wbotCustomTxt) row.style.color = wbotCustomTxt;
