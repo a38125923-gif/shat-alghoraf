@@ -2180,9 +2180,9 @@
                 </div>`
               : (gemStatus && gemStatus.ok === true
                 ? `<div id="wbGeminiStatusBox" style="margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.38);color:#a7f3d0;font-size:12px;line-height:1.5;">
-                    <strong>✅ متصل بنجاح عبر ${escapeHtml(gemStatus.model || 'gemini-2.5-flash')}</strong>${gemStatus.reply ? ` — معاينة: ${escapeHtml(gemStatus.reply)}` : ''}
+                    <strong>✅ متصل بنجاح عبر ${escapeHtml(gemStatus.model || 'gemini-3.5-flash-lite')}</strong>${gemStatus.reply ? ` — معاينة: ${escapeHtml(gemStatus.reply)}` : ''}
                   </div>`
-                : '<div id="wbGeminiStatusBox" style="margin-top:6px;font-size:11.5px;color:#94a3b8;">اضغط "اختبار Gemini" للتحقق من استجابة نموذج <strong>gemini-2.5-flash</strong> مباشرة.</div>');
+                : '<div id="wbGeminiStatusBox" style="margin-top:6px;font-size:11.5px;color:#94a3b8;">اضغط "اختبار Gemini" للتحقق من استجابة نموذجي <strong>gemini-3.5-flash-lite</strong> و<strong>gemini-3.8-flash</strong> مباشرة.</div>');
             const badgeHtml = draft.hasGeminiKey
               ? (gemStatus && gemStatus.ok === false && gemStatus.error
                 ? '<span style="color:#f87171;font-weight:800;margin-right:6px;">⚠ المفتاح محفوظ لكن الاتصال فشل</span>'
@@ -2191,7 +2191,7 @@
             return `
             <div style="margin-top:10px;">
               <label class="muted">
-                مفتاح Gemini API (نموذج <strong>gemini-2.5-flash</strong>)
+                مفتاح Gemini API (نماذج <strong>gemini-3.5-flash-lite</strong> / <strong>gemini-3.8-flash</strong>)
                 ${badgeHtml}
               </label>
               <div class="inline-row" style="gap:6px;flex-wrap:wrap;">
@@ -2332,8 +2332,8 @@
             }
           });
           const statusObj = res?.lastGeminiStatus || (res?.ok
-            ? { ok: true, model: res?.model || 'gemini-2.5-flash', reply: res?.reply || '' }
-            : { ok: false, model: res?.model || 'gemini-2.5-flash', error: res?.error || 'فشل الاتصال' });
+            ? { ok: true, model: res?.model || 'gemini-3.5-flash-lite', reply: res?.reply || '' }
+            : { ok: false, model: res?.model || 'gemini-3.5-flash-lite', error: res?.error || 'فشل الاتصال' });
           if (res?.reply) statusObj.reply = res.reply;
           state.lastGeminiTestResult = statusObj;
           if (state.ownerSuite?.welcomeBotSettings) {
@@ -2342,9 +2342,9 @@
           if (res?.ok) {
             if (statusBox) {
               statusBox.style.cssText = 'margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.38);color:#a7f3d0;font-size:12px;line-height:1.5;';
-              statusBox.innerHTML = `<strong>✅ متصل بنجاح عبر ${escapeHtml(res.model || 'gemini-2.5-flash')}</strong> — رد تجريبي: ${escapeHtml(res.reply || '')}`;
+              statusBox.innerHTML = `<strong>✅ متصل بنجاح عبر ${escapeHtml(res.model || 'gemini-3.5-flash-lite')}</strong> — رد تجريبي: ${escapeHtml(res.reply || '')}`;
             }
-            showToast(`تم الاتصال بـ ${res.model || 'gemini-2.5-flash'} بنجاح!`);
+            showToast(`تم الاتصال بـ ${res.model || 'gemini-3.5-flash-lite'} بنجاح!`);
           } else {
             const errTxt = res?.error || 'تعذر الاتصال بـ Google Gemini API';
             if (statusBox) {
