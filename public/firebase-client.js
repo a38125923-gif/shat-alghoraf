@@ -852,6 +852,11 @@
       session.callbacks?.onAdminSync?.(payload || {});
     });
 
+    sock.on('app_version', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onServerVersion?.(String(payload?.version || '').trim());
+    });
+
     return sock;
   }
 

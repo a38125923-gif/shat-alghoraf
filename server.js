@@ -467,9 +467,97 @@ app.get('/robots.txt', (_req, res) => {
   return res.status(200).send(txt);
 });
 
+const ASSET_HASH_TARGETS = [
+  { url: '/styles.css', file: path.join(__dirname, 'public', 'styles.css') },
+  { url: '/media-resizer.js', file: path.join(__dirname, 'public', 'media-resizer.js') },
+  { url: '/firebase-client.js', file: path.join(__dirname, 'public', 'firebase-client.js') },
+  { url: '/app.js', file: path.join(__dirname, 'public', 'app.js') }
+];
+
+function computeFileShortHash(absPath) {
+  try {
+    const buf = fs.readFileSync(absPath);
+    return crypto.createHash('sha1').update(buf).digest('hex').slice(0, 10);
+  } catch {
+    return String(Date.now().toString(36));
+  }
+}
+
+const ASSET_HASHES = Object.fromEntries(
+  ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
+);
+const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
+const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
+const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
+const BUILD_ASSET_VERSION = crypto
+  .createHash('sha1')
+  .update(
+    [
+      INDEX_HTML_HASH,
+      ADMIN_HTML_HASH,
+      ADMIN_PANEL_HASH,
+      ...Object.values(ASSET_HASHES),
+      String(process.env.RENDER_GIT_COMMIT || '')
+    ].join(':')
+  )
+  .digest('hex')
+  .slice(0, 12);
+
+function renderVersionedHtmlFile(absPath) {
+  let html = fs.readFileSync(absPath, 'utf8');
+  for (const item of ASSET_HASH_TARGETS) {
+    const escapedUrl = item.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(["'])${escapedUrl}(?:\\?v=[^"']*)?\\1`, 'g');
+    html = html.replace(re, `$1${item.url}?v=${ASSET_HASHES[item.url]}$1`);
+  }
+  const versionScript = `<script>window.__APP_BUILD_VERSION__=${JSON.stringify(BUILD_ASSET_VERSION)};</script>`;
+  if (html.includes('</head>')) {
+    html = html.replace('</head>', `    ${versionScript}\n  </head>`);
+  } else {
+    html = `${versionScript}\n${html}`;
+  }
+  return Buffer.from(html, 'utf8');
+}
+
+const CACHED_INDEX_HTML = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html'));
+const CACHED_ADMIN_HTML = renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'));
+
+function setNoCacheHeaders(res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+}
+
 app.use(express.json({ limit: '6mb' }));
+app.get(['/', '/index.html'], (_req, res) => {
+  setNoCacheHeaders(res);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  return res.status(200).send(CACHED_INDEX_HTML);
+});
 app.use('/uploads', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(
+  express.static(path.join(__dirname, 'public'), {
+    index: false,
+    etag: true,
+    lastModified: true,
+    setHeaders(res, filePath) {
+      const normalized = String(filePath || '').replace(/\\/g, '/');
+      const base = path.basename(normalized);
+      const assetUrl = `/${base}`;
+      const expectedHash = ASSET_HASHES[assetUrl];
+      const reqVer = String(res.req?.query?.v || '').trim();
+      if (expectedHash && reqVer === expectedHash) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return;
+      }
+      if (/\.(html|js|css|json|webmanifest)$/i.test(base)) {
+        setNoCacheHeaders(res);
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+    }
+  })
+);
 
 // Global async safety wrapper for all Express routes so rejected promises never cause unhandledRejection
 for (const method of ['get', 'post', 'put', 'delete', 'patch']) {
@@ -495,13 +583,20 @@ for (const method of ['get', 'post', 'put', 'delete', 'patch']) {
 }
 
 app.get('/healthz', (_req, res) => {
-  res.json({ ok: true, storage: db.getStorageStatus() });
+  setNoCacheHeaders(res);
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
 });
 app.get('/health', (_req, res) => {
-  res.json({ ok: true, storage: db.getStorageStatus() });
+  setNoCacheHeaders(res);
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
 });
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, storage: db.getStorageStatus() });
+  setNoCacheHeaders(res);
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+});
+app.get('/api/version', (_req, res) => {
+  setNoCacheHeaders(res);
+  res.json({ ok: true, version: BUILD_ASSET_VERSION, assets: ASSET_HASHES });
 });
 
 function getClientIp(reqOrSocket) {
@@ -1179,7 +1274,9 @@ async function requireBotAccess(req, res, next) {
 }
 
 app.get('/admin', (_req, res) => {
-  return res.sendFile(path.join(__dirname, 'private_admin', 'admin.html'));
+  setNoCacheHeaders(res);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  return res.status(200).send(CACHED_ADMIN_HTML);
 });
 
 app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
@@ -2788,7 +2885,9 @@ app.get('/api/settings/public', (req, res) => {
         projectId: db.FIREBASE_PROJECT_ID,
         firestoreDatabaseId: db.FIRESTORE_DATABASE_ID
       };
+  setNoCacheHeaders(res);
   res.json({
+    buildVersion: BUILD_ASSET_VERSION,
     settings: db.getPublicSiteSettings(),
     firebaseWebConfig,
     deviceBan: deviceBan
@@ -10001,6 +10100,7 @@ io.on('connection', (socket) => {
   }
   socket.emit('online_users', buildGlobalOnlineUsers(viewerIsOwner));
   socket.emit('rooms', buildRoomsPayload(viewerIsOwner));
+  socket.emit('app_version', { version: BUILD_ASSET_VERSION });
 
   socket.on('join_room', async (payload = {}, ack) => {
     try {

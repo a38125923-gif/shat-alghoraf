@@ -129,7 +129,7 @@
         return new Promise((resolve, reject) => {
           if (window.AsilAdminPanel) return resolve();
           const s = document.createElement('script');
-          s.src = '/admin-panel.js?token=' + encodeURIComponent(token);
+          s.src = '/admin-panel.js?token=' + encodeURIComponent(token) + '&v=' + encodeURIComponent(window.__APP_BUILD_VERSION__ || '');
           s.async = false;
           s.onload = () => (window.AsilAdminPanel ? resolve() : reject(new Error('تعذر تحميل لوحة التحكم.')));
           s.onerror = () => reject(new Error('غير مصرح بالوصول إلى لوحة التحكم.'));

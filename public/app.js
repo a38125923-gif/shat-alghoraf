@@ -11,6 +11,35 @@
   const MIRROR_CACHE_KEY = 'arabic_chat_mirror_v1';
   const SEEN_BROADCASTS_KEY = 'asil_seen_broadcasts_v1';
   const PAGE_BOOT_TS = Date.now();
+  const CLIENT_BUILD_VERSION = String(window.__APP_BUILD_VERSION__ || '').trim();
+
+  // Strip temporary cache-bust query param cleanly without affecting deep-link params
+  try {
+    const _bootUrl = new URL(window.location.href);
+    if (_bootUrl.searchParams.has('_upd')) {
+      _bootUrl.searchParams.delete('_upd');
+      const _cleanQuery = _bootUrl.searchParams.toString();
+      window.history.replaceState(null, '', _bootUrl.pathname + (_cleanQuery ? `?${_cleanQuery}` : '') + _bootUrl.hash);
+    }
+  } catch {
+    // ignore URL rewrite errors
+  }
+
+  // Ensure no legacy Service Worker or CacheStorage traps stale mobile files
+  try {
+    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((reg) => reg.unregister().catch(() => {}));
+      }).catch(() => {});
+    }
+    if ('caches' in window && typeof window.caches.keys === 'function') {
+      window.caches.keys().then((keys) => {
+        keys.forEach((k) => window.caches.delete(k).catch(() => {}));
+      }).catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
 
   const NAME_ANIM_OPTIONS = [
     { id: 'none', label: 'ثابت (بدون حركة)' },
@@ -8400,7 +8429,7 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=${encodeURIComponent(CLIENT_BUILD_VERSION || String(Date.now()))}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;
@@ -8956,6 +8985,9 @@
         onGiftsCatalog(catalog) {
           if (!Array.isArray(catalog) || !catalog.length) return;
           state.giftsCatalog = catalog;
+        },
+        onServerVersion(ver) {
+          handleServerVersionMismatch(ver);
         },
         onPrivateMessage(pm) {
           if (!pm) return;
@@ -10626,16 +10658,21 @@
       }
     });
 
-    // Resume realtime listeners & current room cleanly when returning to browser/tab (no setInterval)
+    // Resume realtime listeners & check server version cleanly when returning to browser/tab
     let _lastForegroundSyncAt = 0;
-    const handleForegroundResume = () => {
+    let _lastVersionCheckAt = Date.now();
+    const handleForegroundResume = (evt) => {
       if (document.visibilityState === 'hidden') return;
-      if (!state.token || !state.user || $('appView')?.classList.contains('hidden')) return;
       const now = Date.now();
+      if (evt?.persisted || now - _lastVersionCheckAt > 15000 || state.pendingAppUpdateVersion) {
+        _lastVersionCheckAt = now;
+        checkServerVersionFresh({ immediateIfPersisted: Boolean(evt?.persisted) });
+      }
+      if (!state.token || !state.user || $('appView')?.classList.contains('hidden')) return;
       if (now - _lastForegroundSyncAt < 1800) return;
       _lastForegroundSyncAt = now;
       if (!state.realtimeActive) {
-        connectRealtime(state.currentRoom?.id || localStorage.getItem(ROOM_KEY) || 'general');
+        connectRealtime(state.currentRoom?.id || localStorage.getItem(ROOM_KEY) || 'general', { isSessionRestore: true });
       } else if (!state.currentRoom?.id) {
         joinRoomWithPrompt(localStorage.getItem(ROOM_KEY) || 'general');
       } else {
@@ -10645,6 +10682,66 @@
     document.addEventListener('visibilitychange', handleForegroundResume);
     window.addEventListener('pageshow', handleForegroundResume);
     window.addEventListener('online', handleForegroundResume);
+  }
+
+  let _autoReloadInFlight = false;
+  function triggerCacheBypassReload(targetVersion, opts = {}) {
+    const nextVer = String(targetVersion || '').trim();
+    if (!nextVer || _autoReloadInFlight) return false;
+    try {
+      const guard = JSON.parse(sessionStorage.getItem('asil_ver_reload_guard') || 'null');
+      if (guard && guard.ver === nextVer && Date.now() - Number(guard.ts || 0) < 15000) {
+        return false;
+      }
+      sessionStorage.setItem('asil_ver_reload_guard', JSON.stringify({ ver: nextVer, ts: Date.now() }));
+    } catch {
+      // ignore storage failure
+    }
+    _autoReloadInFlight = true;
+    const goReload = () => {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('_upd', nextVer.slice(0, 8));
+        window.location.replace(u.toString());
+      } catch {
+        window.location.reload();
+      }
+    };
+    if (opts.delayedMs) {
+      setTimeout(goReload, opts.delayedMs);
+    } else {
+      goReload();
+    }
+    return true;
+  }
+
+  function handleServerVersionMismatch(serverVer, opts = {}) {
+    const ver = String(serverVer || '').trim();
+    if (!ver || (CLIENT_BUILD_VERSION && ver === CLIENT_BUILD_VERSION)) return false;
+    const isVoiceBusy = Boolean(state.localStream || state.isRecordingAudio);
+    if (opts.onBoot || opts.immediateIfPersisted) {
+      return triggerCacheBypassReload(ver);
+    }
+    if (isVoiceBusy) {
+      state.pendingAppUpdateVersion = ver;
+      return false;
+    }
+    showToast('✨ يتوفر تحديث جديد للشات، جاري تحميل النسخة الأحدث تلقائياً...');
+    return triggerCacheBypassReload(ver, { delayedMs: 850 });
+  }
+
+  async function checkServerVersionFresh(opts = {}) {
+    try {
+      const res = await fetch(`/api/version?_t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (data?.version) {
+        return handleServerVersionMismatch(data.version, opts);
+      }
+    } catch {
+      // ignore transient network failure
+    }
+    return false;
   }
 
   function renderInlineMsgStyleBar() {
@@ -10758,7 +10855,10 @@
     }
     let isDeviceBannedOnBoot = false;
     try {
-      const pub = await api('/api/settings/public');
+      const pub = await api('/api/settings/public', { cache: 'no-store' });
+      if (pub?.buildVersion && handleServerVersionMismatch(pub.buildVersion, { onBoot: true })) {
+        return;
+      }
       if (pub?.deviceBan?.banned) {
         isDeviceBannedOnBoot = true;
         clearPersistedSession();
