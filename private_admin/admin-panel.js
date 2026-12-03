@@ -2468,6 +2468,7 @@
       const defSize = Math.max(12, Math.min(20, Number(s.default_msg_font_size) || 14));
       const defStyle = String(s.default_msg_font_style || 'Normal');
       const defColor = /^#[0-9a-fA-F]{3,8}$/.test(String(s.default_msg_text_color || '').trim()) ? String(s.default_msg_text_color).trim() : '';
+      const defEmojiSize = Math.max(24, Math.min(120, Math.round(Number(s.chat_emoji_size) || 28)));
 
       body.innerHTML = `
         <div class="owner-suite-section" style="border-color:rgba(245,158,11,0.42);">
@@ -2549,8 +2550,21 @@
           </div>
         </div>
 
+        <div class="owner-suite-section" style="margin-top:12px;border-color:rgba(16,185,129,0.42);">
+          <h4><i class="fa-solid fa-face-smile" style="color:#10b981;"></i> التحكم المفتوح بحجم الإيموجيات والملصقات داخل الغرف (24px – 120px)</h4>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;">
+            <input type="range" id="rtEmojiSizeSlider" min="24" max="120" step="1" value="${defEmojiSize}" style="flex:1;min-width:160px;accent-color:#10b981;" />
+            <div class="inline-row" style="gap:4px;align-items:center;">
+              <input type="number" id="rtEmojiSizeInput" min="24" max="120" step="1" value="${defEmojiSize}" style="width:76px;text-align:center;font-weight:800;" />
+              <span class="muted" style="font-size:12px;font-weight:700;">px</span>
+            </div>
+            <button type="button" id="rtEmojiSizeResetBtn" class="btn-secondary btn-xs">28px افتراضي</button>
+          </div>
+          <div id="rtEmojiSizePreview" style="margin-top:8px;padding:10px 14px;border-radius:10px;background:rgba(15,23,42,0.65);border:1px solid rgba(16,185,129,0.28);display:flex;align-items:center;gap:10px;min-height:54px;"></div>
+        </div>
+
         <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" id="rtSaveAllBtn" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق إعدادات الترحيب والخطوط في Firebase</button>
+          <button type="button" id="rtSaveAllBtn" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق إعدادات الترحيب والخطوط وحجم الإيموجي في Firebase</button>
         </div>
       `;
 
@@ -2587,11 +2601,42 @@
           mPv.style.cssText = `margin-top:4px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,0.78);border:1px solid rgba(148,163,184,0.28);font-family:'${ff}','Cairo',sans-serif;font-size:${fs}px;font-weight:${fw};font-style:${fi};color:${col};`;
           mPv.textContent = 'أهلاً بالجميع في شات العرب الأصيل! هذه معاينة لرسائل الأعضاء داخل الغرف.';
         }
+        const ePv = $('rtEmojiSizePreview');
+        if (ePv) {
+          const ePx = Math.max(24, Math.min(120, Math.round(Number($('rtEmojiSizeInput')?.value || $('rtEmojiSizeSlider')?.value) || 28)));
+          const sampleCustom = Array.isArray(ov.emojis) && ov.emojis[0]?.image_url
+            ? `<img src="${escapeHtml(ov.emojis[0].image_url)}" style="width:${ePx}px;height:${ePx}px;object-fit:contain;vertical-align:middle;" alt="" />`
+            : '';
+          ePv.innerHTML = `<span style="font-size:13px;color:#e2e8f0;">معاينة الحجم (${ePx}px):</span> <span style="font-size:${ePx}px;line-height:1.08;">😍</span> <span style="font-size:${ePx}px;line-height:1.08;">🌹</span> ${sampleCustom}`;
+        }
       };
 
       ['rtWelcomeMessage', 'rtWelcomePosition', 'rtWelcomeBorderStyle', 'rtWelcomeFontSize', 'rtWelcomeTextColor', 'rtWelcomeBgColor', 'rtDefMsgFontFamily', 'rtDefMsgFontSize', 'rtDefMsgFontStyle'].forEach((id) => {
         $(id)?.addEventListener('input', updateLivePreviews);
         $(id)?.addEventListener('change', updateLivePreviews);
+      });
+      $('rtEmojiSizeSlider')?.addEventListener('input', (e) => {
+        const v = Math.max(24, Math.min(120, Math.round(Number(e.target.value) || 28)));
+        if ($('rtEmojiSizeInput')) $('rtEmojiSizeInput').value = String(v);
+        updateLivePreviews();
+      });
+      $('rtEmojiSizeInput')?.addEventListener('input', (e) => {
+        const raw = Number(e.target.value);
+        if (Number.isFinite(raw) && raw >= 24 && raw <= 120 && $('rtEmojiSizeSlider')) {
+          $('rtEmojiSizeSlider').value = String(Math.round(raw));
+        }
+        updateLivePreviews();
+      });
+      $('rtEmojiSizeInput')?.addEventListener('change', (e) => {
+        const v = Math.max(24, Math.min(120, Math.round(Number(e.target.value) || 28)));
+        e.target.value = String(v);
+        if ($('rtEmojiSizeSlider')) $('rtEmojiSizeSlider').value = String(v);
+        updateLivePreviews();
+      });
+      $('rtEmojiSizeResetBtn')?.addEventListener('click', () => {
+        if ($('rtEmojiSizeSlider')) $('rtEmojiSizeSlider').value = '28';
+        if ($('rtEmojiSizeInput')) $('rtEmojiSizeInput').value = '28';
+        updateLivePreviews();
       });
       $('rtDefMsgTextColor')?.addEventListener('input', (e) => {
         e.target.dataset.customActive = '1';
@@ -2627,7 +2672,8 @@
             default_msg_font_style: $('rtDefMsgFontStyle')?.value || 'Normal',
             default_msg_text_color: $('rtDefMsgTextColor')?.dataset.customActive === '1'
               ? ($('rtDefMsgTextColor')?.value || '')
-              : ''
+              : '',
+            chat_emoji_size: Math.max(24, Math.min(120, Math.round(Number($('rtEmojiSizeInput')?.value || $('rtEmojiSizeSlider')?.value) || 28)))
           };
           const res = await api('/api/admin/settings', { method: 'PUT', body: bodyPayload });
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') {
@@ -2940,23 +2986,51 @@
                 </div>
               </div>
             ` : ''}
-            ${canEditFull ? `
-              <div class="news-composer">
-                <strong>➕ رفع إيموجي / حزم فيسات متحركة (GIF / PNG / SVG)</strong>
+            ${canEditFull ? (() => {
+              const curEmojiPx = Math.max(24, Math.min(120, Math.round(Number(s.chat_emoji_size) || 28)));
+              const orgSectionsMeta = [
+                { key: 'custom', label: 'ملصقات مخصصة', icon: 'fa-solid fa-icons' },
+                { key: 'faces', label: 'وجوه', icon: 'fa-regular fa-face-laugh' },
+                { key: 'hearts', label: 'قلوب وورود', icon: 'fa-solid fa-heart' },
+                { key: 'arabic_stickers', label: 'ملصقات عربية', icon: 'fa-solid fa-hand-sparkles' },
+                { key: 'animated', label: 'متحركة', icon: 'fa-solid fa-wand-sparkles' }
+              ];
+              const activeOrgSec = orgSectionsMeta.some((x) => x.key === state.adminEmojiOrgTab)
+                ? state.adminEmojiOrgTab
+                : 'custom';
+              return `
+              <div class="owner-suite-section" style="border-color:rgba(16,185,129,0.42);">
+                <h4><i class="fa-solid fa-up-right-and-down-left-from-center" style="color:#10b981;"></i> التحكم بحجم الإيموجيات والملصقات في الدردشة (24px – 120px)</h4>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;">
+                  <input type="range" id="admEmojiSizeRange" min="24" max="120" step="1" value="${curEmojiPx}" style="flex:1;min-width:150px;accent-color:#10b981;" />
+                  <div class="inline-row" style="gap:4px;align-items:center;">
+                    <input type="number" id="admEmojiSizeNum" min="24" max="120" step="1" value="${curEmojiPx}" style="width:76px;text-align:center;font-weight:800;" />
+                    <span class="muted" style="font-size:12px;font-weight:700;">px</span>
+                  </div>
+                  <button type="button" id="admSaveEmojiSizeBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ المقاس في Firebase</button>
+                </div>
+                <div id="admEmojiSizeLivePreview" style="margin-top:8px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.58);border:1px solid rgba(16,185,129,0.28);display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:48px;"></div>
+              </div>
+              <div class="news-composer" id="admEmojiManagerWrap">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <strong>➕ رفع وإدارة وترتيب الإيموجيات والملصقات والأقسام</strong>
+                  <button type="button" id="admResetEmojiLayoutBtn" class="btn-secondary btn-xs" title="استعادة الترتيب الافتراضي للأقسام دون حذف أي ملصق"><i class="fa-solid fa-rotate-left"></i> استعادة الترتيب الافتراضي</button>
+                </div>
                 <div class="inline-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
-                  <input type="text" id="admEmojiCode" placeholder="الكود مثال: :وردة: (اختياري للحزم)" style="flex:1;min-width:150px;" />
+                  <input type="text" id="admEmojiCode" placeholder="الكود مثال: :وردة: (اختياري للحزم)" style="flex:1;min-width:140px;" />
+                  <select id="admEmojiUploadCat" title="القسم المستهدف عند الرفع" style="min-width:130px;">
+                    ${orgSectionsMeta.map((sec) => `<option value="${sec.key}" ${sec.key === activeOrgSec ? 'selected' : ''}>قسم: ${escapeHtml(sec.label)}</option>`).join('')}
+                  </select>
                   <label for="admEmojiFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-mobile-screen-button"></i> رفع فيسات / GIF من الجوال</label>
                   <input type="file" id="admEmojiFile" multiple accept="image/gif,image/webp,image/png,image/jpeg,image/svg+xml,image/*" style="display:none;" />
                   <span id="admEmojiFilesLbl" class="muted" style="font-size:11px;"></span>
                   <button type="button" id="admAddEmojiBtn" class="btn-primary btn-sm">إضافة / رفع</button>
                 </div>
-                <div class="received-gifts-grid" style="margin-top:6px;">
-                  ${(ov.emojis || []).map((e) => `
-                    <div class="addon-card"><img src="${escapeHtml(e.image_url)}" style="width:34px;height:34px;object-fit:contain;" alt="" /><strong>${escapeHtml(e.code)}</strong><button type="button" class="btn-danger btn-xs del-em-btn" data-eid="${e.id}">حذف</button></div>
-                  `).join('')}
-                </div>
+                <div id="admEmojiOrgTabs" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+                <div id="admEmojiOrgList" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:360px;overflow-y:auto;padding-left:2px;"></div>
               </div>
-            ` : ''}
+              `;
+            })() : ''}
           </div>
         ` : ''}
 
@@ -3536,6 +3610,297 @@
           refreshPanel('members_control', null, 'appearance');
         });
       });
+      const renderEmojiSizePreview = () => {
+        const pv = $('admEmojiSizeLivePreview');
+        if (!pv) return;
+        const px = Math.max(24, Math.min(120, Math.round(Number($('admEmojiSizeNum')?.value || $('admEmojiSizeRange')?.value) || 28)));
+        const firstCustom = Array.isArray(ov.emojis) && ov.emojis[0]?.image_url
+          ? `<img src="${escapeHtml(ov.emojis[0].image_url)}" style="width:${px}px;height:${px}px;object-fit:contain;vertical-align:middle;" alt="" />`
+          : '';
+        pv.innerHTML = `<span style="font-size:12.5px;color:#e2e8f0;font-weight:700;">معاينة فورية (${px}px):</span> <span style="font-size:${px}px;line-height:1.08;">😍</span> <span style="font-size:${px}px;line-height:1.08;">🌹</span> ${firstCustom}`;
+      };
+      $('admEmojiSizeRange')?.addEventListener('input', (e) => {
+        const v = Math.max(24, Math.min(120, Math.round(Number(e.target.value) || 28)));
+        if ($('admEmojiSizeNum')) $('admEmojiSizeNum').value = String(v);
+        renderEmojiSizePreview();
+      });
+      $('admEmojiSizeNum')?.addEventListener('input', (e) => {
+        const raw = Number(e.target.value);
+        if (Number.isFinite(raw) && raw >= 24 && raw <= 120 && $('admEmojiSizeRange')) {
+          $('admEmojiSizeRange').value = String(Math.round(raw));
+        }
+        renderEmojiSizePreview();
+      });
+      $('admEmojiSizeNum')?.addEventListener('change', (e) => {
+        const v = Math.max(24, Math.min(120, Math.round(Number(e.target.value) || 28)));
+        e.target.value = String(v);
+        if ($('admEmojiSizeRange')) $('admEmojiSizeRange').value = String(v);
+        renderEmojiSizePreview();
+      });
+      renderEmojiSizePreview();
+
+      $('admSaveEmojiSizeBtn')?.addEventListener('click', async () => {
+        const btn = $('admSaveEmojiSizeBtn');
+        const prevHtml = btn ? btn.innerHTML : '';
+        const px = Math.max(24, Math.min(120, Math.round(Number($('admEmojiSizeNum')?.value || $('admEmojiSizeRange')?.value) || 28)));
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
+        try {
+          const res = await api('/api/admin/settings', { method: 'PUT', body: { chat_emoji_size: px } });
+          if (res?.settings) {
+            ov.settings = res.settings;
+            if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+          }
+          showToast(`تم حفظ مقاس الإيموجيات والملصقات (${px}px) في Firebase وتطبيقه في الغرف!`);
+        } catch (err) {
+          showToast(err.message || 'تعذر حفظ المقاس.', true);
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml || 'حفظ المقاس';
+          }
+        }
+      });
+
+      const EMOJI_ORG_SECS = [
+        { key: 'custom', label: 'ملصقات مخصصة', icon: 'fa-solid fa-icons' },
+        { key: 'faces', label: 'وجوه', icon: 'fa-regular fa-face-laugh' },
+        { key: 'hearts', label: 'قلوب وورود', icon: 'fa-solid fa-heart' },
+        { key: 'arabic_stickers', label: 'ملصقات عربية', icon: 'fa-solid fa-hand-sparkles' },
+        { key: 'animated', label: 'متحركة', icon: 'fa-solid fa-wand-sparkles' }
+      ];
+
+      const getAdminEmojiCatalogSections = () => {
+        const curEmojis = Array.isArray(ov.emojis) ? ov.emojis : (Array.isArray(state.emojis) ? state.emojis : []);
+        const curLayout = ov.settings?.emoji_catalog_layout ?? state.settings?.emoji_catalog_layout ?? null;
+        if (typeof rawCtx.resolveOrganizedEmojiCatalog === 'function') {
+          return rawCtx.resolveOrganizedEmojiCatalog(curEmojis, curLayout);
+        }
+        return {
+          faces: [],
+          hearts: [],
+          arabic_stickers: [],
+          animated: [],
+          custom: curEmojis.map((e) => ({ token: `custom:${e.id}`, type: 'custom', emoji: e, label: e.code }))
+        };
+      };
+
+      const persistEmojiOrgSections = async (sectionsMap, successMsg) => {
+        const layout = {};
+        const customUpdates = [];
+        let globalOrder = 0;
+        const seenCustomIds = new Set();
+        for (const secMeta of EMOJI_ORG_SECS) {
+          const secKey = secMeta.key;
+          const items = Array.isArray(sectionsMap[secKey]) ? sectionsMap[secKey] : [];
+          layout[secKey] = items.map((it) => it.token);
+          for (const it of items) {
+            if (it.type === 'custom' && it.emoji?.id && !seenCustomIds.has(Number(it.emoji.id))) {
+              seenCustomIds.add(Number(it.emoji.id));
+              customUpdates.push({
+                id: Number(it.emoji.id),
+                category: secKey,
+                sort_order: globalOrder++
+              });
+            }
+          }
+        }
+        const res = await api('/api/admin/emojis/layout', {
+          method: 'PUT',
+          body: { layout, customUpdates }
+        });
+        if (Array.isArray(res?.emojis)) {
+          ov.emojis = res.emojis;
+          state.emojis = res.emojis;
+        }
+        if (res?.settings) {
+          ov.settings = res.settings;
+          if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+        }
+        renderEmojiOrgView();
+        renderEmojiSizePreview();
+        if (successMsg) showToast(successMsg);
+      };
+
+      const renderEmojiOrgView = () => {
+        const tabsEl = $('admEmojiOrgTabs');
+        const listEl = $('admEmojiOrgList');
+        if (!tabsEl || !listEl) return;
+        const sectionsMap = getAdminEmojiCatalogSections();
+        const activeSec = EMOJI_ORG_SECS.some((x) => x.key === state.adminEmojiOrgTab)
+          ? state.adminEmojiOrgTab
+          : 'custom';
+        state.adminEmojiOrgTab = activeSec;
+
+        tabsEl.innerHTML = EMOJI_ORG_SECS.map((sec) => {
+          const cnt = Array.isArray(sectionsMap[sec.key]) ? sectionsMap[sec.key].length : 0;
+          const isAct = sec.key === activeSec;
+          return `
+            <button type="button" class="btn-xs ${isAct ? 'btn-primary' : 'btn-secondary'} adm-em-org-tab-btn" data-em-sec="${sec.key}">
+              <i class="${sec.icon}"></i> ${escapeHtml(sec.label)} (${cnt})
+            </button>
+          `;
+        }).join('');
+
+        tabsEl.querySelectorAll('.adm-em-org-tab-btn').forEach((tb) => {
+          tb.addEventListener('click', () => {
+            state.adminEmojiOrgTab = tb.dataset.emSec || 'custom';
+            if ($('admEmojiUploadCat')) $('admEmojiUploadCat').value = state.adminEmojiOrgTab;
+            renderEmojiOrgView();
+          });
+        });
+
+        const curList = Array.isArray(sectionsMap[activeSec]) ? sectionsMap[activeSec] : [];
+        if (!curList.length) {
+          listEl.innerHTML = '<div class="muted" style="padding:10px;text-align:center;">لا توجد عناصر في هذا القسم حالياً.</div>';
+          return;
+        }
+
+        listEl.innerHTML = curList.map((item, idx) => {
+          let previewHtml = '';
+          let titleTxt = item.label || '';
+          let badgeTxt = '';
+          if (item.type === 'custom') {
+            const e = item.emoji;
+            previewHtml = `<img src="${escapeHtml(e.image_url)}" style="width:34px;height:34px;object-fit:contain;border-radius:6px;background:rgba(255,255,255,0.06);" alt="" />`;
+            titleTxt = e.code || 'ملصق';
+            badgeTxt = e.is_animated ? '<span class="muted" style="font-size:10.5px;">(متحرك)</span>' : '<span class="muted" style="font-size:10.5px;">(مرفوع)</span>';
+          } else if (item.type === 'animated_sticker') {
+            previewHtml = `<span style="display:inline-flex;width:32px;height:32px;align-items:center;justify-content:center;">${item.sticker?.svg || escapeHtml(item.sticker?.glyph || '✨')}</span>`;
+            titleTxt = item.sticker?.label || 'ملصق متحرك';
+            badgeTxt = '<span class="muted" style="font-size:10.5px;">(ملصق متحرك)</span>';
+          } else if (item.type === 'arabic_sticker') {
+            previewHtml = `<span style="padding:3px 8px;border-radius:8px;background:rgba(245,158,11,0.16);color:#fef3c7;font-size:11.5px;font-weight:700;">${escapeHtml(item.value)}</span>`;
+            titleTxt = '';
+          } else {
+            previewHtml = `<span style="font-size:24px;line-height:1;min-width:34px;text-align:center;">${escapeHtml(item.value)}</span>`;
+            titleTxt = 'إيموجي';
+          }
+
+          return `
+            <div class="admin-list-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                <span class="muted" style="font-size:11px;min-width:22px;">#${idx + 1}</span>
+                ${previewHtml}
+                ${titleTxt ? `<strong style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;">${escapeHtml(titleTxt)}</strong>` : ''}
+                ${badgeTxt}
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="btn-secondary btn-xs adm-em-up-btn" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="تحريك للأعلى"><i class="fa-solid fa-arrow-up"></i></button>
+                <button type="button" class="btn-secondary btn-xs adm-em-down-btn" data-idx="${idx}" ${idx === curList.length - 1 ? 'disabled' : ''} title="تحريك للأسفل"><i class="fa-solid fa-arrow-down"></i></button>
+                <select class="adm-em-move-sel" data-idx="${idx}" title="نقل إلى قسم آخر" style="font-size:11.5px;padding:3px 6px;border-radius:7px;">
+                  ${EMOJI_ORG_SECS.map((sec) => `<option value="${sec.key}" ${sec.key === activeSec ? 'selected' : ''}>${sec.key === activeSec ? `القسم: ${escapeHtml(sec.label)}` : `نقل إلى: ${escapeHtml(sec.label)}`}</option>`).join('')}
+                </select>
+                ${item.type === 'custom' ? `<button type="button" class="btn-danger btn-xs del-em-btn" data-eid="${item.emoji.id}">حذف</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        listEl.querySelectorAll('.adm-em-up-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const idx = Number(btn.dataset.idx);
+            if (!Number.isInteger(idx) || idx <= 0 || idx >= curList.length) return;
+            const nextSections = { ...sectionsMap, [activeSec]: [...curList] };
+            const tmp = nextSections[activeSec][idx - 1];
+            nextSections[activeSec][idx - 1] = nextSections[activeSec][idx];
+            nextSections[activeSec][idx] = tmp;
+            try {
+              await persistEmojiOrgSections(nextSections, 'تم تحديث ترتيب الإيموجيات في Firebase!');
+            } catch (err) { showToast(err.message, true); }
+          });
+        });
+
+        listEl.querySelectorAll('.adm-em-down-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const idx = Number(btn.dataset.idx);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= curList.length - 1) return;
+            const nextSections = { ...sectionsMap, [activeSec]: [...curList] };
+            const tmp = nextSections[activeSec][idx + 1];
+            nextSections[activeSec][idx + 1] = nextSections[activeSec][idx];
+            nextSections[activeSec][idx] = tmp;
+            try {
+              await persistEmojiOrgSections(nextSections, 'تم تحديث ترتيب الإيموجيات في Firebase!');
+            } catch (err) { showToast(err.message, true); }
+          });
+        });
+
+        listEl.querySelectorAll('.adm-em-move-sel').forEach((sel) => {
+          sel.addEventListener('change', async () => {
+            const idx = Number(sel.dataset.idx);
+            const targetSec = sel.value;
+            if (!targetSec || targetSec === activeSec || !Number.isInteger(idx) || idx < 0 || idx >= curList.length) return;
+            const movedItem = curList[idx];
+            const nextSections = {};
+            for (const secMeta of EMOJI_ORG_SECS) {
+              nextSections[secMeta.key] = (sectionsMap[secMeta.key] || []).filter((x) => x.token !== movedItem.token);
+            }
+            if (movedItem.type === 'custom') {
+              movedItem.emoji = { ...movedItem.emoji, category: targetSec };
+            }
+            nextSections[targetSec] = [movedItem, ...(nextSections[targetSec] || [])];
+            const targetLabel = EMOJI_ORG_SECS.find((x) => x.key === targetSec)?.label || targetSec;
+            try {
+              await persistEmojiOrgSections(nextSections, `تم النقل إلى قسم "${targetLabel}" وحفظه في Firebase!`);
+            } catch (err) {
+              sel.value = activeSec;
+              showToast(err.message, true);
+            }
+          });
+        });
+
+        listEl.querySelectorAll('.del-em-btn').forEach((b) => {
+          b.addEventListener('click', async () => {
+            try {
+              const delId = Number(b.dataset.eid);
+              await api(`/api/admin/emojis/${delId}`, { method: 'DELETE' });
+              ov.emojis = (ov.emojis || []).filter((e) => Number(e.id) !== delId);
+              if (Array.isArray(state.emojis)) state.emojis = state.emojis.filter((e) => Number(e.id) !== delId);
+              if (ov.settings?.emoji_catalog_layout) {
+                const tok = `custom:${delId}`;
+                for (const secMeta of EMOJI_ORG_SECS) {
+                  if (Array.isArray(ov.settings.emoji_catalog_layout[secMeta.key])) {
+                    ov.settings.emoji_catalog_layout[secMeta.key] = ov.settings.emoji_catalog_layout[secMeta.key].filter((x) => x !== tok);
+                  }
+                }
+              }
+              renderEmojiOrgView();
+              renderEmojiSizePreview();
+              showToast('تم حذف الملصق بنجاح.');
+            } catch (err) { showToast(err.message, true); }
+          });
+        });
+      };
+
+      renderEmojiOrgView();
+
+      $('admResetEmojiLayoutBtn')?.addEventListener('click', async () => {
+        try {
+          const curEmojis = Array.isArray(ov.emojis) ? ov.emojis : [];
+          const customUpdates = curEmojis.map((e, i) => ({
+            id: Number(e.id),
+            category: 'custom',
+            sort_order: i
+          }));
+          const res = await api('/api/admin/emojis/layout', {
+            method: 'PUT',
+            body: { layout: null, customUpdates }
+          });
+          if (Array.isArray(res?.emojis)) {
+            ov.emojis = res.emojis;
+            state.emojis = res.emojis;
+          }
+          if (res?.settings) {
+            ov.settings = res.settings;
+            if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+          }
+          renderEmojiOrgView();
+          showToast('تمت استعادة الترتيب والأقسام الافتراضية في Firebase.');
+        } catch (err) { showToast(err.message, true); }
+      });
+
       $('admEmojiFile')?.addEventListener('change', (e) => {
         const count = e.target.files?.length || 0;
         if ($('admEmojiFilesLbl')) $('admEmojiFilesLbl').textContent = count ? `تم اختيار ${count} ملف` : '';
@@ -3551,6 +3916,7 @@
           const files = Array.from($('admEmojiFile')?.files || []);
           if (!files.length) return showToast('اختر صورة أو ملف GIF للملصق أولاً.', true);
           const customCode = ($('admEmojiCode')?.value || '').trim();
+          const uploadCat = $('admEmojiUploadCat')?.value || 'custom';
           let uploadedCount = 0;
           for (let i = 0; i < files.length; i += 1) {
             const rawFile = files[i];
@@ -3567,15 +3933,23 @@
               : `:${customCode ? `${customCode.replace(/^:+|:+$/g, '')}_${i + 1}` : baseName}:`;
             const resEm = await api('/api/admin/emojis', {
               method: 'POST',
-              body: { code: codeVal, imageUrl: up.url, isAnimated: Boolean(up.isAnimated || processed.isAnimated || processed.isGif) }
+              body: {
+                code: codeVal,
+                imageUrl: up.url,
+                category: uploadCat,
+                isAnimated: Boolean(up.isAnimated || processed.isAnimated || processed.isGif)
+              }
             });
-            if (resEm?.emoji && Array.isArray(state.emojis)) {
-              state.emojis.unshift(resEm.emoji);
+            if (resEm?.emoji) {
+              if (Array.isArray(state.emojis)) state.emojis.unshift(resEm.emoji);
+              if (Array.isArray(ov.emojis)) ov.emojis.unshift(resEm.emoji);
             }
             uploadedCount += 1;
           }
           if ($('admEmojiFile')) $('admEmojiFile').value = '';
           if ($('admEmojiFilesLbl')) $('admEmojiFilesLbl').textContent = '';
+          if ($('admEmojiCode')) $('admEmojiCode').value = '';
+          state.adminEmojiOrgTab = uploadCat;
           showToast(uploadedCount > 1 ? `تم رفع وإضافة ${uploadedCount} فيسات/ملصقات بنجاح!` : 'تمت إضافة الملصق بنجاح!');
           refreshPanel('members_control', null, 'appearance');
         } catch (err) { showToast(err.message, true); }
@@ -3585,12 +3959,6 @@
             addBtn.innerHTML = prevBtnHtml || 'رفع وإضافة';
           }
         }
-      });
-      body.querySelectorAll('.del-em-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          await api(`/api/admin/emojis/${b.dataset.eid}`, { method: 'DELETE' });
-          refreshPanel('members_control', null, 'appearance');
-        });
       });
 
       $('ownerShadowMuteOnBtn')?.addEventListener('click', () => runOwnerCmdAction({ action: 'shadow_mute', targetKey: $('ownerModTargetSel').value, enabled: true }, 'تم تطبيق الكتم الصامت.', 'members_control', 'engagement'));

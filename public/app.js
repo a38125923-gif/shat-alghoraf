@@ -2158,15 +2158,35 @@
     return knownNames;
   }
 
+  let unicodeEmojiWrapRegex = null;
+  try {
+    unicodeEmojiWrapRegex = new RegExp(
+      '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?)*)',
+      'gu'
+    );
+  } catch {
+    unicodeEmojiWrapRegex = null;
+  }
+
   function renderContentWithEmojis(rawText) {
     let html = escapeHtml(rawText);
+    const customTokens = [];
     for (const e of state.emojis) {
       if (!e.code || !e.image_url) continue;
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      html = html.replace(
-        new RegExp(escapedCode, 'g'),
-        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
-      );
+      html = html.replace(new RegExp(escapedCode, 'g'), () => {
+        const idx = customTokens.length;
+        customTokens.push(
+          `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+        );
+        return `\u0001CEMO${idx}\u0001`;
+      });
+    }
+    if (unicodeEmojiWrapRegex) {
+      html = html.replace(unicodeEmojiWrapRegex, (match) => `<span class="inline-unicode-emoji">${match}</span>`);
+    }
+    if (customTokens.length) {
+      html = html.replace(/\u0001CEMO(\d+)\u0001/g, (_m, i) => customTokens[Number(i)] || '');
     }
     return html;
   }
@@ -2393,6 +2413,11 @@
     root.setProperty('--accent-btn', normBarColor(s.button_color, '#1d4ed8'));
     if (s.font_family) root.setProperty('--chat-font', `'${s.font_family}', 'Cairo', sans-serif`);
     if (s.font_size) root.setProperty('--chat-font-size', `${s.font_size}px`);
+    const emojiPx = Math.max(24, Math.min(120, Math.round(Number(s.chat_emoji_size) || 28)));
+    root.setProperty('--chat-emoji-size', `${emojiPx}px`);
+    if (!$('emojiPopover')?.classList.contains('hidden')) {
+      renderEmojiPopoverGrid();
+    }
     if ($('dynamicCmsCss')) $('dynamicCmsCss').textContent = s.custom_css || '';
     if ($('customHtmlBanner')) {
       if (s.custom_html && s.custom_html.trim()) {
@@ -8518,6 +8543,9 @@
         RANK_ICON_PRESETS,
         RANK_BADGE_STYLES,
         BUILT_IN_RANK_SVGS,
+        EMOJI_CATEGORIES,
+        ANIMATED_STICKERS,
+        resolveOrganizedEmojiCatalog,
         openAdminPanel,
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
@@ -9324,84 +9352,165 @@
     pop.style.bottom = `${bottomPx}px`;
   }
 
+  const VALID_EMOJI_SECTIONS = ['faces', 'hearts', 'arabic_stickers', 'animated', 'custom'];
+
+  function isAnimatedCustomEmojiItem(e) {
+    const u = String(e?.image_url || '');
+    return Boolean(e?.is_animated) || /\.(gif|webp|apng|svg)(\?|$)/i.test(u) || /^data:image\/(gif|webp|apng|svg\+xml)/i.test(u);
+  }
+
+  function resolveOrganizedEmojiCatalog(emojisList = state.emojis, rawLayout = state.settings?.emoji_catalog_layout) {
+    const sections = { faces: [], hearts: [], arabic_stickers: [], animated: [], custom: [] };
+    const itemByToken = new Map();
+
+    for (const em of EMOJI_CATEGORIES.faces || []) {
+      const token = `uni:${em}`;
+      itemByToken.set(token, { token, type: 'unicode', value: em, label: em, defaultSec: 'faces' });
+    }
+    for (const em of EMOJI_CATEGORIES.hearts || []) {
+      const token = `uni:${em}`;
+      itemByToken.set(token, { token, type: 'unicode', value: em, label: em, defaultSec: 'hearts' });
+    }
+    for (const st of EMOJI_CATEGORIES.arabic_stickers || []) {
+      const token = `ar:${st}`;
+      itemByToken.set(token, { token, type: 'arabic_sticker', value: st, label: st, defaultSec: 'arabic_stickers' });
+    }
+    for (const st of ANIMATED_STICKERS || []) {
+      const token = `stk:${st.id}`;
+      itemByToken.set(token, { token, type: 'animated_sticker', sticker: st, label: st.label, defaultSec: 'animated' });
+    }
+
+    const sortedCustom = (Array.isArray(emojisList) ? emojisList : []).slice().sort((a, b) => {
+      const ao = Number.isFinite(Number(a.sort_order)) ? Number(a.sort_order) : Number.MAX_SAFE_INTEGER;
+      const bo = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : Number.MAX_SAFE_INTEGER;
+      if (ao !== bo) return ao - bo;
+      return Number(b.id) - Number(a.id);
+    });
+    for (const e of sortedCustom) {
+      if (!e?.id || !e?.image_url) continue;
+      const token = `custom:${e.id}`;
+      const explicitCat = VALID_EMOJI_SECTIONS.includes(String(e.category || '')) ? String(e.category) : '';
+      itemByToken.set(token, {
+        token,
+        type: 'custom',
+        emoji: e,
+        label: e.code,
+        explicitCat,
+        defaultSec: explicitCat || 'custom'
+      });
+    }
+
+    const hasCustomLayout = Boolean(rawLayout && typeof rawLayout === 'object' && !Array.isArray(rawLayout));
+    if (hasCustomLayout) {
+      const placed = new Set();
+      for (const sec of VALID_EMOJI_SECTIONS) {
+        const list = Array.isArray(rawLayout[sec]) ? rawLayout[sec] : [];
+        for (const tok of list) {
+          if (itemByToken.has(tok) && !placed.has(tok)) {
+            placed.add(tok);
+            sections[sec].push(itemByToken.get(tok));
+          }
+        }
+      }
+      for (const item of itemByToken.values()) {
+        if (!placed.has(item.token)) {
+          placed.add(item.token);
+          const targetSec = VALID_EMOJI_SECTIONS.includes(item.defaultSec) ? item.defaultSec : 'custom';
+          if (item.type === 'custom') {
+            sections[targetSec].unshift(item);
+          } else {
+            sections[targetSec].push(item);
+          }
+        }
+      }
+      return sections;
+    }
+
+    for (const item of itemByToken.values()) {
+      if (item.type === 'custom') {
+        const targetSec = item.explicitCat || 'custom';
+        sections[targetSec].push(item);
+        if (!item.explicitCat && isAnimatedCustomEmojiItem(item.emoji)) {
+          sections.animated.push(item);
+        }
+      } else {
+        sections[item.defaultSec].push(item);
+      }
+    }
+    return sections;
+  }
+
   function renderEmojiPopoverGrid() {
     const grid = $('emojiPopoverGrid');
     if (!grid) return;
     positionEmojiPopover();
-    const tab = state.activeEmojiTab || 'faces';
+    const tab = VALID_EMOJI_SECTIONS.includes(state.activeEmojiTab) ? state.activeEmojiTab : 'faces';
+    const catalog = resolveOrganizedEmojiCatalog();
+    const items = catalog[tab] || [];
 
-    if (tab === 'arabic_stickers') {
-      grid.innerHTML = (EMOJI_CATEGORIES.arabic_stickers || []).map((st) => `
-        <button type="button" class="sticker-arabic-chip" data-ins="${escapeHtml(st)}">${escapeHtml(st)}</button>
-      `).join('');
-      grid.querySelectorAll('.sticker-arabic-chip').forEach((b) => {
-        b.addEventListener('click', () => {
-          $('messageInput').value += `${b.dataset.ins} `;
-          $('messageInput').focus();
-          $('emojiPopover').classList.add('hidden');
-        });
-      });
+    if (!items.length) {
+      grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;">${tab === 'custom' ? 'لا توجد ملصقات مخصصة.' : 'لا توجد عناصر في هذا القسم.'}</div>`;
       return;
     }
 
-    if (tab === 'animated') {
-      const isAnimEmoji = (e) => {
-        const u = String(e?.image_url || '');
-        return Boolean(e?.is_animated) || /\.(gif|webp|apng|svg)(\?|$)/i.test(u) || /^data:image\/(gif|webp|apng|svg\+xml)/i.test(u);
-      };
-      const animatedCustom = (state.emojis || []).filter((e) => e.image_url && isAnimEmoji(e));
-      const builtinHtml = ANIMATED_STICKERS.map((st) => `
-        <button type="button" class="emoji-pick-btn sticker-pick-btn" data-sticker-id="${escapeHtml(st.id)}" data-sticker-glyph="${escapeHtml(st.glyph)}" data-sticker-label="${escapeHtml(st.label)}" title="${escapeHtml(st.label)}">
-          <span class="sticker-anim-float">${st.svg || st.glyph}</span>
-        </button>
-      `).join('');
-      const customGifHtml = animatedCustom.map((e) => `
-        <button type="button" class="emoji-pick-btn sticker-gif-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}">
-          <img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" />
-        </button>
-      `).join('');
-      grid.innerHTML = builtinHtml + customGifHtml;
-      grid.querySelectorAll('.sticker-pick-btn').forEach((b) => {
-        b.addEventListener('click', async () => {
-          if (!state.currentRoom) return;
-          const payloadStr = `${b.dataset.stickerGlyph} ${b.dataset.stickerLabel}`;
-          const clientMsgId = `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          $('emojiPopover').classList.add('hidden');
-          try {
-            const stkPayload = { roomId: state.currentRoom.id, msgType: 'sticker', content: payloadStr, clientMsgId };
-            const res = typeof window.AsilRealtime?.sendMessage === 'function'
-              ? await window.AsilRealtime.sendMessage(stkPayload)
-              : await api('/api/chat/messages', { method: 'POST', body: stkPayload });
-            const savedStk = res?.message || res?.msg;
-            if (savedStk) appendOrReconcileMessage(savedStk);
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
-      });
-      grid.querySelectorAll('.sticker-gif-pick-btn').forEach((b) => {
-        b.addEventListener('click', () => {
-          $('messageInput').value += `${b.dataset.ins} `;
-          $('messageInput').focus();
-          $('emojiPopover').classList.add('hidden');
-        });
-      });
-      return;
-    }
+    grid.innerHTML = items.map((item) => {
+      if (item.type === 'arabic_sticker') {
+        return `<button type="button" class="sticker-arabic-chip" data-ins="${escapeHtml(item.value)}">${escapeHtml(item.value)}</button>`;
+      }
+      if (item.type === 'animated_sticker') {
+        const st = item.sticker;
+        return `
+          <button type="button" class="emoji-pick-btn sticker-pick-btn" data-sticker-id="${escapeHtml(st.id)}" data-sticker-glyph="${escapeHtml(st.glyph)}" data-sticker-label="${escapeHtml(st.label)}" title="${escapeHtml(st.label)}">
+            <span class="sticker-anim-float">${st.svg || st.glyph}</span>
+          </button>
+        `;
+      }
+      if (item.type === 'custom') {
+        const e = item.emoji;
+        const isAnim = isAnimatedCustomEmojiItem(e);
+        return `
+          <button type="button" class="emoji-pick-btn ${isAnim ? 'sticker-gif-pick-btn' : ''}" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}">
+            <img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" />
+          </button>
+        `;
+      }
+      return `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(item.value)}">${escapeHtml(item.value)}</button>`;
+    }).join('');
 
-    if (tab === 'custom') {
-      grid.innerHTML = state.emojis.length
-        ? state.emojis.map((e) => `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}"><img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" /></button>`).join('')
-        : '<div class="muted" style="grid-column:1/-1;text-align:center;">لا توجد ملصقات مخصصة.</div>';
-    } else {
-      const list = EMOJI_CATEGORIES[tab] || EMOJI_CATEGORIES.faces;
-      grid.innerHTML = list.map((em) => `<button type="button" class="emoji-pick-btn" data-ins="${em}">${em}</button>`).join('');
-    }
-
-    grid.querySelectorAll('.emoji-pick-btn').forEach((b) => {
+    grid.querySelectorAll('.sticker-arabic-chip').forEach((b) => {
       b.addEventListener('click', () => {
         $('messageInput').value += `${b.dataset.ins} `;
         $('messageInput').focus();
+        $('emojiPopover').classList.add('hidden');
+      });
+    });
+
+    grid.querySelectorAll('.sticker-pick-btn').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!state.currentRoom) return;
+        const payloadStr = `${b.dataset.stickerGlyph} ${b.dataset.stickerLabel}`;
+        const clientMsgId = `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        $('emojiPopover').classList.add('hidden');
+        try {
+          const stkPayload = { roomId: state.currentRoom.id, msgType: 'sticker', content: payloadStr, clientMsgId };
+          const res = typeof window.AsilRealtime?.sendMessage === 'function'
+            ? await window.AsilRealtime.sendMessage(stkPayload)
+            : await api('/api/chat/messages', { method: 'POST', body: stkPayload });
+          const savedStk = res?.message || res?.msg;
+          if (savedStk) appendOrReconcileMessage(savedStk);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    grid.querySelectorAll('.emoji-pick-btn:not(.sticker-pick-btn)').forEach((b) => {
+      b.addEventListener('click', () => {
+        $('messageInput').value += `${b.dataset.ins} `;
+        $('messageInput').focus();
+        if (b.classList.contains('sticker-gif-pick-btn')) {
+          $('emojiPopover').classList.add('hidden');
+        }
       });
     });
   }

@@ -606,6 +606,8 @@ const DEFAULT_SITE_SETTINGS = {
   default_msg_font_size: 14,
   default_msg_font_style: 'Normal',
   default_msg_text_color: '',
+  chat_emoji_size: 28,
+  emoji_catalog_layout: null,
   custom_css: '',
   custom_html: '',
   lock_guest_images: 0,
@@ -3329,11 +3331,23 @@ function normalizeEmojiCode(rawCode) {
   return cleaned;
 }
 
-function getAllCustomEmojis() {
-  return [...store.customEmojisById.values()].sort((a, b) => Number(b.id) - Number(a.id));
+const VALID_EMOJI_CATEGORIES = new Set(['faces', 'hearts', 'arabic_stickers', 'animated', 'custom']);
+
+function normalizeEmojiCategory(cat, fallback = 'custom') {
+  const c = String(cat || '').trim();
+  return VALID_EMOJI_CATEGORIES.has(c) ? c : fallback;
 }
 
-function addCustomEmoji({ code, imageUrl, isAnimated, createdBy }) {
+function getAllCustomEmojis() {
+  return [...store.customEmojisById.values()].sort((a, b) => {
+    const ao = Number.isFinite(Number(a.sort_order)) ? Number(a.sort_order) : Number.MAX_SAFE_INTEGER;
+    const bo = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    return Number(b.id) - Number(a.id);
+  });
+}
+
+function addCustomEmoji({ code, imageUrl, isAnimated, category, createdBy }) {
   const norm = normalizeEmojiCode(code);
   if (norm.length < 3) return { error: 'أدخل رمز اختصار الإيموجي (مثال: :وردة:).' };
   const cleanUrl = String(imageUrl || '').trim();
@@ -3347,18 +3361,69 @@ function addCustomEmoji({ code, imageUrl, isAnimated, createdBy }) {
   }
 
   const detectedAnimated = Boolean(isAnimated) || /\.(gif|webp|apng|svg)(\?|$)/i.test(cleanUrl);
+  const cat = normalizeEmojiCategory(category, 'custom');
+  let minOrder = 0;
+  for (const existing of store.customEmojisById.values()) {
+    const ord = Number(existing.sort_order);
+    if (Number.isFinite(ord) && ord <= minOrder) minOrder = ord - 1;
+  }
   const id = nextSeq('custom_emojis');
   const emoji = {
     id,
     code: norm,
     image_url: cleanUrl,
     is_animated: detectedAnimated,
+    category: cat,
+    sort_order: minOrder,
     created_by: createdBy || '',
     created_at: nowIso()
   };
   store.customEmojisById.set(id, emoji);
   enqueueSet('custom_emojis', String(id), emoji);
   return { emoji };
+}
+
+function updateCustomEmoji(id, patch = {}) {
+  const numId = Number(id);
+  if (Number.isNaN(numId)) return { error: 'معرف الإيموجي غير صالح.' };
+  const existing = store.customEmojisById.get(numId);
+  if (!existing) return { error: 'الإيموجي غير موجود.' };
+  const next = {
+    ...existing,
+    ...(patch.category !== undefined ? { category: normalizeEmojiCategory(patch.category, existing.category || 'custom') } : {}),
+    ...(patch.sort_order !== undefined && Number.isFinite(Number(patch.sort_order))
+      ? { sort_order: Math.round(Number(patch.sort_order)) }
+      : {})
+  };
+  store.customEmojisById.set(numId, next);
+  enqueueSet('custom_emojis', String(numId), next, true);
+  return { emoji: next };
+}
+
+function syncCustomEmojiOrdersAndCategories(updates = []) {
+  if (!Array.isArray(updates) || !updates.length) return getAllCustomEmojis();
+  for (const item of updates) {
+    const numId = Number(item?.id);
+    if (Number.isNaN(numId)) continue;
+    const existing = store.customEmojisById.get(numId);
+    if (!existing) continue;
+    const nextCat = item?.category !== undefined
+      ? normalizeEmojiCategory(item.category, existing.category || 'custom')
+      : (existing.category || 'custom');
+    const nextOrder = item?.sort_order !== undefined && Number.isFinite(Number(item.sort_order))
+      ? Math.round(Number(item.sort_order))
+      : existing.sort_order;
+    if (existing.category !== nextCat || existing.sort_order !== nextOrder) {
+      const next = {
+        ...existing,
+        category: nextCat,
+        ...(Number.isFinite(Number(nextOrder)) ? { sort_order: Number(nextOrder) } : {})
+      };
+      store.customEmojisById.set(numId, next);
+      enqueueSet('custom_emojis', String(numId), next, true);
+    }
+  }
+  return getAllCustomEmojis();
 }
 
 function deleteCustomEmoji(id) {
@@ -3645,6 +3710,35 @@ function updateSiteSettings(patch = {}) {
       const raw = String(patch.default_msg_text_color || '').trim();
       if (!raw) return '';
       return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : '';
+    })(),
+    chat_emoji_size:
+      patch.chat_emoji_size !== undefined
+        ? Math.max(24, Math.min(120, Math.round(Number(patch.chat_emoji_size) || 28)))
+        : Math.max(24, Math.min(120, Math.round(Number(cur.chat_emoji_size) || 28))),
+    emoji_catalog_layout: (() => {
+      const sanitizeLayout = (rawLay) => {
+        if (!rawLay || typeof rawLay !== 'object' || Array.isArray(rawLay)) return null;
+        const out = {};
+        for (const sec of ['faces', 'hearts', 'arabic_stickers', 'animated', 'custom']) {
+          const arr = Array.isArray(rawLay[sec]) ? rawLay[sec] : [];
+          const seen = new Set();
+          const cleanArr = [];
+          for (const tok of arr) {
+            const sTok = String(tok || '').trim().slice(0, 120);
+            if (!sTok || seen.has(sTok)) continue;
+            seen.add(sTok);
+            cleanArr.push(sTok);
+            if (cleanArr.length >= 400) break;
+          }
+          out[sec] = cleanArr;
+        }
+        return out;
+      };
+      if (patch.emoji_catalog_layout === undefined) {
+        return cur.emoji_catalog_layout ? sanitizeLayout(cur.emoji_catalog_layout) : null;
+      }
+      if (patch.emoji_catalog_layout === null) return null;
+      return sanitizeLayout(patch.emoji_catalog_layout);
     })(),
     custom_css: patch.custom_css !== undefined ? String(patch.custom_css).slice(0, 8000) : cur.custom_css,
     custom_html: patch.custom_html !== undefined ? String(patch.custom_html).slice(0, 8000) : cur.custom_html,
@@ -7660,6 +7754,8 @@ module.exports = {
   deleteRank,
   getAllCustomEmojis,
   addCustomEmoji,
+  updateCustomEmoji,
+  syncCustomEmojiOrdersAndCategories,
   deleteCustomEmoji,
   getAllCustomFrames,
   addCustomFrame,

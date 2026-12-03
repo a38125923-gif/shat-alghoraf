@@ -4869,6 +4869,8 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
       'default_msg_font_size',
       'default_msg_font_style',
       'default_msg_text_color',
+      'chat_emoji_size',
+      'emoji_catalog_layout',
       'ad_units',
       'feat_profile_visit_notif',
       'radio_stations'
@@ -4945,16 +4947,67 @@ app.post('/api/admin/emojis', requireOwner, async (req, res) => {
     code: req.body?.code,
     imageUrl: req.body?.imageUrl,
     isAnimated: Boolean(req.body?.isAnimated),
+    category: req.body?.category,
     createdBy: req.authUser.name
   });
   if (result.error) return res.status(400).json({ error: result.error });
+  const curSettings = db.getSiteSettings();
+  if (curSettings.emoji_catalog_layout && typeof curSettings.emoji_catalog_layout === 'object') {
+    const nextLayout = { ...curSettings.emoji_catalog_layout };
+    const targetSec = result.emoji.category || 'custom';
+    const tok = `custom:${result.emoji.id}`;
+    const existingList = Array.isArray(nextLayout[targetSec]) ? nextLayout[targetSec].filter((x) => x !== tok) : [];
+    nextLayout[targetSec] = [tok, ...existingList];
+    db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
+    if (io) io.emit('settings', db.getPublicSiteSettings());
+  }
   await db.flushWrites();
   if (io) io.emit('emojis', db.getAllCustomEmojis());
   return res.json({ emoji: result.emoji });
 });
 
+app.put('/api/admin/emojis/layout', requireOwner, async (req, res) => {
+  const { layout, customUpdates } = req.body || {};
+  if (Array.isArray(customUpdates) && customUpdates.length) {
+    db.syncCustomEmojiOrdersAndCategories(customUpdates);
+  }
+  if (layout !== undefined) {
+    db.updateSiteSettings({ emoji_catalog_layout: layout });
+  }
+  const allEmojis = db.getAllCustomEmojis();
+  const pubSettings = db.getPublicSiteSettings();
+  await db.flushWrites();
+  if (io) {
+    io.emit('emojis', allEmojis);
+    io.emit('settings', pubSettings);
+  }
+  return res.json({ ok: true, emojis: allEmojis, settings: pubSettings });
+});
+
+app.put('/api/admin/emojis/:id', requireOwner, async (req, res) => {
+  const result = db.updateCustomEmoji(req.params.id, req.body || {});
+  if (result.error) return res.status(404).json({ error: result.error });
+  await db.flushWrites();
+  const allEmojis = db.getAllCustomEmojis();
+  if (io) io.emit('emojis', allEmojis);
+  return res.json({ ok: true, emoji: result.emoji, emojis: allEmojis });
+});
+
 app.delete('/api/admin/emojis/:id', requireOwner, async (req, res) => {
-  db.deleteCustomEmoji(req.params.id);
+  const deletedId = String(req.params.id || '').trim();
+  db.deleteCustomEmoji(deletedId);
+  const curSettings = db.getSiteSettings();
+  if (curSettings.emoji_catalog_layout && typeof curSettings.emoji_catalog_layout === 'object') {
+    const tok = `custom:${deletedId}`;
+    const nextLayout = {};
+    for (const sec of ['faces', 'hearts', 'arabic_stickers', 'animated', 'custom']) {
+      nextLayout[sec] = Array.isArray(curSettings.emoji_catalog_layout[sec])
+        ? curSettings.emoji_catalog_layout[sec].filter((x) => x !== tok)
+        : [];
+    }
+    db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
+    if (io) io.emit('settings', db.getPublicSiteSettings());
+  }
   await db.flushWrites();
   if (io) io.emit('emojis', db.getAllCustomEmojis());
   return res.json({ ok: true });

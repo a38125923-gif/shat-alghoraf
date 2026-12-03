@@ -1613,7 +1613,7 @@ textarea:focus {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 28px;
+  font-size: var(--chat-emoji-size, 28px);
   line-height: 1.1;
   padding: 3px 6px;
   animation: stickerFloat 1.4s ease-in-out infinite alternate;
@@ -1631,8 +1631,8 @@ textarea:focus {
 
 .stk-svg-inline svg,
 .stk-svg-art {
-  width: 28px;
-  height: 28px;
+  width: var(--chat-emoji-size, 28px);
+  height: var(--chat-emoji-size, 28px);
   display: block;
 }
 
@@ -1663,12 +1663,21 @@ textarea:focus {
 }
 
 .inline-custom-emoji {
-  width: 28px;
-  height: 28px;
+  width: var(--chat-emoji-size, 28px);
+  height: var(--chat-emoji-size, 28px);
+  max-width: 100%;
   object-fit: contain;
   vertical-align: middle;
-  margin: 0 2px;
+  margin: 2px;
   border-radius: 6px;
+}
+
+.inline-unicode-emoji {
+  display: inline-block;
+  font-size: var(--chat-emoji-size, 28px);
+  line-height: 1.08;
+  vertical-align: middle;
+  margin: 0 2px;
 }
 
 /* SLIM JOIN STRIP */
@@ -2534,6 +2543,11 @@ textarea:focus {
   width: 32px;
   height: 32px;
   object-fit: contain;
+}
+
+.emoji-pick-btn .stk-svg-art {
+  width: 30px;
+  height: 30px;
 }
 
 /* ================================
