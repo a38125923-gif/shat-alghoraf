@@ -5742,11 +5742,15 @@ function emitQuizBotState(roomId) {
   const palette = getQuizStylePalette(settings.quiz_msg_style);
   const room = db.getRoomById(roomId);
   if (room) {
-    db.updateRoom(roomId, {
+    const updatedRoom = db.updateRoom(roomId, {
       quiz_bot_active: Boolean(bot && bot.active),
       quiz_hint_sent: Boolean(bot && bot.hintSent),
       quiz_style: palette.key
     });
+    if (io && updatedRoom) {
+      io.to(roomId).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+    }
+    broadcastRoomsList();
   }
 }
 
@@ -5864,6 +5868,7 @@ function startQuizBotInRoom(roomId, rewardCoins = null) {
   roomQuizBots.set(roomId, bot);
   if (roomId === 'competitions') {
     db.updateSiteSettings({ quiz_bot_enabled: 1 });
+    if (io) io.emit('settings', db.getPublicSiteSettings());
   }
   startRoomQuizRound(roomId);
   emitQuizBotState(roomId);
@@ -5880,6 +5885,7 @@ function stopQuizBotInRoom(roomId, silent = false) {
   roomQuizBots.delete(roomId);
   if (roomId === 'competitions') {
     db.updateSiteSettings({ quiz_bot_enabled: 0 });
+    if (io) io.emit('settings', db.getPublicSiteSettings());
   }
   if (!silent) {
     emitRoomNoticeMessage(roomId, '🛑 تم إيقاف بوت المسابقات التلقائي في هذه الغرفة.');
@@ -6154,7 +6160,7 @@ function emitWelcomeBotMessage(roomId, content, speaker = null, opts = {}) {
     welcomeFontSize: isEntryWelcome ? String(s.welcome_font_size || 'medium') : '',
     welcomeBorderStyle: isEntryWelcome ? String(s.welcome_border_style || 'gold') : '',
     msgType: 'text',
-    content: String(content).slice(0, 800),
+    content: String(content).slice(0, 1200),
     createdAtMs: Number(opts?.createdAtMs) || Date.now()
   });
   lastBotActivityByRoom.set(roomId, Date.now());
@@ -6208,144 +6214,114 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
 }
 
 function tryEvalSimpleMathArabic(rawText) {
-  const cleaned = String(rawText || '')
+  const src = String(rawText || '').trim();
+  if (!src || /https?:\/\//i.test(src)) return null;
+  const cleaned = src
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/×/g, '*')
     .replace(/÷/g, '/')
-    .replace(/في/g, '*')
+    .replace(/(?:^|\s)في(?=\s|\d)/g, '*')
     .replace(/ضرب/g, '*')
     .replace(/زائد/g, '+')
     .replace(/ناقص/g, '-')
     .replace(/على|تقسيم/g, '/');
-  const m = cleaned.match(/(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)/);
-  if (!m) return null;
-  const a = Number(m[1]);
-  const op = m[2];
-  const b = Number(m[3]);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-  let res = null;
-  if (op === '+') res = a + b;
-  else if (op === '-') res = a - b;
-  else if (op === '*') res = a * b;
-  else if (op === '/') res = b === 0 ? null : a / b;
-  if (res === null || !Number.isFinite(res)) return null;
-  const formatted = Number.isInteger(res) ? String(res) : res.toFixed(2).replace(/\.?0+$/, '');
-  return `ناتج ${m[1]} ${op} ${m[3]} هو ${formatted} ✅`;
+  const exprMatch = cleaned.match(/^\s*(?:كم|ما\s*ناتج|احسب|ناتج)?\s*([0-9+\-*/().\s]+)[؟?]?\s*$/);
+  if (!exprMatch) return null;
+  const expr = exprMatch[1].replace(/\s+/g, '');
+  if (!/[+\-*/]/.test(expr) || !/\d/.test(expr) || expr.length > 80) return null;
+
+  let pos = 0;
+  function parseExpr() {
+    let val = parseTerm();
+    while (pos < expr.length && (expr[pos] === '+' || expr[pos] === '-')) {
+      const op = expr[pos++];
+      const rhs = parseTerm();
+      val = op === '+' ? val + rhs : val - rhs;
+    }
+    return val;
+  }
+  function parseTerm() {
+    let val = parseFactor();
+    while (pos < expr.length && (expr[pos] === '*' || expr[pos] === '/')) {
+      const op = expr[pos++];
+      const rhs = parseFactor();
+      if (op === '/' && rhs === 0) throw new Error('DIV_ZERO');
+      val = op === '*' ? val * rhs : val / rhs;
+    }
+    return val;
+  }
+  function parseFactor() {
+    if (expr[pos] === '+') { pos++; return parseFactor(); }
+    if (expr[pos] === '-') { pos++; return -parseFactor(); }
+    if (expr[pos] === '(') {
+      pos++;
+      const val = parseExpr();
+      if (expr[pos] !== ')') throw new Error('BAD_PAREN');
+      pos++;
+      return val;
+    }
+    const numMatch = expr.slice(pos).match(/^\d+(?:\.\d+)?/);
+    if (!numMatch) throw new Error('BAD_NUM');
+    pos += numMatch[0].length;
+    return Number(numMatch[0]);
+  }
+  try {
+    const res = parseExpr();
+    if (pos !== expr.length || !Number.isFinite(res)) return null;
+    const formatted = Number.isInteger(res) ? String(res) : res.toFixed(4).replace(/\.?0+$/, '');
+    return `الناتج هو: ${formatted} ✅`;
+  } catch {
+    return null;
+  }
 }
 
-function generateSmartFallbackReply(question, userName, roomName, speakerName) {
-  const q = normalizeArabicText(question);
-  const mathAns = tryEvalSimpleMathArabic(question);
-  if (mathAns) return `${mathAns} يا ${userName}`;
+function cleanAiResponseText(raw, maxLen = 780) {
+  let text = String(raw || '')
+    .replace(/\r/g, '')
+    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[a-zA-Z0-9_-]*\n?/g, '').replace(/```/g, '').trim())
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\n{2,}/g, ' — ')
+    .replace(/\n+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const sliced = text.slice(0, maxLen);
+  const lastStop = Math.max(sliced.lastIndexOf('.'), sliced.lastIndexOf('!'), sliced.lastIndexOf('؟'), sliced.lastIndexOf('،'));
+  if (lastStop > Math.floor(maxLen * 0.55)) {
+    return sliced.slice(0, lastStop + 1).trim();
+  }
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trim()}...`;
+}
 
-  if (/^(اهلا|هلا|مرحبا|السلام|سلام|مساء|صباح|هاي|هلو|حيالله|يا هلا)/.test(q) || q.includes('شلونك') || q.includes('كيف حالك') || q.includes('اخبارك') || q.includes('علومك')) {
-    return `يا هلا وغلا بك يا ${userName}! منور ${roomName} بوجودك، وأموري طيبة بوجودكم 🌹`;
-  }
-  if (q.includes('الساعة') || q.includes('الوقت') || q.includes('كم الساعة') || q.includes('التاريخ') || q.includes('اليوم')) {
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-    const dateStr = now.toLocaleDateString('ar-SA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    return `الوقت الآن ${timeStr} • ${dateStr} — أوقاتاً سعيدة يا ${userName}!`;
-  }
-  if (q.includes('عاصمة') || q.includes('عاصمه')) {
-    const capitals = [
-      ['السعودية', 'الرياض'], ['الرياض', 'الرياض عاصمة المملكة العربية السعودية'],
-      ['مصر', 'القاهرة'], ['الإمارات', 'أبوظبي'], ['الامارات', 'أبوظبي'],
-      ['الكويت', 'مدينة الكويت'], ['قطر', 'الدوحة'], ['البحرين', 'المنامة'],
-      ['عمان', 'مسقط'], ['الأردن', 'عمّان'], ['الاردن', 'عمّان'],
-      ['العراق', 'بغداد'], ['سوريا', 'دمشق'], ['لبنان', 'بيروت'],
-      ['فلسطين', 'القدس الشريف'], ['اليمن', 'صنعاء'], ['المغرب', 'الرباط'],
-      ['الجزائر', 'الجزائر'], ['تونس', 'تونس'], ['ليبيا', 'طرابلس'],
-      ['السودان', 'الخرطوم'], ['تركيا', 'أنقرة'], ['فرنسا', 'باريس'],
-      ['ألمانيا', 'برلين'], ['المانيا', 'برلين'], ['إسبانيا', 'مدريد'],
-      ['اسبانيا', 'مدريد'], ['بريطانيا', 'لندن'], ['إيطاليا', 'روما'],
-      ['ايطاليا', 'روما'], ['اليابان', 'طوكيو'], ['الصين', 'بكين']
-    ];
-    for (const [country, cap] of capitals) {
-      if (q.includes(normalizeArabicText(country))) {
-        return `عاصمة ${country} هي **${cap}** يا ${userName} 🌍`;
-      }
-    }
-  }
-  if (q.includes('شعر') || q.includes('بيت شعر') || q.includes('قصيدة') || q.includes('قصيده')) {
-    const poems = [
-      'على قدر أهل العزم تأتي العزائمُ • وتأتي على قدر الكرام المكارمُ ✨',
-      'أنا الذي نظر الأعمى إلى أدبي • وأسمعت كلماتي من به صممُ 🖋️',
-      'ما كل ما يتمنى المرء يدركه • تجري الرياح بما لا تشتهي السفن 🌊',
-      'إذا غامرت في شرف مروم • فلا تقنع بما دون النجوم 🌟'
-    ];
-    return poems[Math.floor(Math.random() * poems.length)];
-  }
-  if (q.includes('لغز') || q.includes('فزورة') || q.includes('حزورة')) {
-    const riddles = [
-      'لغز سريع: ما هو الشيء الذي يكتب ولا يقرأ؟ (الجواب: القلم) ✍️',
-      'لغز سريع: ما هو الشيء الذي كلما أخذت منه كبر؟ (الجواب: الحفرة) 🤔',
-      'لغز سريع: ما هو الشيء الذي له أسنان ولا يعض؟ (الجواب: المشط) 💡'
-    ];
-    return riddles[Math.floor(Math.random() * riddles.length)];
-  }
-  if (q.includes('مسابقة') || q.includes('مسابقه') || q.includes('سؤال')) {
-    return `تقدر تستمتع بأسئلة المسابقات التفاعلية في غرفة المسابقات أو تسألني أي سؤال عام في الثقافة والرياضة والحساب يا ${userName} 🏆`;
-  }
-  if (q.includes('كورة') || q.includes('كرة') || q.includes('ريال مدريد') || q.includes('برشلونة') || q.includes('برشلونه') || q.includes('الهلال') || q.includes('النصر') || q.includes('الاهلي') || q.includes('الأهلي') || q.includes('الاتحاد')) {
-    return `كرة القدم شغف الملايين يا ${userName}! ⚽ الدوري مشتعل دائماً بالمنافسة، ما هو فريقك المفضل؟`;
-  }
-  if (q.includes('رتب') || q.includes('ترقية') || q.includes('الصلاحيات')) {
-    return `يمكنك ترقية رتبتك تلقائياً عبر التفاعل المستمر في الدردشة وجمع النقاط، أو زيارة المتجر لترقية حسابك يا ${userName}.`;
-  }
-  if (q.includes('روبي') || q.includes('نقاط') || q.includes('متجر') || q.includes('هدايا')) {
-    return `تكسب الروبي ونقاط التفاعل عند كتابة رسائل حقيقية في الغرف أو الفوز في المسابقات، ويمكنك استبدالها في المتجر بالإطارات والرتب 💎`;
-  }
-  if (q.includes('مايك') || q.includes('صوت') || q.includes('راديو') || q.includes('يوتيوب')) {
-    return `المايكات الصوتية في أعلى الغرفة متاحة بالضغط على أي مايك فارغ، كما يمكنك فتح الراديو أو يوتيوب الغرفة من الأيقونات بالأعلى 🎙️`;
-  }
-  if (q.includes('قوانين') || q.includes('حظر') || q.includes('كتم')) {
-    return `نرجو من الجميع الالتزام بالاحترام المتبادل، وتجنب التكرار المفرط أو إرسال الروابط والكلمات المخالفة للحفاظ على أجواء ${roomName} الجميلة ✨`;
-  }
-  if (q.includes('نكتة') || q.includes('اضحك') || q.includes('طرفه') || q.includes('نكته')) {
-    const jokes = [
-      'مرة واحد سأل خويه: ليش تشرب القهوة بدون سكر؟ قال له: لأني أحليها بسواليفك 😄',
-      'واحد فتح الثلاجة لقى الجلي يرتجف، قال له: لا تخاف بشرب موية بس! 😂',
-      'واحد اشترى ساعة جديدة، شافها متأخرة دقيقة... راح ينتظرها عند البوابة! ⌚'
-    ];
-    return jokes[Math.floor(Math.random() * jokes.length)];
-  }
-  if (q.includes('حكمة') || q.includes('حكمه') || q.includes('نصيحة') || q.includes('نصيحه') || q.includes('مقولة')) {
-    const quotes = [
-      'الكلمة الطيبة جواز سفر إلى القلوب — اترك أثراً جميلاً أينما حللت 🌟',
-      'الهدوء والابتسامة والاحترام تفتح لك أبواب المودة في كل مكان 🌹',
-      'لا تؤجل فرحة اليوم لظنون الغد؛ استمتع بوقتك مع أصدقائك الآن ✨'
-    ];
-    return quotes[Math.floor(Math.random() * quotes.length)];
-  }
-  if (q.includes('من انت') || q.includes('اسمك') || q.includes('عرفني') || q.includes('مين انت')) {
-    return `أنا ${speakerName}، مساعدك الذكي في ${roomName} للترحيب بالأعضاء والإجابة عن أسئلتكم وسواليفكم بكل ود 💫`;
-  }
-  if (q.includes('تحبني') || q.includes('احبك') || q.includes('غالي') || q.includes('فديت')) {
-    return `كلك ذوق يا ${userName} 🤍 وجودك معنا في ${roomName} يسعدنا جميعاً!`;
-  }
-  if (q.includes('شكر') || q.includes('يعطيك العافية') || q.includes('تسلم') || q.includes('مشكور')) {
-    return `العفو يا ${userName}! بالخدمة دائماً وأهلاً بك في أي وقت 🌹`;
-  }
-  if (q.length <= 8) {
-    return `نعم يا ${userName}! تفضل بسؤالك أو موضوعك وأنا جاهز للرد عليك في ${roomName} 💬✨`;
-  }
-  return `سمعتك يا ${userName}! فكرة جميلة — شاركنا تفاصيل أكثر أو اسألني عن أي موضوع (تاريخ، رياضة، شعر، حسابات أو ألغاز) وسأجيبك فوراً في ${roomName} ✨`;
+function buildUniversalBotPrompts({ question, userName, roomName, speakerName, mainBotName, isVirtual }) {
+  const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
+  const persona = isVirtual
+    ? `أنت عضو عربي مثقف وذكي اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
+    : `أنت "${speakerName}"، مساعد ذكاء اصطناعي موسوعي في غرفة الدردشة العربية "${roomName}".`;
+  const sysPrompt = `${persona} المستخدم "${userName}" يسألك سؤالاً أو يتحدث معك. أجب على أي سؤال في أي مجال في العالم (علوم، تاريخ، دين، تقنية، برمجة، طب، رياضة، لغات، ترجمة، طبخ، نصائح، دردشة عامة، إلخ) بإجابة حقيقية ومباشرة ودقيقة ومختصرة باللغة العربية السلسة (1 إلى 4 جمل واضحة ومفيدة فقط). ابدأ بالإجابة مباشرة ولا تكرر الترحيب العام ولا تعتذر ولا تقل "اسألني عن مواضيع محددة".`;
+  const userPrompt = cleanQuestion.slice(0, 600);
+  return { cleanQuestion, sysPrompt, userPrompt };
 }
 
 const GEMINI_CASCADE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
-let lastWelcomeBotGeminiStatus = { ok: null, model: '', at: null, error: '' };
+const KEYLESS_AI_MODELS = ['openai', 'openai-fast', 'mistral'];
+let lastWelcomeBotGeminiStatus = { ok: null, model: '', provider: '', at: null, error: '' };
 const recentHandledBotPromptKeys = new Map();
 
-function recordWelcomeBotGeminiFailureSilent(errorReason) {
-  const cleanErr = String(errorReason || 'تعذر الاتصال').slice(0, 260);
+function recordWelcomeBotGeminiStatus({ ok, model = '', provider = '', error = '' }) {
   lastWelcomeBotGeminiStatus = {
-    ok: false,
-    model: GEMINI_CASCADE_MODELS[0],
+    ok: Boolean(ok),
+    model: String(model || ''),
+    provider: String(provider || ''),
     at: new Date().toISOString(),
-    error: cleanErr
+    error: ok ? '' : String(error || 'تعذر الاتصال').slice(0, 260)
   };
-  console.error('[WelcomeBot Gemini]', cleanErr);
+  if (!ok && error) {
+    console.error('[WelcomeBot AI]', lastWelcomeBotGeminiStatus.error);
+  }
 }
 
 function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
@@ -6362,7 +6338,7 @@ function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
     .replace(/^[\s،,.!؟:?؛\-ـ]+/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return q || String(rawContent || '').trim();
+  return q;
 }
 
 async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useThinkingConfig = true) {
@@ -6378,10 +6354,11 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
       }, 10000);
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
+    const supportsThinkingZero = useThinkingConfig && /^gemini-2\.5/i.test(modelName);
     const generationConfig = {
       temperature: 0.7,
-      maxOutputTokens: 320,
-      ...(useThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+      maxOutputTokens: 700,
+      ...(supportsThinkingZero ? { thinkingConfig: { thinkingBudget: 0 } } : {})
     };
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -6396,7 +6373,7 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     const data = await resp.json().catch(() => null);
     if (!resp.ok) {
       const apiMsg = data?.error?.message || resp.statusText || `HTTP ${resp.status}`;
-      if (resp.status === 400 && useThinkingConfig && /thinking/i.test(String(apiMsg))) {
+      if (resp.status === 400 && supportsThinkingZero && /thinking/i.test(String(apiMsg))) {
         return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, false);
       }
       return { text: null, status: resp.status, errorReason: `${modelName}: (${resp.status}) ${apiMsg}` };
@@ -6406,17 +6383,18 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     }
     const candidate = data?.candidates?.[0];
     const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
-    const text = parts
-      .filter((p) => typeof p?.text === 'string' && !p.thought)
-      .map((p) => p.text)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const text = cleanAiResponseText(
+      parts
+        .filter((p) => typeof p?.text === 'string' && !p.thought)
+        .map((p) => p.text)
+        .join(' '),
+      780
+    );
     if (!text) {
       const finish = candidate?.finishReason || 'EMPTY_RESPONSE';
       return { text: null, status: resp.status, errorReason: `${modelName}: استجابة فارغة (${finish})` };
     }
-    return { text: text.slice(0, 480), status: 200, errorReason: '', model: modelName };
+    return { text, status: 200, errorReason: '', model: modelName };
   } catch (err) {
     const errMsg = err?.name === 'AbortError'
       ? `${modelName}: انتهت المهلة (10s)`
@@ -6427,16 +6405,11 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
   }
 }
 
-async function callWelcomeBotGemini(apiKey, { question, userName, roomName, speakerName, mainBotName, isVirtual }) {
+async function callWelcomeBotGemini(apiKey, promptCtx) {
   try {
     const key = String(apiKey || '').trim();
     if (!key) return { text: null, errorReason: '' };
-    const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
-    const persona = isVirtual
-      ? `أنت عضو عربي مثقف وذكي اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
-      : `أنت "${speakerName}"، المساعد الذكي والموسوعي لغرفة الدردشة العربية "${roomName}".`;
-    const sysPrompt = `${persona} المستخدم "${userName}" يوجّه لك سؤالاً ثقافياً أو رياضياً أو تاريخياً أو عاماً أو حديثاً مباشراً. أجب بإجابة ذكية ودقيقة ومفيدة ومختصرة جداً باللغة العربية الفصحى السلسة (سطرين إلى ثلاثة أسطر فقط). أجب على السؤال مباشرة ولا تكرر الترحيب العام.`;
-    const userPrompt = `سؤال ${userName}: ${cleanQuestion.slice(0, 500)}`;
+    const { sysPrompt, userPrompt } = buildUniversalBotPrompts(promptCtx);
 
     const errors = [];
     for (const modelName of GEMINI_CASCADE_MODELS) {
@@ -6446,12 +6419,7 @@ async function callWelcomeBotGemini(apiKey, { question, userName, roomName, spea
         res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
       }
       if (res?.text) {
-        lastWelcomeBotGeminiStatus = {
-          ok: true,
-          model: res.model || modelName,
-          at: new Date().toISOString(),
-          error: ''
-        };
+        recordWelcomeBotGeminiStatus({ ok: true, model: res.model || modelName, provider: 'gemini' });
         return res;
       }
       if (res?.errorReason) errors.push(res.errorReason);
@@ -6460,6 +6428,142 @@ async function callWelcomeBotGemini(apiKey, { question, userName, roomName, spea
   } catch (outerErr) {
     return { text: null, errorReason: `Gemini Error: ${outerErr?.message || 'خطأ غير متوقع'}` };
   }
+}
+
+function isInvalidPublicAiOutput(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length < 2) return true;
+  if (/^\s*(?:<!doctype|<html|\{"error")/i.test(t)) return true;
+  if (/(?:pollinations\.ai\/sponsors|rate limit exceeded|502 bad gateway|503 service unavailable|429 too many requests)/i.test(t)) return true;
+  return false;
+}
+
+async function callPollinationsKeylessAi(promptCtx) {
+  if (typeof fetch !== 'function') return { text: null, errorReason: 'fetch unavailable' };
+  const { sysPrompt, userPrompt } = buildUniversalBotPrompts(promptCtx);
+  const errors = [];
+
+  for (const modelName of KEYLESS_AI_MODELS) {
+    let timeout = null;
+    try {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      if (controller) {
+        timeout = setTimeout(() => {
+          try { controller.abort(); } catch {}
+        }, 11000);
+      }
+      const resp = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        ...(controller ? { signal: controller.signal } : {}),
+        body: JSON.stringify({
+          model: modelName,
+          messages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.7,
+          max_tokens: 450,
+          private: true
+        })
+      });
+      if (!resp.ok) {
+        errors.push(`keyless:${modelName}(${resp.status})`);
+        continue;
+      }
+      const rawBody = await resp.text().catch(() => '');
+      let rawText = '';
+      try {
+        const parsed = JSON.parse(rawBody);
+        rawText = parsed?.choices?.[0]?.message?.content || parsed?.choices?.[0]?.text || '';
+      } catch {
+        rawText = rawBody;
+      }
+      const cleaned = cleanAiResponseText(rawText, 780);
+      if (cleaned && !isInvalidPublicAiOutput(cleaned)) {
+        recordWelcomeBotGeminiStatus({ ok: true, model: modelName, provider: 'pollinations' });
+        return { text: cleaned, provider: 'pollinations', model: modelName };
+      }
+      errors.push(`keyless:${modelName}(empty)`);
+    } catch (err) {
+      errors.push(`keyless:${modelName}(${err?.name === 'AbortError' ? 'timeout' : (err?.message || 'err')})`);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  }
+
+  return { text: null, errorReason: errors.join(' | ') || 'فشل الاتصال بالذكاء الاصطناعي الحر' };
+}
+
+function extractKnowledgeSearchQuery(cleanQuestion) {
+  return String(cleanQuestion || '')
+    .replace(/^(?:من\s+هو|من\s+هي|ما\s+هو|ما\s+هي|ماهو|ماهي|ما\s+معنى|كم\s+يبلغ|كم\s+عدد|متى\s+ولد|متى\s+تأسست|متى|أين\s+تقع|أين\s+يقع|أين|اشرح\s+لي|اشرح|اخبرني\s+عن|حدثني\s+عن|تكلم\s+عن|نبذة\s+عن|معلومات\s+عن|ماذا\s+تعرف\s+عن)\s+/i, '')
+    .replace(/[؟?!.،]+$/g, '')
+    .trim();
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 6500) {
+  if (typeof fetch !== 'function') return null;
+  let timeout = null;
+  try {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (controller) {
+      timeout = setTimeout(() => {
+        try { controller.abort(); } catch {}
+      }, timeoutMs);
+    }
+    const resp = await fetch(url, {
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'ArabAsilChatBot/1.0 (https://shat-alghoraf.onrender.com/)'
+      },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    if (!resp.ok) return null;
+    return await resp.json().catch(() => null);
+  } catch {
+    return null;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+async function callLiveWebKnowledgeFallback(cleanQuestion) {
+  const query = extractKnowledgeSearchQuery(cleanQuestion) || cleanQuestion;
+  if (!query || query.length < 2) return null;
+
+  try {
+    // 1. Arabic Wikipedia Search + Intro Extract
+    const searchUrl = `https://ar.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=1&format=json&srlimit=2`;
+    const searchJson = await fetchJsonWithTimeout(searchUrl, 6000);
+    const firstTitle = searchJson?.query?.search?.[0]?.title;
+    if (firstTitle) {
+      const extractUrl = `https://ar.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=3&redirects=1&titles=${encodeURIComponent(firstTitle)}&format=json`;
+      const extractJson = await fetchJsonWithTimeout(extractUrl, 6000);
+      const pages = extractJson?.query?.pages || {};
+      const firstPage = Object.values(pages)[0];
+      const extract = cleanAiResponseText(firstPage?.extract || '', 720);
+      if (extract && extract.length > 20) {
+        recordWelcomeBotGeminiStatus({ ok: true, model: 'ar.wikipedia', provider: 'wikipedia' });
+        return extract;
+      }
+    }
+
+    // 2. DuckDuckGo Instant Answer API
+    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+    const ddg = await fetchJsonWithTimeout(ddgUrl, 5500);
+    const ddgText = cleanAiResponseText(ddg?.Answer || ddg?.AbstractText || ddg?.Definition || '', 720);
+    if (ddgText && ddgText.length > 15) {
+      recordWelcomeBotGeminiStatus({ ok: true, model: 'duckduckgo', provider: 'duckduckgo' });
+      return ddgText;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 function textContainsNormalizedBotName(content, botName) {
@@ -6539,31 +6643,62 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     const roomName = room?.name || 'الغرفة';
     const apiKey = String(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
+    const cleanQ = stripBotMentionFromQuestion(content, speaker.name, mainBotName);
 
     let reply = null;
-    if (apiKey) {
+    if (!cleanQ) {
+      reply = `أهلاً بك يا ${entry.name}! تفضل بطرح سؤالك مباشرة في أي موضوع وسأجيبك فوراً 💬`;
+    } else {
+      const exactMath = tryEvalSimpleMathArabic(cleanQ);
+      if (exactMath) {
+        reply = `${exactMath} (يا ${entry.name})`;
+      }
+    }
+
+    const promptCtx = {
+      question: content,
+      userName: entry.name,
+      roomName,
+      speakerName: speaker.name,
+      mainBotName,
+      isVirtual: Boolean(speaker.isVirtual)
+    };
+
+    const aiErrors = [];
+    if (!reply && apiKey) {
       try {
-        const gemRes = await callWelcomeBotGemini(apiKey, {
-          question: content,
-          userName: entry.name,
-          roomName,
-          speakerName: speaker.name,
-          mainBotName,
-          isVirtual: Boolean(speaker.isVirtual)
-        });
+        const gemRes = await callWelcomeBotGemini(apiKey, promptCtx);
         if (gemRes?.text) {
           reply = gemRes.text;
         } else if (gemRes?.errorReason) {
-          recordWelcomeBotGeminiFailureSilent(gemRes.errorReason);
+          aiErrors.push(gemRes.errorReason);
         }
       } catch (gemErr) {
-        recordWelcomeBotGeminiFailureSilent(gemErr?.message || 'تعذر الاتصال');
+        aiErrors.push(gemErr?.message || 'Gemini error');
       }
     }
+
     if (!reply) {
-      const cleanQ = stripBotMentionFromQuestion(content, speaker.name, mainBotName);
-      reply = generateSmartFallbackReply(cleanQ, entry.name, roomName, speaker.name);
+      const keylessRes = await callPollinationsKeylessAi(promptCtx);
+      if (keylessRes?.text) {
+        reply = keylessRes.text;
+      } else if (keylessRes?.errorReason) {
+        aiErrors.push(keylessRes.errorReason);
+      }
     }
+
+    if (!reply) {
+      const wikiAnswer = await callLiveWebKnowledgeFallback(cleanQ);
+      if (wikiAnswer) {
+        reply = wikiAnswer;
+      }
+    }
+
+    if (!reply) {
+      recordWelcomeBotGeminiStatus({ ok: false, error: aiErrors.join(' | ') || 'تعذر الوصول لمحركات الذكاء الاصطناعي' });
+      reply = `عذراً يا ${entry.name}، تعذر الوصول لمحرك الذكاء الاصطناعي حالياً بسبب انقطاع مؤقت — أعد إرسال سؤالك بعد لحظات 🌐`;
+    }
+
     const stillOnline = [...onlinePresenceMap.values()].some((e) => e.roomId === roomId);
     if (!stillOnline) return;
     emitWelcomeBotMessage(roomId, reply, speaker, { isEntryWelcome: false });
@@ -6997,17 +7132,59 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
   if (action === 'quiz_bot') {
     const targetRoomId = roomId || 'competitions';
     if (!db.getRoomById(targetRoomId)) return { status: 404, error: 'الغرفة غير موجودة.' };
+    const patch = {};
+    const resolvedUnit = intervalUnit === 'min' ? 'min' : (intervalUnit === 'sec' ? 'sec' : undefined);
+    if (resolvedUnit !== undefined) patch.quiz_interval_unit = resolvedUnit;
+    if (intervalValue !== undefined) {
+      const unitToUse = resolvedUnit || (db.getSiteSettings().quiz_interval_unit === 'min' ? 'min' : 'sec');
+      const v = Math.max(unitToUse === 'min' ? 1 : 5, Math.min(unitToUse === 'min' ? 60 : 3600, Math.round(Number(intervalValue) || (unitToUse === 'min' ? 1 : 25))));
+      patch.quiz_interval_value = v;
+      patch.quiz_interval_sec = unitToUse === 'min' ? v * 60 : v;
+    } else if (intervalSec !== undefined) {
+      const sec = Math.max(5, Math.min(3600, Math.round(Number(intervalSec) || 25)));
+      patch.quiz_interval_sec = sec;
+      patch.quiz_interval_value = resolvedUnit === 'min' ? Math.max(1, Math.min(60, Math.round(sec / 60))) : sec;
+    }
+    if (hintSec !== undefined) patch.quiz_hint_sec = Math.max(3, Math.min(1800, Number(hintSec) || 12));
+    if (rewardCoins !== undefined) patch.quiz_reward_coins = Math.max(10, Math.min(5000, Number(rewardCoins) || 100));
+    if (msgStyle !== undefined) patch.quiz_msg_style = msgStyle;
+    if (cardSize !== undefined && ['small', 'medium', 'large'].includes(String(cardSize))) {
+      patch.quiz_card_size = String(cardSize);
+    }
+    if (Object.keys(patch).length > 0) {
+      db.updateSiteSettings(patch);
+      if (io) io.emit('settings', db.getPublicSiteSettings());
+    }
+
     if (!enabled) {
       stopQuizBotInRoom(targetRoomId);
       db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إيقاف بوت المسابقات', targetKey: targetRoomId });
       await db.flushWrites();
-      return { status: 200, data: { ok: true, active: false } };
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          active: false,
+          settings: db.getPublicSiteSettings(),
+          activeQuizRooms: [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid)
+        }
+      };
     }
-    const reward = rewardCoins !== undefined ? Math.max(10, Math.min(5000, Number(rewardCoins) || 100)) : null;
+    const reward = rewardCoins !== undefined
+      ? Math.max(10, Math.min(5000, Number(rewardCoins) || 100))
+      : (Number(db.getSiteSettings().quiz_reward_coins) || 100);
     startQuizBotInRoom(targetRoomId, reward);
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تشغيل بوت المسابقات', targetKey: targetRoomId, details: 'نظام تدرجي ذكي' });
     await db.flushWrites();
-    return { status: 200, data: { ok: true, active: true } };
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        active: true,
+        settings: db.getPublicSiteSettings(),
+        activeQuizRooms: [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid)
+      }
+    };
   }
 
   if (action === 'quiz_save_settings') {
@@ -7038,18 +7215,28 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
 
     const updated = db.updateSiteSettings(patch);
     const activeRooms = [...roomQuizBots.keys()];
-    for (const rid of activeRooms) {
-      const bot = roomQuizBots.get(rid);
-      if (bot) clearQuizBotTimers(bot);
-    }
 
     if (enabled === false) {
+      const roomsToStop = new Set([...activeRooms, 'competitions']);
+      if (roomId) roomsToStop.add(roomId);
+      for (const rid of roomsToStop) {
+        if (roomQuizBots.has(rid)) {
+          stopQuizBotInRoom(rid, false);
+        } else {
+          emitQuizBotState(rid);
+        }
+      }
+    } else if (body?.liveVisualOnly) {
       for (const rid of activeRooms) {
-        stopQuizBotInRoom(rid, true);
+        emitQuizBotState(rid);
       }
     } else {
+      for (const rid of activeRooms) {
+        const bot = roomQuizBots.get(rid);
+        if (bot) clearQuizBotTimers(bot);
+      }
       const targetRooms = new Set(activeRooms);
-      if (startNow) {
+      if (startNow || (enabled === true && targetRooms.size === 0)) {
         targetRooms.add(roomId || 'competitions');
       }
       for (const rid of targetRooms) {
@@ -9242,10 +9429,16 @@ app.post('/api/chat/quiz/toggle', requireBotAccess, async (req, res) => {
   const targetRoomId = String(req.body?.roomId || entry.roomId || 'competitions').trim();
   if (!db.getRoomById(targetRoomId)) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const enabled = Boolean(req.body?.enabled);
-  if (enabled) startQuizBotInRoom(targetRoomId, 100);
+  const reward = Math.max(10, Math.min(5000, Number(db.getSiteSettings().quiz_reward_coins) || 100));
+  if (enabled) startQuizBotInRoom(targetRoomId, reward);
   else stopQuizBotInRoom(targetRoomId);
   await db.flushWrites();
-  return res.json({ ok: true, active: enabled });
+  return res.json({
+    ok: true,
+    active: enabled,
+    room: db.sanitizeRoomForPublic(db.getRoomById(targetRoomId)),
+    settings: db.getPublicSiteSettings()
+  });
 });
 
 // ==========================================

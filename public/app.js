@@ -2408,6 +2408,17 @@
     document.body.classList.toggle('fx-glass-bubbles-on', glassOn);
     document.body.classList.toggle('fx-mic-waves-on', micWavesOn);
 
+    // Sync live Quiz Bot bar & visible quiz cards immediately when Owner updates settings
+    renderQuizBotRoomBar();
+    const nextQuizStyle = String(s.quiz_msg_style || 'royal_gold');
+    const nextQuizSize = ['small', 'medium', 'large'].includes(String(s.quiz_card_size || '')) ? String(s.quiz_card_size) : 'medium';
+    $('chatFeed')?.querySelectorAll('.quiz-bot-msg-card').forEach((card) => {
+      card.classList.remove('quiz-style-royal_gold', 'quiz-style-cyber_blue', 'quiz-style-emerald_neon', 'quiz-style-crimson_fire', 'quiz-style-glass_modern', 'quiz-style-royal', 'quiz-style-glass', 'quiz-style-classic', 'quiz-style-classic_compact');
+      card.classList.add(`quiz-style-${nextQuizStyle}`);
+      card.classList.remove('quiz-size-small', 'quiz-size-medium', 'quiz-size-large');
+      card.classList.add(`quiz-size-${nextQuizSize}`);
+    });
+
     // Enforce global feature & permission visibility strictly (avoid flashing/hiding before ranks load)
     const micsEnabled = Number(s.feat_mics ?? 1) !== 0;
     const ytEnabled = Number(s.feat_youtube ?? 1) !== 0;
@@ -3086,8 +3097,12 @@
     const isActive = Boolean(state.quizBotState?.active);
     const statusTxt = $('quizBotStatusText');
     if (statusTxt) {
+      const baseReward = Math.max(10, Number(state.settings?.quiz_reward_coins) || 100);
+      const afterHint = Math.max(5, Math.round(baseReward * 0.5));
+      const lastSec = Math.max(5, Math.round(baseReward * 0.25));
+      const hintSec = Math.max(3, Number(state.settings?.quiz_hint_sec) || 12);
       statusTxt.textContent = isActive
-        ? 'بوت المسابقات نشط • 100 / 50 / 25 نقطة (تلميح بعد 12ث)'
+        ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (تلميح بعد ${hintSec}ث)`
         : 'بوت المسابقات متوقف حالياً في هذه الغرفة';
     }
     const toggleBtn = $('roomQuizToggleBtn');
@@ -9906,6 +9921,12 @@
           method: 'POST',
           body: { roomId: state.currentRoom.id, enabled: !state.quizBotState?.active }
         });
+        if (res?.room) {
+          state.currentRoom = { ...state.currentRoom, ...res.room };
+        }
+        if (res?.settings) {
+          applySiteSettings(res.settings);
+        }
         state.quizBotState = { active: Boolean(res?.active) };
         renderQuizBotRoomBar();
       } catch (err) {

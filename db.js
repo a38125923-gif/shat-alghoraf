@@ -5564,6 +5564,9 @@ function sanitizeRoomForPublic(room) {
     youtube_by_name: String(room.youtube_by_name || ''),
     youtube_updated_at: String(room.youtube_updated_at || ''),
     mics_enabled: room.mics_enabled === 0 ? 0 : 1,
+    quiz_bot_active: Boolean(room.quiz_bot_active),
+    quiz_hint_sent: Boolean(room.quiz_hint_sent),
+    quiz_style: String(room.quiz_style || 'royal_gold'),
     staff: getRoomStaff(room.id)
   };
 }
@@ -5657,7 +5660,13 @@ function updateRoom(
     ownerUserId,
     ownerPerms,
     ownerAllowedRoles,
-    micsEnabled
+    micsEnabled,
+    quizBotActive,
+    quizHintSent,
+    quizStyle,
+    quiz_bot_active,
+    quiz_hint_sent,
+    quiz_style
   }
 ) {
   const current = store.roomsById.get(roomId);
@@ -5715,7 +5724,19 @@ function updateRoom(
     owner_name: nextOwnerName,
     owner_perms: nextOwnerPerms,
     owner_allowed_roles: nextOwnerAllowedRoles,
-    mics_enabled: micsEnabled !== undefined ? (micsEnabled ? 1 : 0) : current.mics_enabled
+    mics_enabled: micsEnabled !== undefined ? (micsEnabled ? 1 : 0) : current.mics_enabled,
+    quiz_bot_active:
+      quiz_bot_active !== undefined
+        ? Boolean(quiz_bot_active)
+        : (quizBotActive !== undefined ? Boolean(quizBotActive) : Boolean(current.quiz_bot_active)),
+    quiz_hint_sent:
+      quiz_hint_sent !== undefined
+        ? Boolean(quiz_hint_sent)
+        : (quizHintSent !== undefined ? Boolean(quizHintSent) : Boolean(current.quiz_hint_sent)),
+    quiz_style:
+      quiz_style !== undefined
+        ? String(quiz_style || 'royal_gold')
+        : (quizStyle !== undefined ? String(quizStyle || 'royal_gold') : String(current.quiz_style || 'royal_gold'))
   };
 
   store.roomsById.set(roomId, updated);

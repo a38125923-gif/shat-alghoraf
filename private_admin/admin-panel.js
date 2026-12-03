@@ -1807,20 +1807,34 @@
         return;
       }
       const qs = suite?.quizSettings || ov?.botConfig?.quizSettings || {};
+      const activeQuizRooms = Array.isArray(suite?.activeQuizRooms)
+        ? suite.activeQuizRooms
+        : (Array.isArray(ov?.botConfig?.activeQuizRooms) ? ov.botConfig.activeQuizRooms : []);
       const customQuestions = Array.isArray(qs.quiz_custom_questions) ? qs.quiz_custom_questions : [];
       const editQ = state.editingQuizQuestionId ? customQuestions.find((x) => x.id === state.editingQuizQuestionId) : null;
-      const roomOpts = (ov.rooms || state.rooms || []).map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === 'competitions' ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('');
+      const roomsList = ov.rooms || state.rooms || [];
+      const selectedRoomId = state.selectedQuizRoomId && roomsList.some((r) => r.id === state.selectedQuizRoomId)
+        ? state.selectedQuizRoomId
+        : (roomsList.some((r) => r.id === 'competitions') ? 'competitions' : (roomsList[0]?.id || 'competitions'));
+      state.selectedQuizRoomId = selectedRoomId;
+      const roomOpts = roomsList.map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === selectedRoomId ? 'selected' : ''}>${escapeHtml(r.name)}${activeQuizRooms.includes(r.id) ? ' (نشط 🟢)' : ''}</option>`).join('');
       const targetRefreshTab = refreshTabOverride || (isOwner ? 'quiz_bot' : 'bot_manager');
       const targetRefreshSub = targetRefreshTab === 'bot_manager' ? 'quiz' : null;
 
       const curUnit = qs.quiz_interval_unit === 'min' ? 'min' : 'sec';
       const curIntervalVal = Number(qs.quiz_interval_value) || (curUnit === 'min' ? Math.max(1, Math.round((Number(qs.quiz_interval_sec) || 60) / 60)) : (Number(qs.quiz_interval_sec) || 25));
       const curCardSize = ['small', 'medium', 'large'].includes(String(qs.quiz_card_size || '')) ? String(qs.quiz_card_size) : 'medium';
+      const isSelectedRoomActive = activeQuizRooms.includes(selectedRoomId);
 
       body.innerHTML = `
         <div class="owner-suite-section">
           <h4><i class="fa-solid fa-robot" style="color:#F59E0B;"></i> إعدادات بوت المسابقات الذكي (${qs.builtinCount || 32} سؤال مدمج + ${customQuestions.length} سؤال مخصص)</h4>
-          <label class="switch-label"><input type="checkbox" id="qbEnabledChk" ${qs.quiz_bot_enabled !== 0 ? 'checked' : ''} /><span>تفعيل بوت المسابقات تلقائياً عند توفر أعضاء</span></label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <label class="switch-label" style="margin:0;"><input type="checkbox" id="qbEnabledChk" ${qs.quiz_bot_enabled !== 0 ? 'checked' : ''} /><span>تفعيل بوت المسابقات (ينفذ فوراً عند التغيير)</span></label>
+            <span id="qbLiveStatusPill" style="font-size:11.5px;font-weight:800;padding:3px 10px;border-radius:999px;background:${activeQuizRooms.length ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.14)'};color:${activeQuizRooms.length ? '#34d399' : '#fca5a5'};border:1px solid ${activeQuizRooms.length ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.35)'};">
+              ${activeQuizRooms.length ? `🟢 نشط الآن (${activeQuizRooms.length} غرفة)` : '🔴 متوقف حالياً'}
+            </span>
+          </div>
           <div class="form-grid-2">
             <div>
               <label class="muted">الفاصل بين الأسئلة (ثواني / دقائق)</label>
@@ -1854,11 +1868,11 @@
             </div>
           </div>
           <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
-            <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتشغيل الآن</button>
+            <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتشغيل جولة جديدة الآن</button>
           </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
-          <h4><i class="fa-solid fa-power-off"></i> تشغيل / إيقاف البوت في الغرف</h4>
+          <h4><i class="fa-solid fa-power-off"></i> تشغيل / إيقاف البوت في الغرف ${isSelectedRoomActive ? '<span style="color:#34d399;font-size:11.5px;">(الغرفة المختارة نشطة)</span>' : ''}</h4>
           <div class="inline-row" style="flex-wrap:wrap;">
             <select id="ownerQuizRoomSel" style="flex:1">${roomOpts}</select>
             <button type="button" id="ownerQuizStartBtn" class="btn-primary btn-xs"><i class="fa-solid fa-play"></i> تشغيل في الغرفة</button>
@@ -1897,55 +1911,150 @@
         </div>
       `;
 
-      $('qbIntervalUnit')?.addEventListener('change', () => {
-        const unit = $('qbIntervalUnit').value === 'min' ? 'min' : 'sec';
-        const valInput = $('qbIntervalVal');
-        if (!valInput) return;
-        const curNum = Number(valInput.value) || 25;
-        if (unit === 'min') {
-          valInput.min = '1';
-          valInput.max = '60';
-          if (curNum >= 60) valInput.value = String(Math.max(1, Math.min(60, Math.round(curNum / 60))));
-        } else {
-          valInput.min = '5';
-          valInput.max = '3600';
-          if (curNum <= 10) valInput.value = String(Math.max(5, Math.min(3600, curNum * 60)));
-        }
-      });
-
-      $('qbSaveSettingsBtn')?.addEventListener('click', () => {
+      const collectQuizSettingsFromForm = () => {
         const unit = $('qbIntervalUnit')?.value === 'min' ? 'min' : 'sec';
         const rawVal = Number($('qbIntervalVal')?.value) || (unit === 'min' ? 1 : 25);
-        const clampedVal = unit === 'min' ? Math.max(1, Math.min(60, Math.round(rawVal))) : Math.max(5, Math.min(3600, Math.round(rawVal)));
+        const clampedVal = unit === 'min'
+          ? Math.max(1, Math.min(60, Math.round(rawVal)))
+          : Math.max(5, Math.min(3600, Math.round(rawVal)));
         const intervalSec = unit === 'min' ? clampedVal * 60 : clampedVal;
+        const hintSec = Math.max(3, Math.min(1800, Math.round(Number($('qbHintSec')?.value) || 12)));
+        const rewardCoins = Math.max(10, Math.min(5000, Math.round(Number($('qbRewardCoins')?.value) || 100)));
+        const msgStyle = $('qbMsgStyle')?.value || 'royal_gold';
+        const cardSize = $('qbCardSize')?.value || 'medium';
+        const roomId = $('ownerQuizRoomSel')?.value || 'competitions';
         const enabledChecked = Boolean($('qbEnabledChk')?.checked);
-        runBotCmdAction({
-          action: 'quiz_save_settings',
+        return {
           enabled: enabledChecked,
           intervalValue: clampedVal,
           intervalUnit: unit,
           intervalSec,
-          hintSec: Number($('qbHintSec')?.value) || 12,
-          rewardCoins: Number($('qbRewardCoins')?.value) || 100,
-          msgStyle: $('qbMsgStyle')?.value || 'royal_gold',
-          cardSize: $('qbCardSize')?.value || 'medium',
-          roomId: $('ownerQuizRoomSel')?.value || 'competitions',
-          startNow: enabledChecked
-        }, enabledChecked ? 'تم حفظ الإعدادات وإعادة تشغيل البوت بالمؤقت الجديد!' : 'تم حفظ إعدادات البوت وإيقافه.', targetRefreshTab, targetRefreshSub);
+          hintSec,
+          rewardCoins,
+          msgStyle,
+          cardSize,
+          roomId
+        };
+      };
+
+      const applyQuizChangeImmediately = ({
+        liveVisualOnly = false,
+        overrideEnabled = null,
+        overrideStartNow = null,
+        toastMsg = 'تم تنفيذ وتطبيق الإعداد فوراً ✅'
+      } = {}) => {
+        const cfg = collectQuizSettingsFromForm();
+        const effEnabled = overrideEnabled !== null ? Boolean(overrideEnabled) : cfg.enabled;
+        const effStartNow = overrideStartNow !== null ? Boolean(overrideStartNow) : (effEnabled && activeQuizRooms.length > 0);
+        return runBotCmdAction({
+          action: 'quiz_save_settings',
+          enabled: effEnabled,
+          intervalValue: cfg.intervalValue,
+          intervalUnit: cfg.intervalUnit,
+          intervalSec: cfg.intervalSec,
+          hintSec: cfg.hintSec,
+          rewardCoins: cfg.rewardCoins,
+          msgStyle: cfg.msgStyle,
+          cardSize: cfg.cardSize,
+          roomId: cfg.roomId,
+          startNow: effStartNow,
+          liveVisualOnly
+        }, toastMsg, targetRefreshTab, targetRefreshSub);
+      };
+
+      $('ownerQuizRoomSel')?.addEventListener('change', () => {
+        state.selectedQuizRoomId = $('ownerQuizRoomSel').value || 'competitions';
       });
 
-      $('ownerQuizStartBtn')?.addEventListener('click', () => runBotCmdAction({
-        action: 'quiz_bot',
-        roomId: $('ownerQuizRoomSel').value,
-        enabled: true,
-        rewardCoins: Number($('qbRewardCoins')?.value) || 100
-      }, 'تم تشغيل بوت المسابقات في الغرفة!', targetRefreshTab, targetRefreshSub));
+      $('qbEnabledChk')?.addEventListener('change', () => {
+        const on = Boolean($('qbEnabledChk')?.checked);
+        applyQuizChangeImmediately({
+          overrideEnabled: on,
+          overrideStartNow: on,
+          toastMsg: on ? 'تم تشغيل وتفعيل بوت المسابقات فوراً! 🟢' : 'تم إيقاف بوت المسابقات فوراً! 🛑'
+        });
+      });
 
-      $('ownerQuizStopBtn')?.addEventListener('click', () => runBotCmdAction({
-        action: 'quiz_bot',
-        roomId: $('ownerQuizRoomSel').value,
-        enabled: false
-      }, 'تم إيقاف بوت المسابقات في الغرفة.', targetRefreshTab, targetRefreshSub));
+      $('qbIntervalUnit')?.addEventListener('change', () => {
+        const unit = $('qbIntervalUnit').value === 'min' ? 'min' : 'sec';
+        const valInput = $('qbIntervalVal');
+        if (valInput) {
+          const curNum = Number(valInput.value) || 25;
+          if (unit === 'min') {
+            valInput.min = '1';
+            valInput.max = '60';
+            if (curNum >= 60) valInput.value = String(Math.max(1, Math.min(60, Math.round(curNum / 60))));
+          } else {
+            valInput.min = '5';
+            valInput.max = '3600';
+            if (curNum <= 10) valInput.value = String(Math.max(5, Math.min(3600, curNum * 60)));
+          }
+        }
+        applyQuizChangeImmediately({ toastMsg: 'تم تحديث وحدة الفاصل الزمني وتطبيقه فوراً ⏱️' });
+      });
+
+      ['qbIntervalVal', 'qbHintSec', 'qbRewardCoins'].forEach((inpId) => {
+        const inpEl = $(inpId);
+        if (!inpEl) return;
+        inpEl.addEventListener('change', () => {
+          const msgMap = {
+            qbIntervalVal: 'تم تحديث الفاصل الزمني وتطبيقه فوراً ⏱️',
+            qbHintSec: 'تم تحديث زمن التلميح وتطبيقه فوراً 💡',
+            qbRewardCoins: 'تم تحديث جائزة الروبي وتطبيقها فوراً 💎'
+          };
+          applyQuizChangeImmediately({ toastMsg: msgMap[inpId] });
+        });
+        inpEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            inpEl.blur();
+          }
+        });
+      });
+
+      $('qbMsgStyle')?.addEventListener('change', () => {
+        applyQuizChangeImmediately({ liveVisualOnly: true, toastMsg: 'تم تغيير لون رسالة البوت وتطبيقه فوراً 🎨' });
+      });
+
+      $('qbCardSize')?.addEventListener('change', () => {
+        applyQuizChangeImmediately({ liveVisualOnly: true, toastMsg: 'تم تغيير حجم بطاقة السؤال وتطبيقه فوراً 📐' });
+      });
+
+      $('qbSaveSettingsBtn')?.addEventListener('click', () => {
+        const cfg = collectQuizSettingsFromForm();
+        applyQuizChangeImmediately({
+          overrideEnabled: cfg.enabled,
+          overrideStartNow: cfg.enabled,
+          toastMsg: cfg.enabled ? 'تم حفظ الإعدادات وتشغيل جولة جديدة فوراً!' : 'تم حفظ إعدادات البوت وإيقافه.'
+        });
+      });
+
+      $('ownerQuizStartBtn')?.addEventListener('click', () => {
+        const cfg = collectQuizSettingsFromForm();
+        state.selectedQuizRoomId = cfg.roomId;
+        runBotCmdAction({
+          action: 'quiz_bot',
+          roomId: cfg.roomId,
+          enabled: true,
+          intervalValue: cfg.intervalValue,
+          intervalUnit: cfg.intervalUnit,
+          intervalSec: cfg.intervalSec,
+          hintSec: cfg.hintSec,
+          rewardCoins: cfg.rewardCoins,
+          msgStyle: cfg.msgStyle,
+          cardSize: cfg.cardSize
+        }, 'تم تشغيل بوت المسابقات في الغرفة فوراً بالإعدادات الحالية!', targetRefreshTab, targetRefreshSub);
+      });
+
+      $('ownerQuizStopBtn')?.addEventListener('click', () => {
+        const rid = $('ownerQuizRoomSel')?.value || 'competitions';
+        state.selectedQuizRoomId = rid;
+        runBotCmdAction({
+          action: 'quiz_bot',
+          roomId: rid,
+          enabled: false
+        }, 'تم إيقاف بوت المسابقات في الغرفة فوراً.', targetRefreshTab, targetRefreshSub);
+      });
 
       $('qbCancelEditBtn')?.addEventListener('click', () => {
         state.editingQuizQuestionId = null;
@@ -2064,8 +2173,8 @@
           ${isOwner ? `
             <div style="margin-top:10px;">
               <label class="muted">
-                مفتاح Gemini API (نموذج <strong>gemini-2.5-flash</strong> — محفوظ بأمان في الخادم)
-                ${draft.hasGeminiKey ? `<span style="color:#10b981;font-weight:800;margin-right:6px;">✓ متصل ومفعّل ${draft.envKeyConfigured && !draft.geminiKey ? '(من إعدادات الخادم)' : ''}</span>` : '<span style="color:#f59e0b;margin-right:6px;">(اختياري أو من GEMINI_API_KEY)</span>'}
+                مفتاح Gemini API (اختياري — نموذج <strong>gemini-2.5-flash</strong>)
+                ${draft.hasGeminiKey ? `<span style="color:#10b981;font-weight:800;margin-right:6px;">✓ متصل بمفتاح Gemini ${draft.envKeyConfigured && !draft.geminiKey ? '(من الخادم)' : ''}</span>` : '<span style="color:#38bdf8;font-weight:700;margin-right:6px;">✓ الذكاء الاصطناعي الحر مفعّل تلقائياً (أو أضف مفتاح Gemini لأولوية أعلى)</span>'}
               </label>
               <div class="inline-row" style="gap:6px;">
                 <input type="password" id="wbGeminiKeyInput" value="${escapeHtml(draft.geminiKey)}" placeholder="${draft.envKeyConfigured && !draft.geminiKey ? 'مفعّل تلقائياً من GEMINI_API_KEY (أو أدخل مفتاحاً بديلاً)...' : 'AIzaSy...'}" autocomplete="off" style="flex:1;" />
