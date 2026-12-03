@@ -310,6 +310,7 @@
           <div id="nightStarsLayer" class="night-stars-backdrop hidden" aria-hidden="true"></div>
           <div id="ownerModAlertBanner" class="owner-mod-alert-banner hidden"></div>
           <div id="pinnedRoyalBanner" class="pinned-royal-banner hidden"></div>
+          <div id="roomWelcomeBarTop" class="room-welcome-bar hidden"></div>
           <div id="chatFeed" class="chat-feed"></div>
           <div id="typingIndicator" class="typing-indicator hidden"></div>
         </main>
@@ -363,6 +364,9 @@
           </div>
         </div>
       </div>
+
+      <!-- STICKY BOTTOM WELCOME BAR (ABOVE COMPOSER) -->
+      <div id="roomWelcomeBarBottom" class="room-welcome-bar is-bottom hidden"></div>
 
       <!-- REPLY QUOTE PREVIEW BAR ABOVE INPUT -->
       <div id="chatReplyBar" class="chat-reply-bar hidden">
@@ -1310,6 +1314,7 @@
     </div>
 
     <div id="toastContainer" class="toast-container"></div>
+    <div id="pmCompactToastContainer" class="pm-compact-toast-wrap" aria-live="polite"></div>
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="/media-resizer.js"></script>

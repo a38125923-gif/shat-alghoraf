@@ -24,6 +24,7 @@
     socket: null,
     socketConnected: false,
     hasSocketJoinedOnce: false,
+    isSessionRestore: false,
     unsubs: [],
     roomUnsubs: [],
     radarUnsubs: [],
@@ -581,7 +582,8 @@
   async function syncBootstrap(roomId) {
     if (!session.active || !session.apiFetch) return null;
     const targetRoom = roomId || session.roomId || 'general';
-    const data = await session.apiFetch(`/api/chat/bootstrap?roomId=${encodeURIComponent(targetRoom)}`);
+    const restoreSuffix = session.isSessionRestore ? '&sessionRestore=1' : '';
+    const data = await session.apiFetch(`/api/chat/bootstrap?roomId=${encodeURIComponent(targetRoom)}${restoreSuffix}`);
     const roomPayload = data?.roomState || (data?.room ? data : null);
     if (roomPayload?.room?.id) {
       session.roomId = roomPayload.room.id;
@@ -638,7 +640,7 @@
       session.socketConnected = true;
       const targetRoomId = session.roomId || 'general';
       sock.auth = { token: session.token, roomId: targetRoomId, ...getClientTokensForSocket() };
-      sock.emit('join_room', { roomId: targetRoomId, silent: Boolean(session.hasSocketJoinedOnce) }, (ack) => {
+      sock.emit('join_room', { roomId: targetRoomId, silent: Boolean(session.hasSocketJoinedOnce || session.isSessionRestore) }, (ack) => {
         if (!session.active || session.socket !== sock) return;
         if (ack && ack.ok) {
           session.hasSocketJoinedOnce = true;
@@ -883,13 +885,14 @@
     }, socialMs);
   }
 
-  async function start({ token, user, roomId = 'general', firebaseWebConfig = null, apiFetch, callbacks = {} }) {
+  async function start({ token, user, roomId = 'general', firebaseWebConfig = null, apiFetch, isSessionRestore = false, callbacks = {} }) {
     stop({ keepServerPresence: true });
     session.active = true;
     session.token = token || '';
     session.user = user || null;
     session.roomId = roomId || 'general';
     session.hasSocketJoinedOnce = false;
+    session.isSessionRestore = Boolean(isSessionRestore);
     session.apiFetch = apiFetch;
     session.callbacks = callbacks || {};
     session.lastMsgId = 0;

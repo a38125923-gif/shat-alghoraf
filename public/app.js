@@ -624,7 +624,10 @@
     muteTimer: null,
     ownerModAlertTimer: null,
     guestRegisterReturnToChat: false,
-    replyTo: null
+    replyTo: null,
+    dismissedWelcomeBarKey: '',
+    pendingResetMsgStyle: false,
+    customizeInitialMsgStyle: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -649,6 +652,57 @@
       el.classList.add('toast-leaving');
       setTimeout(() => el.remove(), 220);
     }, 3000);
+  }
+
+  function showCompactPmAlertCard(pm) {
+    if (!pm || pm.from_key === state.user?.key) return;
+    const container = $('pmCompactToastContainer');
+    if (!container) {
+      showToast(`✉️ ${pm.from_name || 'رسالة خاصة'}: ${pm.content || ''}`);
+      return;
+    }
+    while (container.children.length >= 3) {
+      container.firstElementChild?.remove();
+    }
+    const card = document.createElement('div');
+    card.className = 'pm-compact-card';
+    card.setAttribute('role', 'button');
+    card.setAttribute('tabindex', '0');
+    const senderName = String(pm.from_name || 'عضو').trim();
+    const msgContent = String(pm.content || '').trim();
+    card.innerHTML = `
+      <div class="pm-compact-icon"><i class="fa-solid fa-envelope"></i></div>
+      <div class="pm-compact-body">
+        <div class="pm-compact-header">
+          <span class="pm-compact-sender">${escapeHtml(senderName)}</span>
+          <span class="pm-compact-hint">اضغط للرد</span>
+        </div>
+        <div class="pm-compact-msg">${escapeHtml(msgContent)}</div>
+      </div>
+      <button type="button" class="pm-compact-close" title="إغلاق" aria-label="إغلاق التنبيه"><i class="fa-solid fa-xmark"></i></button>
+    `;
+    const dismiss = () => {
+      if (!card.isConnected) return;
+      card.classList.add('is-leaving');
+      setTimeout(() => card.remove(), 190);
+    };
+    const openThread = () => {
+      dismiss();
+      openSlideSheetDrawer('pm', { key: pm.from_key, name: senderName });
+    };
+    card.querySelector('.pm-compact-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+    });
+    card.addEventListener('click', openThread);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openThread();
+      }
+    });
+    container.appendChild(card);
+    setTimeout(dismiss, 7200);
   }
 
   function dispatchWebPush(title, body) {
@@ -2394,6 +2448,18 @@
     const nextVisualSig = [
       s.font_family,
       s.font_size,
+      s.welcome_message,
+      s.welcome_position,
+      s.welcome_text_color,
+      s.welcome_bg_color,
+      s.welcome_font_size,
+      s.welcome_border_style,
+      s.welcome_bot_enabled,
+      s.welcome_bot_greeting,
+      s.default_msg_font_family,
+      s.default_msg_font_size,
+      s.default_msg_font_style,
+      s.default_msg_text_color,
       s.fx_owner_galaxy_identity,
       s.fx_glass_bubbles,
       s.fx_mic_waves,
@@ -2907,6 +2973,47 @@
     const baseTopic = r.welcome_message || r.description || state.settings?.welcome_message || state.settings?.marquee_text || 'أهلاً بكم في شات الغرف المباشر!';
     const topicTxt = r.is_frozen ? `❄️ الغرفة مجمدة حالياً (للقراءة فقط) • ${baseTopic}` : baseTopic;
     if ($('topicBannerText')) $('topicBannerText').textContent = topicTxt;
+
+    const s = state.settings || {};
+    const wPos = ['top', 'bottom', 'chat'].includes(String(s.welcome_position || '')) ? String(s.welcome_position) : 'chat';
+    const rawWelcomeTpl = String(r.welcome_message || s.welcome_message || (Number(s.welcome_bot_enabled ?? 1) !== 0 ? s.welcome_bot_greeting : '') || '').trim();
+    const resolvedWelcomeText = rawWelcomeTpl
+      .replace(/\[الاسم\]/g, state.user?.name || 'ضيفنا الكريم')
+      .replace(/\[الغرفة\]/g, r.name || 'العامة');
+    const barDismissKey = `${r.id}:${wPos}:${resolvedWelcomeText}`;
+    const showStickyWelcome = Boolean(resolvedWelcomeText && (wPos === 'top' || wPos === 'bottom') && state.dismissedWelcomeBarKey !== barDismissKey);
+    const topBar = $('roomWelcomeBarTop');
+    const botBar = $('roomWelcomeBarBottom');
+    const renderTargetWelcomeBar = (el, shouldShow) => {
+      if (!el) return;
+      el.classList.toggle('hidden', !shouldShow);
+      if (!shouldShow) {
+        el.innerHTML = '';
+        return;
+      }
+      const wSize = ['small', 'medium', 'large'].includes(s.welcome_font_size) ? s.welcome_font_size : 'medium';
+      const wBorder = ['normal', 'gold', 'animated'].includes(s.welcome_border_style) ? s.welcome_border_style : 'gold';
+      const wBg = /^#[0-9a-fA-F]{3,8}$/.test(String(s.welcome_bg_color || '').trim()) ? String(s.welcome_bg_color).trim() : '#0f172a';
+      const wTxt = /^#[0-9a-fA-F]{3,8}$/.test(String(s.welcome_text_color || '').trim()) ? String(s.welcome_text_color).trim() : '#fef3c7';
+      const wFontCss = resolveFontFamilyCss(s.default_msg_font_family || s.font_family || 'Cairo');
+      el.className = `room-welcome-bar${el === botBar ? ' is-bottom' : ''} wbar-size-${wSize} wbar-border-${wBorder}`;
+      el.style.background = wBg;
+      el.style.color = wTxt;
+      el.style.fontFamily = wFontCss;
+      el.innerHTML = `
+        <div class="room-welcome-bar-inner">
+          <span class="room-welcome-bar-icon">✨</span>
+          <span class="room-welcome-bar-text">${escapeHtml(resolvedWelcomeText)}</span>
+        </div>
+        <button type="button" class="room-welcome-bar-close" title="إخفاء رسالة الترحيب" aria-label="إخفاء رسالة الترحيب"><i class="fa-solid fa-xmark"></i></button>
+      `;
+      el.querySelector('.room-welcome-bar-close')?.addEventListener('click', () => {
+        state.dismissedWelcomeBarKey = barDismissKey;
+        el.classList.add('hidden');
+      });
+    };
+    renderTargetWelcomeBar(topBar, showStickyWelcome && wPos === 'top');
+    renderTargetWelcomeBar(botBar, showStickyWelcome && wPos === 'bottom');
 
     const boosted = Math.max(state.roomUsers.length, Number(r.onlineCount || 0));
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
@@ -4088,14 +4195,55 @@
         doesTextContainName(rawContent, myUser));
 
     const timeStr = formatTimeAgo(msg.created_at_ms || msg.created_at);
-    const msgFontSize = Math.max(13, Math.min(17, Number(msg.font_size || msg.fontSize) || 14));
+    const siteSet = state.settings || {};
+    const defMsgFont = String(siteSet.default_msg_font_family || 'Cairo').trim() || 'Cairo';
+    const defMsgStyle = String(siteSet.default_msg_font_style || 'Normal').trim() || 'Normal';
+    const defMsgSize = Math.max(12, Math.min(20, Number(siteSet.default_msg_font_size) || 14));
+    const defMsgColor = /^#[0-9a-fA-F]{3,8}$/.test(String(siteSet.default_msg_text_color || '').trim())
+      ? String(siteSet.default_msg_text_color).trim()
+      : '';
+    const isRegularMsg = !isAdminNotice && !isWelcomeBotMsg && !isQuizBotMsg;
+    const rawMsgColor = String(msg.text_color || '').trim();
+    const hasCustomColor = isRegularMsg && (
+      msg.msg_custom_color === true ||
+      (msg.msg_custom_color === undefined && Boolean(rawMsgColor) && !['#e2e8f0', '#0f172a', '#ffffff', '#f8fafc'].includes(rawMsgColor.toLowerCase()))
+    );
+    const hasCustomFont = isRegularMsg && (
+      msg.msg_custom_font === true ||
+      (msg.msg_custom_font === undefined && Boolean(msg.font_family) && msg.font_family !== 'Cairo')
+    );
+    const hasCustomStyle = isRegularMsg && (
+      msg.msg_custom_style === true ||
+      (msg.msg_custom_style === undefined && Boolean(msg.font_style) && msg.font_style !== 'Normal')
+    );
+    const hasCustomSize = isRegularMsg && (
+      msg.msg_custom_size === true ||
+      (msg.msg_custom_size === undefined && Boolean(Number(msg.font_size || msg.fontSize)) && Number(msg.font_size || msg.fontSize) !== 14)
+    );
+    const effFontFamily = isRegularMsg ? (hasCustomFont ? (msg.font_family || defMsgFont) : defMsgFont) : (msg.font_family || 'Cairo');
+    const effFontStyle = isRegularMsg ? (hasCustomStyle ? (msg.font_style || defMsgStyle) : defMsgStyle) : (msg.font_style || 'Normal');
+    const msgFontSize = isRegularMsg
+      ? Math.max(12, Math.min(20, Number(hasCustomSize ? (msg.font_size || msg.fontSize) : defMsgSize) || 14))
+      : Math.max(12, Math.min(20, Number(msg.font_size || msg.fontSize) || 14));
 
     const legacyQuizMap = { royal: 'royal_gold', glass: 'glass_modern', classic: 'classic_compact' };
-    const rawQuizStyle = String(msg.quiz_style || state.settings?.quiz_msg_style || 'royal_gold');
+    const rawQuizStyle = String(msg.quiz_style || siteSet.quiz_msg_style || 'royal_gold');
     const quizStyleKey = legacyQuizMap[rawQuizStyle] || rawQuizStyle;
     const allowedWbotColors = new Set(['royal_gold', 'sky_blue', 'emerald_green', 'ruby_red', 'royal_purple']);
-    const rawWbotColor = String(state.settings?.welcome_bot_color || msg.bot_color || 'royal_gold');
+    const rawWbotColor = String(siteSet.welcome_bot_color || msg.bot_color || 'royal_gold');
     const wbotColorKey = allowedWbotColors.has(rawWbotColor) ? rawWbotColor : 'royal_gold';
+    const wbotCustomBg = isWelcomeBotMsg && /^#[0-9a-fA-F]{3,8}$/.test(String(msg.welcome_bg_color || siteSet.welcome_bg_color || '').trim())
+      ? String(msg.welcome_bg_color || siteSet.welcome_bg_color).trim()
+      : '';
+    const wbotCustomTxt = isWelcomeBotMsg && /^#[0-9a-fA-F]{3,8}$/.test(String(msg.welcome_text_color || siteSet.welcome_text_color || '').trim())
+      ? String(msg.welcome_text_color || siteSet.welcome_text_color).trim()
+      : '';
+    const wbotSizeKey = ['small', 'medium', 'large'].includes(String(msg.welcome_font_size || siteSet.welcome_font_size || ''))
+      ? String(msg.welcome_font_size || siteSet.welcome_font_size)
+      : 'medium';
+    const wbotBorderKey = ['normal', 'gold', 'animated'].includes(String(msg.welcome_border_style || siteSet.welcome_border_style || ''))
+      ? String(msg.welcome_border_style || siteSet.welcome_border_style)
+      : '';
 
     const useOwnerPortal = isOwnerSender && !isAdminNotice && isOwnerGalaxyVisualEnabled();
     const useGlassBubbles = Number(state.settings?.fx_glass_bubbles ?? 1) !== 0;
@@ -4178,11 +4326,13 @@
           : isAdminNotice
             ? '<span class="admin-notice-prefix">إشعار الإدارة</span>'
             : '';
-      const rawTxtColor = String(msg.text_color || '').trim();
+      const rawTxtColor = hasCustomColor ? rawMsgColor : defMsgColor;
       let readableColor = '';
       if (isAdminNotice) {
         readableColor = stageIsDark ? '#fecaca' : '#991b1b';
-      } else if (!isWelcomeBotMsg) {
+      } else if (isWelcomeBotMsg) {
+        if (wbotCustomTxt) readableColor = escapeHtml(wbotCustomTxt);
+      } else {
         if (rawTxtColor) {
           if (rowIsDarkSurface) {
             readableColor = isReadableOnDarkBg(rawTxtColor) ? escapeHtml(rawTxtColor) : '#f1f5f9';
@@ -4191,8 +4341,8 @@
           }
         }
       }
-      const ff = `font-family:${resolveFontFamilyCss(msg.font_family || 'Cairo')};`;
-      const mfs = String(msg.font_style || 'Normal');
+      const ff = `font-family:${resolveFontFamilyCss(effFontFamily)};`;
+      const mfs = String(effFontStyle || 'Normal');
       const fw = (mfs === 'Bold' || mfs === 'BoldItalic') ? 'font-weight:800;' : '';
       const fi = (mfs === 'Italic' || mfs === 'BoldItalic') ? 'font-style:italic;' : '';
       const colorCss = readableColor ? `color:${readableColor};` : '';
@@ -4202,7 +4352,11 @@
     const quizSizeKey = ['small', 'medium', 'large'].includes(msg.quiz_card_size || state.settings?.quiz_card_size)
       ? (msg.quiz_card_size || state.settings?.quiz_card_size)
       : 'medium';
-    row.className = `cody-msg-row ${tierMeta.tierClass}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
+    row.className = `cody-msg-row ${tierMeta.tierClass}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)} wbar-size-${escapeHtml(wbotSizeKey)}${wbotBorderKey ? ` wbar-border-${escapeHtml(wbotBorderKey)}` : ''}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
+    if (isWelcomeBotMsg && wbotCustomBg) {
+      row.style.background = wbotCustomBg;
+      if (wbotCustomTxt) row.style.color = wbotCustomTxt;
+    }
     if (useGlassBubbles && !useOwnerPortal) {
       row.style.setProperty('--msg-rank-glow', rankGlowColor);
     }
@@ -4840,6 +4994,11 @@
     const replyPayload = state.replyTo ? { ...state.replyTo } : null;
     clearReplyTarget();
 
+    const optSet = state.settings || {};
+    const optCustomColor = Boolean(u.hasCustomMsgColor);
+    const optCustomFont = Boolean(u.hasCustomMsgFont);
+    const optCustomStyle = Boolean(u.hasCustomMsgStyle);
+    const optCustomSize = Boolean(u.hasCustomMsgSize);
     const optimistic = {
       client_msg_id: clientMsgId,
       room_id: state.currentRoom.id,
@@ -4847,13 +5006,17 @@
       sender_name: u.name,
       sender_role: u.role,
       name_color: u.nameColor,
-      text_color: isAdminNotice ? '#ffffff' : u.textColor,
+      text_color: isAdminNotice ? '#ffffff' : (optCustomColor ? u.textColor : (optSet.default_msg_text_color || '')),
       name_bg_color: u.nameBgColor,
       neon_color: u.neonColor,
-      font_family: u.fontFamily,
-      font_style: u.fontStyle,
+      font_family: optCustomFont ? u.fontFamily : (optSet.default_msg_font_family || 'Cairo'),
+      font_style: optCustomStyle ? u.fontStyle : (optSet.default_msg_font_style || 'Normal'),
       name_font_style: u.nameFontStyle || u.fontStyle || 'Normal',
-      font_size: u.fontSize || 14,
+      font_size: optCustomSize ? (u.fontSize || 14) : (Number(optSet.default_msg_font_size) || 14),
+      msg_custom_color: optCustomColor,
+      msg_custom_font: optCustomFont,
+      msg_custom_style: optCustomStyle,
+      msg_custom_size: optCustomSize,
       name_font_size: u.nameFontSize || 14,
       name_style_mode: u.nameStyleMode || 'solid',
       name_gradient: u.nameGradient || 'gold_royal',
@@ -6328,32 +6491,46 @@
     if ($('custCountryInput')) $('custCountryInput').value = u.country || '';
     if ($('custLanguageSelect')) $('custLanguageSelect').value = u.language || 'العربية';
 
+    state.pendingResetMsgStyle = false;
+    const custSiteSet = state.settings || {};
+    const effectiveInitColor = u.hasCustomMsgColor && /^#[0-9a-f]{6}$/i.test(u.textColor || '')
+      ? u.textColor
+      : (/^#[0-9a-f]{6}$/i.test(custSiteSet.default_msg_text_color || '') ? custSiteSet.default_msg_text_color : (isCurrentStageDark() ? '#e2e8f0' : '#0f172a'));
+    const effectiveInitFont = u.hasCustomMsgFont ? (u.fontFamily || 'Cairo') : (custSiteSet.default_msg_font_family || 'Cairo');
+    const effectiveInitStyle = u.hasCustomMsgStyle ? (u.fontStyle || 'Normal') : (custSiteSet.default_msg_font_style || 'Normal');
+    const effectiveInitSize = u.hasCustomMsgSize ? (Number(u.fontSize) || 14) : (Number(custSiteSet.default_msg_font_size) || 14);
+
     $('custNameColor').value = /^#[0-9a-f]{6}$/i.test(u.nameColor || '') ? u.nameColor : '#f8fafc';
-    $('custTextColor').value = /^#[0-9a-f]{6}$/i.test(u.textColor || '') ? u.textColor : '#e2e8f0';
+    $('custTextColor').value = effectiveInitColor;
     $('custNameBgColor').value = /^#[0-9a-f]{6}$/i.test(u.nameBgColor || '') ? u.nameBgColor : '#1e293b';
     $('custNameBgColor').dataset.cleared = u.nameBgColor ? '0' : '1';
     $('custNeonColor').value = /^#[0-9a-f]{6}$/i.test(u.neonColor || '') ? u.neonColor : '#38bdf8';
     $('custNeonColor').dataset.cleared = u.neonColor ? '0' : '1';
     const fontSelect = $('custFontFamily');
     if (fontSelect) {
-      const wanted = u.fontFamily || 'Cairo';
-      const hasOption = Array.from(fontSelect.options).some((opt) => opt.value === wanted);
-      fontSelect.value = hasOption ? wanted : 'Cairo';
+      const hasOption = Array.from(fontSelect.options).some((opt) => opt.value === effectiveInitFont);
+      fontSelect.value = hasOption ? effectiveInitFont : 'Cairo';
     }
     if ($('custNameFontStyle')) {
       $('custNameFontStyle').value = u.nameFontStyle || u.fontStyle || 'Normal';
     }
-    $('custFontStyle').value = u.fontStyle || 'Normal';
+    $('custFontStyle').value = effectiveInitStyle;
     if ($('custNameFontSize')) {
       const nfsz = Math.max(13, Math.min(18, Number(u.nameFontSize) || 14));
       $('custNameFontSize').value = String(nfsz);
       if ($('custNameFontSizeVal')) $('custNameFontSizeVal').textContent = String(nfsz);
     }
     if ($('custFontSize')) {
-      const fsz = Math.max(13, Math.min(17, Number(u.fontSize) || 14));
+      const fsz = Math.max(13, Math.min(18, Number(effectiveInitSize) || 14));
       $('custFontSize').value = String(fsz);
       if ($('custFontSizeVal')) $('custFontSizeVal').textContent = String(fsz);
     }
+    state.customizeInitialMsgStyle = {
+      textColor: $('custTextColor')?.value || effectiveInitColor,
+      fontFamily: $('custFontFamily')?.value || effectiveInitFont,
+      fontStyle: $('custFontStyle')?.value || effectiveInitStyle,
+      fontSize: Number($('custFontSize')?.value || effectiveInitSize || 14)
+    };
     state.nameStyleMode = ['solid', 'gradient', 'glow'].includes(u.nameStyleMode) ? u.nameStyleMode : 'solid';
     if ($('custNameGradient')) {
       $('custNameGradient').value = u.nameGradient || 'gold_royal';
@@ -6997,6 +7174,10 @@
     }
     try {
       const textColVal = $('custTextColor').value || '#0f172a';
+      const curFontFamilyVal = $('custFontFamily').value;
+      const curFontStyleVal = $('custFontStyle').value;
+      const curFontSizeVal = $('custFontSize') ? Number($('custFontSize').value) : 14;
+      const initStyleSnap = state.customizeInitialMsgStyle || {};
       const customFields = { ...((state.user?.customFields && typeof state.user.customFields === 'object') ? state.user.customFields : {}) };
       document.querySelectorAll('#custDynamicProfileFieldsWrap .cust-dynamic-field-inp').forEach((inp) => {
         const fid = String(inp.dataset.fieldId || '').trim();
@@ -7013,13 +7194,9 @@
         allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : true,
         allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : true,
         nameColor: $('custNameColor').value,
-        textColor: textColVal,
         nameBgColor: $('custNameBgColor').dataset.cleared === '1' ? '' : $('custNameBgColor').value,
         neonColor: $('custNeonColor').dataset.cleared === '1' ? '' : $('custNeonColor').value,
-        fontFamily: $('custFontFamily').value,
-        fontStyle: $('custFontStyle').value,
-        nameFontStyle: $('custNameFontStyle') ? $('custNameFontStyle').value : ($('custFontStyle').value || 'Normal'),
-        fontSize: $('custFontSize') ? Number($('custFontSize').value) : 14,
+        nameFontStyle: $('custNameFontStyle') ? $('custNameFontStyle').value : (curFontStyleVal || 'Normal'),
         nameFontSize: $('custNameFontSize') ? Number($('custNameFontSize').value) : 14,
         nameStyleMode: state.nameStyleMode || 'solid',
         nameGradient: $('custNameGradient') ? $('custNameGradient').value : 'gold_royal',
@@ -7028,6 +7205,14 @@
         vipWings: $('custVipWingsToggle').checked,
         customFields
       };
+      if (state.pendingResetMsgStyle) {
+        bodyPayload.resetMsgStyle = true;
+      } else {
+        if (state.user?.hasCustomMsgColor || textColVal !== initStyleSnap.textColor) bodyPayload.textColor = textColVal;
+        if (state.user?.hasCustomMsgFont || curFontFamilyVal !== initStyleSnap.fontFamily) bodyPayload.fontFamily = curFontFamilyVal;
+        if (state.user?.hasCustomMsgStyle || curFontStyleVal !== initStyleSnap.fontStyle) bodyPayload.fontStyle = curFontStyleVal;
+        if (state.user?.hasCustomMsgSize || curFontSizeVal !== initStyleSnap.fontSize) bodyPayload.fontSize = curFontSizeVal;
+      }
       if (state.pendingAvatarBlob) {
         const fdAv = new FormData();
         fdAv.append('file', state.pendingAvatarBlob);
@@ -7891,14 +8076,24 @@
         }
         bodyEl.innerHTML = [...partners.values()].length
           ? [...partners.values()].map((p) => `
-              <div class="admin-list-card">
-                <div><strong>${escapeHtml(p.name)}</strong><div class="muted">${escapeHtml(p.last)}</div></div>
-                <button type="button" class="btn-primary btn-xs open-pm-thread-btn" data-pk="${escapeHtml(p.key)}" data-pn="${escapeHtml(p.name)}">فتح</button>
+              <div class="admin-list-card pm-conv-card" role="button" tabindex="0" data-pk="${escapeHtml(p.key)}" data-pn="${escapeHtml(p.name)}">
+                <div style="min-width:0;flex:1;">
+                  <strong>${escapeHtml(p.name)}</strong>
+                  <div class="muted" style="word-break:break-word;">${escapeHtml(p.last)}</div>
+                </div>
+                <i class="fa-solid fa-chevron-left muted" style="font-size:12px;"></i>
               </div>
             `).join('')
           : '<div class="muted">لا توجد رسائل خاصة بعد. اضغط على صورة أي عضو لمراسلته.</div>';
-        bodyEl.querySelectorAll('.open-pm-thread-btn').forEach((b) => {
-          b.addEventListener('click', () => openSlideSheetDrawer('pm', { key: b.dataset.pk, name: b.dataset.pn }));
+        bodyEl.querySelectorAll('.pm-conv-card').forEach((card) => {
+          const openCard = () => openSlideSheetDrawer('pm', { key: card.dataset.pk, name: card.dataset.pn });
+          card.addEventListener('click', openCard);
+          card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openCard();
+            }
+          });
         });
       }
       return;
@@ -8417,7 +8612,7 @@
   let lastMicForceMuteHandledAt = 0;
   let lastMicKickHandledAt = 0;
 
-  function connectRealtime(initialRoomOverride = '') {
+  function connectRealtime(initialRoomOverride = '', opts = {}) {
     const savedRoom = initialRoomOverride || state.currentRoom?.id || localStorage.getItem(ROOM_KEY) || 'general';
     state.realtimeActive = true;
     lastSeenPmIds = new Set((state.social?.privateMessages || []).map((x) => x.id));
@@ -8429,6 +8624,7 @@
       roomId: savedRoom,
       firebaseWebConfig: state.firebaseWebConfig,
       apiFetch: api,
+      isSessionRestore: Boolean(opts?.isSessionRestore),
       callbacks: {
         onBootstrap(data) {
           if (!data) return;
@@ -8761,6 +8957,24 @@
           if (!Array.isArray(catalog) || !catalog.length) return;
           state.giftsCatalog = catalog;
         },
+        onPrivateMessage(pm) {
+          if (!pm) return;
+          if (pm.id && lastSeenPmIds.has(pm.id)) return;
+          if (pm.id) lastSeenPmIds.add(pm.id);
+          const curPms = Array.isArray(state.social?.privateMessages) ? state.social.privateMessages : [];
+          if (!pm.id || !curPms.some((x) => x.id === pm.id)) {
+            state.social.privateMessages = [pm, ...curPms];
+          }
+          updateFriendAndPmBadges();
+          if (pm.from_key !== state.user?.key) {
+            playNotificationChime('notif');
+            showCompactPmAlertCard(pm);
+            dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
+          }
+          if (state.activeSlideDrawer === 'pm' && $('slideSheetDrawer')?.classList.contains('open')) {
+            openSlideSheetDrawer('pm', state.activeSlidePmTarget);
+          }
+        },
         onNotification(notif) {
           if (!notif || notif.category === 'news') return;
           playNotificationChime('notif');
@@ -8784,7 +8998,7 @@
               lastSeenPmIds.add(pm.id);
               if (pm.from_key !== state.user?.key && Number(pm.is_read) === 0) {
                 playNotificationChime('notif');
-                showToast(`✉️ رسالة خاصة من ${pm.from_name}`);
+                showCompactPmAlertCard(pm);
                 dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
               }
             }
@@ -8978,7 +9192,7 @@
     persistSessionState(state.user, token, state.sessionId);
     $('authView').classList.add('hidden');
     $('appView').classList.remove('hidden');
-    connectRealtime(targetInitialRoom);
+    connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -10002,10 +10216,28 @@
       $(id)?.addEventListener('input', updateCustomizePreview);
       $(id)?.addEventListener('change', updateCustomizePreview);
     });
+    [
+      'custTextColor', 'custFontFamily', 'custFontStyle', 'custFontSize'
+    ].forEach((id) => {
+      $(id)?.addEventListener('input', () => { state.pendingResetMsgStyle = false; });
+      $(id)?.addEventListener('change', () => { state.pendingResetMsgStyle = false; });
+    });
     $('custResetTextColorBtn')?.addEventListener('click', () => {
-      if ($('custTextColor')) $('custTextColor').value = isCurrentStageDark() ? '#e2e8f0' : '#0f172a';
+      const defSet = state.settings || {};
+      const fbCol = /^#[0-9a-f]{6}$/i.test(defSet.default_msg_text_color || '')
+        ? defSet.default_msg_text_color
+        : (isCurrentStageDark() ? '#e2e8f0' : '#0f172a');
+      if ($('custTextColor')) $('custTextColor').value = fbCol;
+      if ($('custFontFamily')) $('custFontFamily').value = defSet.default_msg_font_family || 'Cairo';
+      if ($('custFontStyle')) $('custFontStyle').value = defSet.default_msg_font_style || 'Normal';
+      if ($('custFontSize')) {
+        const dsz = Math.max(13, Math.min(18, Number(defSet.default_msg_font_size) || 14));
+        $('custFontSize').value = String(dsz);
+        if ($('custFontSizeVal')) $('custFontSizeVal').textContent = String(dsz);
+      }
+      state.pendingResetMsgStyle = true;
       updateCustomizePreview();
-      showToast('تمت استعادة لون النص الافتراضي المتباين.');
+      showToast('تمت استعادة التنسيق الافتراضي (اضغط حفظ لتطبيقه).');
     });
     $('custMuteSoundsToggle')?.addEventListener('change', (e) => {
       state.soundMuted = Boolean(e.target.checked);
@@ -10432,8 +10664,11 @@
     const lockNote = $('inlineMsgLockNote');
     if (lockNote) lockNote.classList.add('hidden');
 
-    const defaultTextHex = isCurrentStageDark() ? '#e2e8f0' : '#0f172a';
-    const activeColor = (u.textColor || defaultTextHex).toLowerCase();
+    const styleSet = state.settings || {};
+    const defaultTextHex = /^#[0-9a-f]{6}$/i.test(styleSet.default_msg_text_color || '')
+      ? styleSet.default_msg_text_color
+      : (isCurrentStageDark() ? '#e2e8f0' : '#0f172a');
+    const activeColor = (u.hasCustomMsgColor ? (u.textColor || defaultTextHex) : defaultTextHex).toLowerCase();
     if ($('inlineMsgColorPicker')) {
       $('inlineMsgColorPicker').value = /^#[0-9a-f]{6}$/i.test(activeColor) ? activeColor : defaultTextHex;
       $('inlineMsgColorPicker').disabled = false;
@@ -10450,12 +10685,12 @@
       });
     }
 
-    const curSize = Math.max(12, Math.min(20, Number(u.fontSize) || 14));
+    const curSize = Math.max(12, Math.min(20, Number(u.hasCustomMsgSize ? u.fontSize : styleSet.default_msg_font_size) || 14));
     bar.querySelectorAll('[data-msg-size]').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.msgSize) === curSize);
       b.disabled = false;
     });
-    const curStyle = u.fontStyle || 'Normal';
+    const curStyle = (u.hasCustomMsgStyle ? u.fontStyle : styleSet.default_msg_font_style) || 'Normal';
     bar.querySelectorAll('[data-msg-style]').forEach((b) => {
       b.classList.toggle('active', b.dataset.msgStyle === curStyle);
       b.disabled = false;

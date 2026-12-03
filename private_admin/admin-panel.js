@@ -61,6 +61,20 @@
     { id: 'Readex Pro, sans-serif', label: 'خط ريدكس (Readex)' }
   ];
 
+  const ARABIC_MSG_FONT_OPTIONS = [
+    { id: 'Cairo', label: 'Cairo (كايرو - قياسي)' },
+    { id: 'Tajawal', label: 'Tajawal (تجوال - عصري)' },
+    { id: 'Amiri', label: 'Amiri (أميري - كلاسيكي)' },
+    { id: 'Almarai', label: 'Almarai (المراعي - أنيق)' },
+    { id: 'Lemonada', label: 'Lemonada (ليمونادا)' },
+    { id: 'Aref Ruqaa', label: 'Aref Ruqaa (عارف رقعة)' },
+    { id: 'Reem Kufi', label: 'Reem Kufi (ريم كوفي)' },
+    { id: 'Lalezar', label: 'Lalezar (لاليزار - عريض)' },
+    { id: 'Changa', label: 'Changa (تشانجا)' },
+    { id: 'Marhey', label: 'Marhey (مرحي)' },
+    { id: 'Rakkas', label: 'Rakkas (رقاص - فني)' }
+  ];
+
   const ADMIN_ACCORDION_GROUPS = [
     {
       id: 'grp_ranks_mod',
@@ -1967,6 +1981,7 @@
         return;
       }
       const wb = suite?.welcomeBotSettings || ov?.botConfig?.welcomeBotSettings || ov?.settings || {};
+      const os = ov?.settings || {};
       const targetRefreshTab = refreshTabOverride || (isOwner ? 'welcome_bot' : 'bot_manager');
       const targetRefreshSub = targetRefreshTab === 'bot_manager' ? 'welcome' : null;
       const draft = state.welcomeBotDraft && state.welcomeBotDraft._hydrated
@@ -1979,7 +1994,14 @@
             avatar: String(wb.welcome_bot_avatar || ''),
             greeting: String(wb.welcome_bot_greeting || 'أهلاً وسهلاً بك يا [الاسم] في [الغرفة]! نورتنا ويسعدنا تواجدك معنا 🌹'),
             geminiKey: isOwner ? String(wb.welcome_bot_gemini_key || '') : '',
+            hasGeminiKey: Boolean(wb.welcome_bot_has_gemini_key || os.welcome_bot_has_gemini_key),
+            envKeyConfigured: Boolean(wb.welcome_bot_env_key_configured || os.welcome_bot_env_key_configured),
             color: String(wb.welcome_bot_color || 'royal_gold'),
+            welcomePosition: String(wb.welcome_position || os.welcome_position || 'chat'),
+            welcomeTextColor: String(wb.welcome_text_color || os.welcome_text_color || '#fef3c7'),
+            welcomeBgColor: String(wb.welcome_bg_color || os.welcome_bg_color || '#0f2342'),
+            welcomeFontSize: String(wb.welcome_font_size || os.welcome_font_size || 'medium'),
+            welcomeBorderStyle: String(wb.welcome_border_style || os.welcome_border_style || 'gold'),
             virtualMembers: Array.isArray(wb.virtual_members_list) ? wb.virtual_members_list.map((v) => ({
               id: String(v.id || `vm_${Math.random().toString(36).slice(2, 7)}`),
               name: String(v.name || '').trim(),
@@ -2037,15 +2059,51 @@
           </div>
           ${isOwner ? `
             <div style="margin-top:10px;">
-              <label class="muted">مفتاح Gemini API (محفوظ في الخادم فقط — الذكاء الاصطناعي المتدرج Gemini بدون أخطاء في الغرفة)</label>
+              <label class="muted">
+                مفتاح Gemini API (نموذج <strong>gemini-2.5-flash</strong> — محفوظ بأمان في الخادم)
+                ${draft.hasGeminiKey ? `<span style="color:#10b981;font-weight:800;margin-right:6px;">✓ متصل ومفعّل ${draft.envKeyConfigured && !draft.geminiKey ? '(من إعدادات الخادم)' : ''}</span>` : '<span style="color:#f59e0b;margin-right:6px;">(اختياري أو من GEMINI_API_KEY)</span>'}
+              </label>
               <div class="inline-row" style="gap:6px;">
-                <input type="password" id="wbGeminiKeyInput" value="${escapeHtml(draft.geminiKey)}" placeholder="AIzaSy..." autocomplete="off" style="flex:1;" />
+                <input type="password" id="wbGeminiKeyInput" value="${escapeHtml(draft.geminiKey)}" placeholder="${draft.envKeyConfigured && !draft.geminiKey ? 'مفعّل تلقائياً من GEMINI_API_KEY (أو أدخل مفتاحاً بديلاً)...' : 'AIzaSy...'}" autocomplete="off" style="flex:1;" />
                 <button type="button" id="wbToggleKeyVisBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-eye"></i></button>
+              </div>
+            </div>
+            <div style="margin-top:12px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(245,158,11,0.28);">
+              <strong style="display:block;margin-bottom:8px;color:#fbbf24;"><i class="fa-solid fa-paint-roller"></i> مكان وشكل رسالة الترحيب داخل الغرف</strong>
+              <div class="form-grid-2">
+                <div>
+                  <label class="muted">مكان الظهور</label>
+                  <select id="wbWelcomePositionSel">
+                    <option value="chat" ${draft.welcomePosition === 'chat' ? 'selected' : ''}>💬 رسالة ترحيبية داخل محادثة الغرفة</option>
+                    <option value="top" ${draft.welcomePosition === 'top' ? 'selected' : ''}>📌 شريط ثابت في أعلى الغرفة</option>
+                    <option value="bottom" ${draft.welcomePosition === 'bottom' ? 'selected' : ''}>⬇️ شريط ثابت في أسفل الغرفة فوق مربع الكتابة</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="muted">نمط الإطار</label>
+                  <select id="wbWelcomeBorderSel">
+                    <option value="normal" ${draft.welcomeBorderStyle === 'normal' ? 'selected' : ''}>إطار عادي</option>
+                    <option value="gold" ${draft.welcomeBorderStyle === 'gold' ? 'selected' : ''}>إطار ذهبي ملكي</option>
+                    <option value="animated" ${draft.welcomeBorderStyle === 'animated' ? 'selected' : ''}>إطار متحرك مضيء</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="muted">حجم الخط</label>
+                  <select id="wbWelcomeFontSizeSel">
+                    <option value="small" ${draft.welcomeFontSize === 'small' ? 'selected' : ''}>صغير</option>
+                    <option value="medium" ${draft.welcomeFontSize === 'medium' ? 'selected' : ''}>متوسط</option>
+                    <option value="large" ${draft.welcomeFontSize === 'large' ? 'selected' : ''}>كبير</option>
+                  </select>
+                </div>
+                <div class="form-grid-2">
+                  <div><label class="muted">لون النص</label><input type="color" id="wbWelcomeTextColor" value="${escapeHtml(draft.welcomeTextColor || '#fef3c7')}" /></div>
+                  <div><label class="muted">لون الخلفية</label><input type="color" id="wbWelcomeBgColor" value="${escapeHtml(draft.welcomeBgColor || '#0f2342')}" /></div>
+                </div>
               </div>
             </div>
           ` : ''}
           <div style="margin-top:12px;">
-            <label class="muted">لون رسائل البوت:</label>
+            <label class="muted">لون بطاقة البوت الذكي:</label>
             <div class="wbot-color-grid" id="wbColorGrid">
               ${colorOptions.map((c) => `
                 <button type="button" class="wbot-color-pill ${draft.color === c.key ? 'active' : ''}" data-wb-color="${c.key}">
@@ -2090,8 +2148,13 @@
         draft.name = String($('wbNameInput')?.value || '').trim();
         draft.avatar = String($('wbAvatarInput')?.value || '').trim();
         draft.greeting = String($('wbGreetingInput')?.value || '').trim();
-        if (isOwner && $('wbGeminiKeyInput')) {
-          draft.geminiKey = String($('wbGeminiKeyInput').value || '').trim();
+        if (isOwner) {
+          if ($('wbGeminiKeyInput')) draft.geminiKey = String($('wbGeminiKeyInput').value || '').trim();
+          if ($('wbWelcomePositionSel')) draft.welcomePosition = $('wbWelcomePositionSel').value || 'chat';
+          if ($('wbWelcomeBorderSel')) draft.welcomeBorderStyle = $('wbWelcomeBorderSel').value || 'gold';
+          if ($('wbWelcomeFontSizeSel')) draft.welcomeFontSize = $('wbWelcomeFontSizeSel').value || 'medium';
+          if ($('wbWelcomeTextColor')) draft.welcomeTextColor = $('wbWelcomeTextColor').value || '#fef3c7';
+          if ($('wbWelcomeBgColor')) draft.welcomeBgColor = $('wbWelcomeBgColor').value || '#0f2342';
         }
       };
       const uploadBotAvatarFile = async (file) => {
@@ -2173,7 +2236,14 @@
           welcome_bot_color: draft.color,
           virtual_members_list: draft.virtualMembers
         };
-        if (isOwner) savePayload.welcome_bot_gemini_key = draft.geminiKey;
+        if (isOwner) {
+          savePayload.welcome_bot_gemini_key = draft.geminiKey;
+          savePayload.welcome_position = draft.welcomePosition || 'chat';
+          savePayload.welcome_text_color = draft.welcomeTextColor || '#fef3c7';
+          savePayload.welcome_bg_color = draft.welcomeBgColor || '#0f2342';
+          savePayload.welcome_font_size = draft.welcomeFontSize || 'medium';
+          savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
+        }
         runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات البوت الترحيبي بنجاح!', targetRefreshTab, targetRefreshSub);
       });
     }
@@ -2333,6 +2403,72 @@
                 </div>
                 <label>الرسالة الترحيبية للموقع</label>
                 <input type="text" id="cmsWelcomeMsg" value="${escapeHtml(s.welcome_message || '')}" placeholder="أهلاً وسهلاً بكم في الشات..." maxlength="400" />
+                ${isOwner ? `
+                  <div style="margin-top:8px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.38);border:1px solid rgba(251,191,36,0.28);">
+                    <strong style="display:block;margin-bottom:6px;color:#fbbf24;"><i class="fa-solid fa-door-open"></i> مكان وتصميم رسالة الترحيب داخل الغرف</strong>
+                    <div class="form-grid-2">
+                      <div>
+                        <label>مكان الظهور داخل الغرفة</label>
+                        <select id="cmsWelcomePosition">
+                          <option value="chat" ${(s.welcome_position || 'chat') === 'chat' ? 'selected' : ''}>💬 رسالة ترحيبية داخل محادثة الغرفة</option>
+                          <option value="top" ${s.welcome_position === 'top' ? 'selected' : ''}>📌 شريط ثابت في أعلى الغرفة</option>
+                          <option value="bottom" ${s.welcome_position === 'bottom' ? 'selected' : ''}>⬇️ شريط ثابت في أسفل الغرفة فوق مربع الكتابة</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label>نمط الإطار</label>
+                        <select id="cmsWelcomeBorderStyle">
+                          <option value="normal" ${s.welcome_border_style === 'normal' ? 'selected' : ''}>عادي</option>
+                          <option value="gold" ${(s.welcome_border_style || 'gold') === 'gold' ? 'selected' : ''}>ذهبي ملكي</option>
+                          <option value="animated" ${s.welcome_border_style === 'animated' ? 'selected' : ''}>متحرك مضيء</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label>حجم خط الترحيب</label>
+                        <select id="cmsWelcomeFontSize">
+                          <option value="small" ${s.welcome_font_size === 'small' ? 'selected' : ''}>صغير</option>
+                          <option value="medium" ${(s.welcome_font_size || 'medium') === 'medium' ? 'selected' : ''}>متوسط</option>
+                          <option value="large" ${s.welcome_font_size === 'large' ? 'selected' : ''}>كبير</option>
+                        </select>
+                      </div>
+                      <div class="form-grid-2">
+                        <div><label>لون نص الترحيب</label><input type="color" id="cmsWelcomeTextColor" value="${escapeHtml(s.welcome_text_color || '#fef3c7')}" /></div>
+                        <div><label>لون خلفية الترحيب</label><input type="color" id="cmsWelcomeBgColor" value="${escapeHtml(s.welcome_bg_color || '#0f2342')}" /></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="margin-top:8px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.38);border:1px solid rgba(56,189,248,0.28);">
+                    <strong style="display:block;margin-bottom:6px;color:#38bdf8;"><i class="fa-solid fa-font"></i> خط ولون رسائل الأعضاء الافتراضي في الغرف (يحترم تخصيص العضو الفردي)</strong>
+                    <div class="form-grid-2">
+                      <div>
+                        <label>الخط العربي الافتراضي للرسائل</label>
+                        <select id="cmsDefMsgFontFamily">
+                          ${ARABIC_MSG_FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.id)}" ${(s.default_msg_font_family || 'Cairo') === f.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
+                        </select>
+                      </div>
+                      <div>
+                        <label>حجم خط الرسائل الافتراضي (px)</label>
+                        <input type="number" id="cmsDefMsgFontSize" value="${Math.max(12, Math.min(20, Number(s.default_msg_font_size) || 14))}" min="12" max="20" />
+                      </div>
+                      <div>
+                        <label>نمط خط الرسائل الافتراضي</label>
+                        <select id="cmsDefMsgFontStyle">
+                          <option value="Normal" ${(s.default_msg_font_style || 'Normal') === 'Normal' ? 'selected' : ''}>عادي (Normal)</option>
+                          <option value="Bold" ${s.default_msg_font_style === 'Bold' ? 'selected' : ''}>عريض (Bold)</option>
+                          <option value="Italic" ${s.default_msg_font_style === 'Italic' ? 'selected' : ''}>مائل (Italic)</option>
+                          <option value="BoldItalic" ${s.default_msg_font_style === 'BoldItalic' ? 'selected' : ''}>عريض ومائل</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label>لون خط الرسائل الافتراضي <span id="cmsDefMsgColorModeLbl" class="muted" style="font-size:11px;">(${s.default_msg_text_color ? escapeHtml(s.default_msg_text_color) : 'تلقائي متباين'})</span></label>
+                        <div class="inline-row" style="gap:6px;align-items:center;">
+                          <input type="color" id="cmsDefMsgTextColor" value="${escapeHtml(s.default_msg_text_color || '#0f172a')}" data-custom-active="${s.default_msg_text_color ? '1' : '0'}" style="flex:1;" />
+                          <button type="button" id="cmsDefMsgAutoColorBtn" class="btn-secondary btn-xs" title="استعادة اللون التلقائي المتباين">تلقائي</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ` : ''}
                 <label>CSS مخصص للموقع</label><textarea id="cmsCustomCss" rows="2">${escapeHtml(s.custom_css || '')}</textarea>
                 <label>شريط HTML علوي مخصص</label><textarea id="cmsCustomHtml" rows="2">${escapeHtml(s.custom_html || '')}</textarea>
                 ${isOwner ? `<label>رسالة دخول المالك المخصصة</label><input type="text" id="cmsOwnerJoinMsg" value="${escapeHtml(s.owner_join_message || 'انضم إلى الغرفه مؤسس ومالك الشات [الاسم] • أهلاً بك')}" />` : ''}
@@ -2873,6 +3009,15 @@
         finally { e.target.value = ''; }
       });
 
+      $('cmsDefMsgTextColor')?.addEventListener('input', (e) => {
+        e.target.dataset.customActive = '1';
+        if ($('cmsDefMsgColorModeLbl')) $('cmsDefMsgColorModeLbl').textContent = `(${e.target.value})`;
+      });
+      $('cmsDefMsgAutoColorBtn')?.addEventListener('click', () => {
+        if ($('cmsDefMsgTextColor')) $('cmsDefMsgTextColor').dataset.customActive = '0';
+        if ($('cmsDefMsgColorModeLbl')) $('cmsDefMsgColorModeLbl').textContent = '(تلقائي متباين)';
+      });
+
       $('cmsSaveBtn')?.addEventListener('click', async () => {
         try {
           const logoUrl = ($('cmsSiteLogo')?.value || '').trim();
@@ -2891,7 +3036,22 @@
             custom_css: $('cmsCustomCss').value,
             custom_html: $('cmsCustomHtml').value
           };
-          if (isOwner && $('cmsOwnerJoinMsg')) cmsBody.owner_join_message = $('cmsOwnerJoinMsg').value;
+          if (isOwner) {
+            if ($('cmsOwnerJoinMsg')) cmsBody.owner_join_message = $('cmsOwnerJoinMsg').value;
+            if ($('cmsWelcomePosition')) cmsBody.welcome_position = $('cmsWelcomePosition').value;
+            if ($('cmsWelcomeBorderStyle')) cmsBody.welcome_border_style = $('cmsWelcomeBorderStyle').value;
+            if ($('cmsWelcomeFontSize')) cmsBody.welcome_font_size = $('cmsWelcomeFontSize').value;
+            if ($('cmsWelcomeTextColor')) cmsBody.welcome_text_color = $('cmsWelcomeTextColor').value;
+            if ($('cmsWelcomeBgColor')) cmsBody.welcome_bg_color = $('cmsWelcomeBgColor').value;
+            if ($('cmsDefMsgFontFamily')) cmsBody.default_msg_font_family = $('cmsDefMsgFontFamily').value;
+            if ($('cmsDefMsgFontSize')) cmsBody.default_msg_font_size = Number($('cmsDefMsgFontSize').value) || 14;
+            if ($('cmsDefMsgFontStyle')) cmsBody.default_msg_font_style = $('cmsDefMsgFontStyle').value;
+            if ($('cmsDefMsgTextColor')) {
+              cmsBody.default_msg_text_color = $('cmsDefMsgTextColor').dataset.customActive === '1'
+                ? $('cmsDefMsgTextColor').value
+                : '';
+            }
+          }
           const res = await api('/api/admin/settings', { method: 'PUT', body: cmsBody });
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
           showToast('تم حفظ إعدادات المظهر والشعار والرسالة الترحيبية!');

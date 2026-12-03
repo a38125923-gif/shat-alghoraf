@@ -855,12 +855,20 @@ function mapUserRow(u) {
     level: Number(rank?.power || 2),
     nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(u.text_color, '#0f172a'),
+    hasCustomMsgColor: (() => {
+      if (u.custom_msg_text_color !== undefined) return Boolean(u.custom_msg_text_color);
+      const rawC = String(u.text_color || '').trim().toLowerCase();
+      return Boolean(rawC && !['#e2e8f0', '#0f172a', '#ffffff', '#f8fafc'].includes(rawC));
+    })(),
+    hasCustomMsgFont: u.custom_msg_font_family !== undefined ? Boolean(u.custom_msg_font_family) : (normalizeProfileFont(u.font_family) !== 'Cairo'),
+    hasCustomMsgStyle: u.custom_msg_font_style !== undefined ? Boolean(u.custom_msg_font_style) : (normalizeFontStyle(u.font_style) !== 'Normal'),
+    hasCustomMsgSize: u.custom_msg_font_size !== undefined ? Boolean(u.custom_msg_font_size) : (Number(u.font_size || 14) !== 14),
     nameBgColor: u.name_bg_color || '',
     neonColor: u.neon_color || '',
     fontFamily: normalizeProfileFont(u.font_family),
     fontStyle: normalizeFontStyle(u.font_style),
     nameFontStyle: normalizeFontStyle(u.name_font_style || u.font_style),
-    fontSize: Math.max(13, Math.min(17, Number(u.font_size) || 14)),
+    fontSize: Math.max(13, Math.min(18, Number(u.font_size) || 14)),
     nameFontSize: Math.max(13, Math.min(18, Number(u.name_font_size) || 14)),
     nameStyleMode: ['solid', 'gradient', 'glow'].includes(String(u.name_style_mode)) ? String(u.name_style_mode) : 'solid',
     nameGradient: u.name_gradient || 'gold_royal',
@@ -929,12 +937,16 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
     level: Number(guestRank?.power || 1),
     nameColor: ensureDarkReadableColor(g?.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(g?.text_color, '#0f172a'),
+    hasCustomMsgColor: false,
+    hasCustomMsgFont: false,
+    hasCustomMsgStyle: false,
+    hasCustomMsgSize: false,
     nameBgColor: g?.name_bg_color || '',
     neonColor: g?.neon_color || '',
     fontFamily: normalizeProfileFont(g?.font_family),
     fontStyle: normalizeFontStyle(g?.font_style),
     nameFontStyle: normalizeFontStyle(g?.name_font_style || g?.font_style),
-    fontSize: Math.max(13, Math.min(17, Number(g?.font_size) || 14)),
+    fontSize: Math.max(13, Math.min(18, Number(g?.font_size) || 14)),
     nameFontSize: Math.max(13, Math.min(18, Number(g?.name_font_size) || 14)),
     nameStyleMode: ['solid', 'gradient', 'glow'].includes(String(g?.name_style_mode)) ? String(g.name_style_mode) : 'solid',
     nameGradient: g?.name_gradient || 'gold_royal',
@@ -3608,7 +3620,8 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     language,
     allowCalls,
     allowPm,
-    customFields
+    customFields,
+    resetMsgStyle
   } = req.body || {};
 
   if (textColor !== undefined && textColor !== '' && !parseHexColorRgb(textColor)) {
@@ -3677,10 +3690,12 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     return res.status(403).json({ error: 'تخصيص لون وخط الاسم وتوهج النيون مقيّد حالياً لرتبة أعلى.' });
   }
   const changingMsgStyle =
-    (textColor !== undefined && textColor !== req.authUser.textColor) ||
-    (fontSize !== undefined && Number(fontSize) !== Number(req.authUser.fontSize || 14)) ||
-    (fontFamily !== undefined && normalizeProfileFont(fontFamily) !== normalizeProfileFont(req.authUser.fontFamily)) ||
-    (fontStyle !== undefined && normalizeFontStyle(fontStyle) !== normalizeFontStyle(req.authUser.fontStyle));
+    !resetMsgStyle && (
+      (textColor !== undefined && textColor !== req.authUser.textColor) ||
+      (fontSize !== undefined && Number(fontSize) !== Number(req.authUser.fontSize || 14)) ||
+      (fontFamily !== undefined && normalizeProfileFont(fontFamily) !== normalizeProfileFont(req.authUser.fontFamily)) ||
+      (fontStyle !== undefined && normalizeFontStyle(fontStyle) !== normalizeFontStyle(req.authUser.fontStyle))
+    );
   if (changingMsgStyle && !canPassSettingThreshold(req.authUser, 'min_rank_msg_style', 'member')) {
     return res.status(403).json({ error: 'تلوين وتكبير خط الرسائل مقيّد حالياً لرتبة أعلى من رتبتك.' });
   }
@@ -3731,7 +3746,7 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     if (!chk.ok) return res.status(400).json({ error: `موسيقى البروفايل: ${chk.error}` });
   }
 
-  const clampedMsgSize = fontSize !== undefined ? Math.max(13, Math.min(17, Number(fontSize) || 14)) : undefined;
+  const clampedMsgSize = fontSize !== undefined ? Math.max(13, Math.min(18, Number(fontSize) || 14)) : undefined;
   const clampedNameSize = nameFontSize !== undefined ? Math.max(13, Math.min(18, Number(nameFontSize) || 14)) : undefined;
 
   const updated = db.updateUserCustomization(req.authUser.userId, {
@@ -3766,7 +3781,8 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     language,
     allowCalls,
     allowPm,
-    customFields
+    customFields,
+    resetMsgStyle: Boolean(resetMsgStyle)
   });
   if (!updated) return res.status(404).json({ error: 'الحساب غير موجود.' });
   syncUserPresence(req.authUser.userId);
@@ -4540,7 +4556,14 @@ function buildAdminOverviewPayload(reqUser) {
         welcome_bot_avatar: String(fullSettings.welcome_bot_avatar || ''),
         welcome_bot_greeting: String(fullSettings.welcome_bot_greeting || ''),
         welcome_bot_gemini_key: isOwner ? String(fullSettings.welcome_bot_gemini_key || '') : '',
+        welcome_bot_has_gemini_key: Boolean(String(fullSettings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim()),
+        welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
         welcome_bot_color: String(fullSettings.welcome_bot_color || 'royal_gold'),
+        welcome_position: String(fullSettings.welcome_position || 'chat'),
+        welcome_text_color: String(fullSettings.welcome_text_color || '#fef3c7'),
+        welcome_bg_color: String(fullSettings.welcome_bg_color || '#0f2342'),
+        welcome_font_size: String(fullSettings.welcome_font_size || 'medium'),
+        welcome_border_style: String(fullSettings.welcome_border_style || 'gold'),
         virtual_members_list: Array.isArray(fullSettings.virtual_members_list) ? fullSettings.virtual_members_list : []
       }
     } : null
@@ -4723,11 +4746,26 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
       'block_vpn',
       'welcome_bot_enabled',
       'welcome_bot_mode',
+      'welcome_position',
+      'welcome_text_color',
+      'welcome_bg_color',
+      'welcome_font_size',
+      'welcome_border_style',
+      'default_msg_font_family',
+      'default_msg_font_size',
+      'default_msg_font_style',
+      'default_msg_text_color',
       'ad_units',
       'feat_profile_visit_notif',
       'radio_stations'
     ];
     for (const k of ownerOnlySettingKeys) delete body[k];
+  }
+  if (body.default_msg_font_family !== undefined) {
+    body.default_msg_font_family = normalizeProfileFont(body.default_msg_font_family);
+  }
+  if (body.default_msg_font_style !== undefined) {
+    body.default_msg_font_style = normalizeFontStyle(body.default_msg_font_style);
   }
   if (body.site_logo !== undefined) {
     const chk = validateHttpsOrLocalUrl(body.site_logo, { allowDataImage: true });
@@ -5968,7 +6006,7 @@ function getActiveVirtualMembersForRooms() {
   });
 }
 
-function emitWelcomeBotMessage(roomId, content, speaker = null) {
+function emitWelcomeBotMessage(roomId, content, speaker = null, opts = {}) {
   if (!roomId || !content) return null;
   const s = db.getSiteSettings();
   const palette = getWelcomeBotPalette(s.welcome_bot_color);
@@ -5976,6 +6014,11 @@ function emitWelcomeBotMessage(roomId, content, speaker = null) {
   const senderName = String(speaker?.name || s.welcome_bot_name || 'مساعد الأصيل').trim() || 'مساعد الأصيل';
   const senderRole = String(speaker?.role || 'vip');
   const avatarUrl = String(speaker?.avatarUrl ?? s.welcome_bot_avatar ?? '');
+  const isEntryWelcome = Boolean(opts?.isEntryWelcome);
+  const wSizeMap = { small: 12.5, medium: 14, large: 16.5 };
+  const resolvedFontSize = isEntryWelcome
+    ? (wSizeMap[s.welcome_font_size] || 14)
+    : 14;
 
   db.addMessage({
     roomId,
@@ -5983,15 +6026,19 @@ function emitWelcomeBotMessage(roomId, content, speaker = null) {
     senderName,
     senderRole,
     nameColor: palette.nameColor,
-    textColor: palette.textColor,
-    fontFamily: 'Cairo',
+    textColor: isEntryWelcome && s.welcome_text_color ? s.welcome_text_color : palette.textColor,
+    fontFamily: normalizeProfileFont(s.default_msg_font_family || 'Cairo'),
     fontStyle: 'Bold',
-    fontSize: 14,
+    fontSize: resolvedFontSize,
     nameFontSize: 14,
     avatarUrl,
     isAdminNotice: false,
     isWelcomeBot: true,
     botColor: palette.key,
+    welcomeTextColor: isEntryWelcome ? String(s.welcome_text_color || '') : '',
+    welcomeBgColor: isEntryWelcome ? String(s.welcome_bg_color || '') : '',
+    welcomeFontSize: isEntryWelcome ? String(s.welcome_font_size || 'medium') : '',
+    welcomeBorderStyle: isEntryWelcome ? String(s.welcome_border_style || 'gold') : '',
     msgType: 'text',
     content: String(content).slice(0, 800)
   });
@@ -6012,9 +6059,21 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
   const s = db.getSiteSettings();
   if (Number(s.welcome_bot_enabled ?? 1) === 0) return;
   const dedupKey = `${entry.key}:${room.id}`;
-  const lastAt = welcomeBotLastRoomWelcome.get(dedupKey) || 0;
-  if (Date.now() - lastAt < 2 * 60 * 1000) return;
-  welcomeBotLastRoomWelcome.set(dedupKey, Date.now());
+  const prev = welcomeBotLastRoomWelcome.get(dedupKey);
+  const now = Date.now();
+  const entrySess = String(entry.sessionId || '');
+  if (prev && (now - prev.at < 15 * 60 * 1000 || (entrySess && prev.sessionId && prev.sessionId === entrySess))) {
+    return;
+  }
+  welcomeBotLastRoomWelcome.set(dedupKey, { at: now, sessionId: entrySess });
+  if (welcomeBotLastRoomWelcome.size > 3000) {
+    const firstKey = welcomeBotLastRoomWelcome.keys().next().value;
+    if (firstKey) welcomeBotLastRoomWelcome.delete(firstKey);
+  }
+
+  // If owner configured top/bottom fixed bar, the room bar renders the welcome there without spamming chat feed
+  const welcomePos = ['top', 'bottom', 'chat'].includes(String(s.welcome_position || '')) ? String(s.welcome_position) : 'chat';
+  if (welcomePos !== 'chat') return;
 
   const targetRoomId = room.id;
   const targetRoomName = room.name || 'الغرفة';
@@ -6027,6 +6086,7 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
       if (!stillHere) return;
       const latestSettings = db.getSiteSettings();
       if (Number(latestSettings.welcome_bot_enabled ?? 1) === 0) return;
+      if ((latestSettings.welcome_position || 'chat') !== 'chat') return;
       let speaker = null;
       if (latestSettings.welcome_bot_mode === 'virtual_members') {
         const vms = getActiveVirtualMembersForRooms();
@@ -6034,12 +6094,13 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
         const pool = inRoom.length ? inRoom : vms;
         if (pool.length) speaker = pool[Math.floor(Math.random() * pool.length)];
       }
-      const greeting = formatWelcomeGreeting(latestSettings.welcome_bot_greeting, targetUserName, targetRoomName);
-      emitWelcomeBotMessage(targetRoomId, greeting, speaker);
+      const greetingTemplate = String(latestSettings.welcome_bot_greeting || latestSettings.welcome_message || '').trim();
+      const greeting = formatWelcomeGreeting(greetingTemplate, targetUserName, targetRoomName);
+      emitWelcomeBotMessage(targetRoomId, greeting, speaker, { isEntryWelcome: true });
     } catch (err) {
       console.error('[WelcomeBot RoomJoin Timer Error]', err?.message || err);
     }
-  }, 900);
+  }, 850);
 }
 
 function generateSmartFallbackReply(question, userName, roomName, speakerName) {
@@ -6090,8 +6151,9 @@ function generateSmartFallbackReply(question, userName, roomName, speakerName) {
   return `أهلاً بك يا ${userName} في ${roomName}! وصلتني رسالتك بكل سرور — كيف أستطيع مساعدتك الآن؟ ✨`;
 }
 
-const GEMINI_CASCADE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+const GEMINI_CASCADE_MODELS = ['gemini-2.5-flash'];
 let lastWelcomeBotGeminiStatus = { ok: null, model: '', at: null, error: '' };
+const recentHandledBotPromptKeys = new Map();
 
 function recordWelcomeBotGeminiFailureSilent(errorReason) {
   const cleanErr = String(errorReason || 'تعذر الاتصال').slice(0, 260);
@@ -6114,14 +6176,14 @@ function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
     q = q.replace(new RegExp(`@?${escaped}`, 'gi'), ' ');
   }
   q = q
-    .replace(/(?:^|\s)(?:يا\s*بوت|يا\s*مساعد|البوت|المساعد|@?bot)(?=$|\s|[،.!؟:])/gi, ' ')
-    .replace(/^[\s،.!؟:\-]+/, '')
+    .replace(/(?:^|\s)(?:يا\s*بوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-])/gi, ' ')
+    .replace(/^[\s،,.!؟:?؛\-]+/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return q || String(rawContent || '').trim();
 }
 
-async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt) {
+async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useThinkingConfig = true) {
   let timeout = null;
   try {
     if (typeof fetch !== 'function') {
@@ -6131,13 +6193,13 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     if (controller) {
       timeout = setTimeout(() => {
         try { controller.abort(); } catch {}
-      }, 9000);
+      }, 10000);
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
     const generationConfig = {
       temperature: 0.7,
       maxOutputTokens: 320,
-      thinkingConfig: { thinkingBudget: 0 }
+      ...(useThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {})
     };
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -6152,6 +6214,9 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     const data = await resp.json().catch(() => null);
     if (!resp.ok) {
       const apiMsg = data?.error?.message || resp.statusText || `HTTP ${resp.status}`;
+      if (resp.status === 400 && useThinkingConfig && /thinking/i.test(String(apiMsg))) {
+        return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, false);
+      }
       return { text: null, status: resp.status, errorReason: `${modelName}: (${resp.status}) ${apiMsg}` };
     }
     if (data?.promptFeedback?.blockReason) {
@@ -6172,7 +6237,7 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     return { text: text.slice(0, 480), status: 200, errorReason: '', model: modelName };
   } catch (err) {
     const errMsg = err?.name === 'AbortError'
-      ? `${modelName}: انتهت المهلة (9s)`
+      ? `${modelName}: انتهت المهلة (10s)`
       : `${modelName}: ${err?.message || 'فشل الاتصال'}`;
     return { text: null, status: 0, errorReason: errMsg };
   } finally {
@@ -6186,17 +6251,17 @@ async function callWelcomeBotGemini(apiKey, { question, userName, roomName, spea
     if (!key) return { text: null, errorReason: '' };
     const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
     const persona = isVirtual
-      ? `أنت عضو عربي مثقف وودود اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
-      : `أنت "${speakerName}"، المساعد الذكي لغرفة الدردشة العربية "${roomName}".`;
-    const sysPrompt = `${persona} المستخدم "${userName}" يوجه لك سؤالاً أو حديثاً مباشراً. أجب إجابة ذكية ومباشرة ومفيدة ومختصرة جداً باللغة العربية (سطر إلى ثلاثة أسطر كحد أقصى). ركّز على الإجابة الفعلية لسؤال المستخدم ولا ترد برسالة ترحيب عامة أو متكررة إذا كان هناك سؤال محدد.`;
-    const userPrompt = `رسالة ${userName}: ${cleanQuestion.slice(0, 500)}`;
+      ? `أنت عضو عربي مثقف وذكي اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
+      : `أنت "${speakerName}"، المساعد الذكي والموسوعي لغرفة الدردشة العربية "${roomName}".`;
+    const sysPrompt = `${persona} المستخدم "${userName}" يوجّه لك سؤالاً ثقافياً أو رياضياً أو تاريخياً أو عاماً أو حديثاً مباشراً. أجب بإجابة ذكية ودقيقة ومفيدة ومختصرة جداً باللغة العربية الفصحى السلسة (سطرين إلى ثلاثة أسطر فقط). أجب على السؤال مباشرة ولا تكرر الترحيب العام.`;
+    const userPrompt = `سؤال ${userName}: ${cleanQuestion.slice(0, 500)}`;
 
     const errors = [];
     for (const modelName of GEMINI_CASCADE_MODELS) {
-      let res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt);
+      let res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
       if (!res?.text && Number(res?.status) === 503) {
         await new Promise((resolve) => setTimeout(resolve, 450));
-        res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt);
+        res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
       }
       if (res?.text) {
         lastWelcomeBotGeminiStatus = {
@@ -6209,7 +6274,7 @@ async function callWelcomeBotGemini(apiKey, { question, userName, roomName, spea
       }
       if (res?.errorReason) errors.push(res.errorReason);
     }
-    return { text: null, errorReason: errors.join(' | ') || 'تعذر الاتصال بنماذج Gemini المتدرجة' };
+    return { text: null, errorReason: errors.join(' | ') || 'تعذر الاتصال بنموذج Gemini' };
   } catch (outerErr) {
     return { text: null, errorReason: `Gemini Error: ${outerErr?.message || 'خطأ غير متوقع'}` };
   }
@@ -6230,6 +6295,8 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
   if (!norm) return null;
   const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
   const targetMentionId = String(mentionedUserId || '').trim();
+  const explicitBotRegex = /(?:^|\s)(?:يا\s*بوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-])/i;
+  const isExplicitBotMention = explicitBotRegex.test(String(content || '')) || explicitBotRegex.test(norm);
 
   if (s.welcome_bot_mode === 'virtual_members') {
     const vms = getActiveVirtualMembersForRooms();
@@ -6241,9 +6308,9 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
     for (const vm of sorted) {
       if (textContainsNormalizedBotName(content, vm.name)) return vm;
     }
-    if (targetMentionId === 'system:welcomebot' || (mainBotName && textContainsNormalizedBotName(content, mainBotName))) {
+    if (targetMentionId === 'system:welcomebot' || (mainBotName && textContainsNormalizedBotName(content, mainBotName)) || isExplicitBotMention) {
       const fallbackVm = sorted[0];
-      return fallbackVm || { key: 'system:welcomebot', name: mainBotName, avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
+      return fallbackVm || { key: 'system:welcomebot', name: mainBotName || 'مساعد الأصيل', avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
     }
     return null;
   }
@@ -6254,17 +6321,13 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
   if (mainBotName && textContainsNormalizedBotName(content, mainBotName)) {
     return { key: 'system:welcomebot', name: mainBotName, avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
   }
-  const explicitCall =
-    /(^|\s)(يا\s*بوت|يا\s*مساعد|البوت|المساعد|@?bot|@?مساعد)($|\s)/i.test(norm) ||
-    norm === 'بوت' ||
-    norm === 'مساعد';
-  if (explicitCall) {
+  if (isExplicitBotMention) {
     return { key: 'system:welcomebot', name: mainBotName || 'مساعد الأصيل', avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
   }
   return null;
 }
 
-async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null } = {}) {
+async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null, messageId = null } = {}) {
   try {
     if (!entry || !roomId || !content) return;
     if (String(entry.key || '').startsWith('system:') || String(entry.key || '').startsWith('virtual:')) return;
@@ -6274,15 +6337,25 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     const speaker = findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId);
     if (!speaker) return;
 
-    // Enforce strict 15-second cooldown per user silently
     const now = Date.now();
+    if (messageId) {
+      const msgDedupKey = `${entry.key}:${messageId}`;
+      if (recentHandledBotPromptKeys.has(msgDedupKey)) return;
+      recentHandledBotPromptKeys.set(msgDedupKey, now);
+      if (recentHandledBotPromptKeys.size > 1000) {
+        const firstKey = recentHandledBotPromptKeys.keys().next().value;
+        if (firstKey) recentHandledBotPromptKeys.delete(firstKey);
+      }
+    }
+
+    // Enforce 5-second cooldown per user to prevent duplicate replies
     const prevAt = welcomeBotCooldownByUser.get(entry.key) || 0;
-    if (now - prevAt < 15000) return;
+    if (now - prevAt < 5000) return;
     welcomeBotCooldownByUser.set(entry.key, now);
 
     const room = db.getRoomById(roomId);
     const roomName = room?.name || 'الغرفة';
-    const apiKey = String(s.welcome_bot_gemini_key || '').trim();
+    const apiKey = String(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim();
     const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
 
     let reply = null;
@@ -6311,7 +6384,7 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     }
     const stillOnline = [...onlinePresenceMap.values()].some((e) => e.roomId === roomId);
     if (!stillOnline) return;
-    emitWelcomeBotMessage(roomId, reply, speaker);
+    emitWelcomeBotMessage(roomId, reply, speaker, { isEntryWelcome: false });
   } catch (err) {
     console.error('[WelcomeBot Mention Handler Error]', err?.message || err);
   }
@@ -6477,7 +6550,14 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       welcome_bot_avatar: String(settings.welcome_bot_avatar || ''),
       welcome_bot_greeting: String(settings.welcome_bot_greeting || ''),
       welcome_bot_gemini_key: String(settings.welcome_bot_gemini_key || ''),
+      welcome_bot_has_gemini_key: Boolean(String(settings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim()),
+      welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
       welcome_bot_color: String(settings.welcome_bot_color || 'royal_gold'),
+      welcome_position: String(settings.welcome_position || 'chat'),
+      welcome_text_color: String(settings.welcome_text_color || '#fef3c7'),
+      welcome_bg_color: String(settings.welcome_bg_color || '#0f2342'),
+      welcome_font_size: String(settings.welcome_font_size || 'medium'),
+      welcome_border_style: String(settings.welcome_border_style || 'gold'),
       virtual_members_list: Array.isArray(settings.virtual_members_list) ? settings.virtual_members_list : [],
       lastGeminiStatus: lastWelcomeBotGeminiStatus
     },
@@ -6883,6 +6963,11 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       patch.welcome_bot_gemini_key = String(body.welcome_bot_gemini_key || '');
     }
     if (body.welcome_bot_color !== undefined) patch.welcome_bot_color = String(body.welcome_bot_color || 'royal_gold');
+    if (isOwner && body.welcome_position !== undefined) patch.welcome_position = String(body.welcome_position || 'chat');
+    if (isOwner && body.welcome_text_color !== undefined) patch.welcome_text_color = String(body.welcome_text_color || '#fef3c7');
+    if (isOwner && body.welcome_bg_color !== undefined) patch.welcome_bg_color = String(body.welcome_bg_color || '#0f2342');
+    if (isOwner && body.welcome_font_size !== undefined) patch.welcome_font_size = String(body.welcome_font_size || 'medium');
+    if (isOwner && body.welcome_border_style !== undefined) patch.welcome_border_style = String(body.welcome_border_style || 'gold');
     if (Array.isArray(body.virtual_members_list)) patch.virtual_members_list = body.virtual_members_list;
 
     const fullUpdated = db.updateSiteSettings(patch);
@@ -7774,6 +7859,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
   if (oldRoomId && oldRoomId !== targetRoomId) {
     entry.roomId = null;
     pauseQuizBotIfRoomEmpty(oldRoomId);
+    welcomeBotLastRoomWelcome.delete(`${entry.key}:${targetRoomId}`);
   }
 
   entry.roomId = targetRoomId;
@@ -7997,10 +8083,16 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const targetRoomId = existingEntry?.roomId && db.getRoomById(existingEntry.roomId)
     ? existingEntry.roomId
     : initialRoomId;
+  const isSessionRestore = String(req.query?.sessionRestore || '') === '1';
   const entry = existingEntry
     ? upsertOnlinePresence(req.authUser, telemetry, existingEntry.roomId || '')
     : upsertOnlinePresence(req.authUser, telemetry, '');
-  const joined = movePresenceToRoom(entry, targetRoomId, telemetry, Boolean(existingEntry && existingEntry.roomId === targetRoomId));
+  const joined = movePresenceToRoom(
+    entry,
+    targetRoomId,
+    telemetry,
+    isSessionRestore || Boolean(existingEntry && existingEntry.roomId === targetRoomId)
+  );
 
   const freshUser = req.authUser.isGuest
     ? req.authUser
@@ -8396,19 +8488,32 @@ async function processIncomingChatMessage(entry, payload = {}) {
       }
     : null;
 
+  const defFont = normalizeProfileFont(siteSettings.default_msg_font_family || siteSettings.font_family || 'Cairo');
+  const defStyle = normalizeFontStyle(siteSettings.default_msg_font_style || 'Normal');
+  const defSize = Math.max(12, Math.min(20, Number(siteSettings.default_msg_font_size || siteSettings.font_size) || 14));
+  const defTextColor = String(siteSettings.default_msg_text_color || '').trim();
+  const useCustomColor = Boolean(allowMsgStyle && entry.hasCustomMsgColor);
+  const useCustomFont = Boolean(allowMsgStyle && entry.hasCustomMsgFont);
+  const useCustomStyle = Boolean(allowMsgStyle && entry.hasCustomMsgStyle);
+  const useCustomSize = Boolean(allowMsgStyle && entry.hasCustomMsgSize);
+
   const msg = db.addMessage({
     roomId: targetRoomId,
     senderKey: entry.key,
     senderName: entry.name,
     senderRole: entry.role,
     nameColor: allowNameStyle ? (entry.nameBgColor ? entry.nameColor : ensureDarkReadableColor(entry.nameColor, '#0f172a')) : '#0f172a',
-    textColor: allowMsgStyle ? ensureDarkReadableColor(entry.textColor, '#0f172a') : '#0f172a',
+    textColor: useCustomColor ? ensureDarkReadableColor(entry.textColor, '#0f172a') : defTextColor,
+    msgCustomColor: useCustomColor,
+    msgCustomFont: useCustomFont,
+    msgCustomStyle: useCustomStyle,
+    msgCustomSize: useCustomSize,
     nameBgColor: allowNameStyle ? entry.nameBgColor : '',
     neonColor: allowNameStyle ? entry.neonColor : '',
-    fontFamily: allowMsgStyle ? normalizeProfileFont(entry.fontFamily) : 'Cairo',
-    fontStyle: allowMsgStyle ? normalizeFontStyle(entry.fontStyle) : 'Normal',
+    fontFamily: useCustomFont ? normalizeProfileFont(entry.fontFamily) : defFont,
+    fontStyle: useCustomStyle ? normalizeFontStyle(entry.fontStyle) : defStyle,
     nameFontStyle: allowNameStyle ? normalizeFontStyle(entry.nameFontStyle || entry.fontStyle) : 'Normal',
-    fontSize: allowMsgStyle ? Math.max(13, Math.min(17, Number(entry.fontSize) || 14)) : 14,
+    fontSize: useCustomSize ? Math.max(13, Math.min(18, Number(entry.fontSize) || 14)) : defSize,
     nameFontSize: allowNameStyle ? Math.max(13, Math.min(18, Number(entry.nameFontSize) || 14)) : 14,
     nameStyleMode: allowNameStyle ? entry.nameStyleMode || 'solid' : 'solid',
     nameGradient: allowNameStyle ? entry.nameGradient || 'gold_royal' : 'gold_royal',
@@ -8525,7 +8630,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
 
   if (msgType === 'text') {
     checkQuizBotAnswer(entry, content);
-    maybeHandleWelcomeBotMention(entry, targetRoomId, content, { mentionedUserId }).catch(() => {});
+    maybeHandleWelcomeBotMention(entry, targetRoomId, content, { mentionedUserId, messageId: msg?.id }).catch(() => {});
   }
 
   if (msgType === 'text' && content) {

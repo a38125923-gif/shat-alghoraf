@@ -590,6 +590,11 @@ const DEFAULT_SITE_SETTINGS = {
   site_description: 'دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية',
   site_logo: '',
   welcome_message: '',
+  welcome_position: 'chat',
+  welcome_text_color: '#fef3c7',
+  welcome_bg_color: '#0f2342',
+  welcome_font_size: 'medium',
+  welcome_border_style: 'gold',
   owner_join_message: '',
   maintenance_mode: 0,
   top_bar_color: '#0f2342',
@@ -597,6 +602,10 @@ const DEFAULT_SITE_SETTINGS = {
   button_color: '#1d4ed8',
   font_family: 'Cairo',
   font_size: 14,
+  default_msg_font_family: 'Cairo',
+  default_msg_font_size: 14,
+  default_msg_font_style: 'Normal',
+  default_msg_text_color: '',
   custom_css: '',
   custom_html: '',
   lock_guest_images: 0,
@@ -3545,9 +3554,11 @@ function updateGiftsCatalog(items = []) {
 // ==========================================
 function getPublicSiteSettingsForFirestore(s = store.siteSettings) {
   const base = { ...DEFAULT_SITE_SETTINGS, ...s, id: 1, isPublic: true };
-  const hasKey = Boolean(String(base.welcome_bot_gemini_key || '').trim());
+  const hasEnvKey = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+  const hasKey = Boolean(hasEnvKey || String(base.welcome_bot_gemini_key || '').trim());
   base.welcome_bot_gemini_key = '';
   base.welcome_bot_has_gemini_key = hasKey;
+  base.welcome_bot_env_key_configured = hasEnvKey;
   return base;
 }
 
@@ -3555,13 +3566,15 @@ function getSiteSettings() {
   return { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings };
 }
 
-function getPublicSiteSettings() {
-  const s = getSiteSettings();
-  const hasKey = Boolean(String(s.welcome_bot_gemini_key || '').trim());
+function getPublicSiteSettings(sOverride = null) {
+  const s = sOverride ? { ...DEFAULT_SITE_SETTINGS, ...sOverride } : getSiteSettings();
+  const hasEnvKey = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+  const hasKey = Boolean(hasEnvKey || String(s.welcome_bot_gemini_key || '').trim());
   return {
     ...s,
     welcome_bot_gemini_key: '',
-    welcome_bot_has_gemini_key: hasKey
+    welcome_bot_has_gemini_key: hasKey,
+    welcome_bot_env_key_configured: hasEnvKey
   };
 }
 
@@ -3575,6 +3588,26 @@ function updateSiteSettings(patch = {}) {
     site_logo: patch.site_logo !== undefined ? sanitizeSafeUrl(patch.site_logo, { maxLen: 500 }) : cur.site_logo,
     welcome_message:
       patch.welcome_message !== undefined ? sanitizePlainText(patch.welcome_message, 400) : cur.welcome_message,
+    welcome_position: (() => {
+      const p = patch.welcome_position !== undefined ? String(patch.welcome_position) : String(cur.welcome_position || 'chat');
+      return ['top', 'bottom', 'chat'].includes(p) ? p : 'chat';
+    })(),
+    welcome_text_color:
+      patch.welcome_text_color !== undefined
+        ? sanitizeHexColor(patch.welcome_text_color, cur.welcome_text_color || '#fef3c7')
+        : sanitizeHexColor(cur.welcome_text_color, '#fef3c7'),
+    welcome_bg_color:
+      patch.welcome_bg_color !== undefined
+        ? sanitizeHexColor(patch.welcome_bg_color, cur.welcome_bg_color || '#0f2342')
+        : sanitizeHexColor(cur.welcome_bg_color, '#0f2342'),
+    welcome_font_size: (() => {
+      const sz = patch.welcome_font_size !== undefined ? String(patch.welcome_font_size) : String(cur.welcome_font_size || 'medium');
+      return ['small', 'medium', 'large'].includes(sz) ? sz : 'medium';
+    })(),
+    welcome_border_style: (() => {
+      const bs = patch.welcome_border_style !== undefined ? String(patch.welcome_border_style) : String(cur.welcome_border_style || 'gold');
+      return ['normal', 'gold', 'animated'].includes(bs) ? bs : 'gold';
+    })(),
     owner_join_message:
       patch.owner_join_message !== undefined
         ? sanitizePlainText(patch.owner_join_message, 220)
@@ -3591,7 +3624,28 @@ function updateSiteSettings(patch = {}) {
       patch.button_color !== undefined ? sanitizeHexColor(patch.button_color, cur.button_color) : cur.button_color,
     font_family: patch.font_family !== undefined ? sanitizePlainText(patch.font_family, 50) || 'Cairo' : cur.font_family,
     font_size:
-      patch.font_size !== undefined ? Math.max(12, Math.min(22, Number(patch.font_size) || 15)) : cur.font_size,
+      patch.font_size !== undefined ? Math.max(12, Math.min(22, Number(patch.font_size) || 14)) : cur.font_size,
+    default_msg_font_family:
+      patch.default_msg_font_family !== undefined
+        ? sanitizePlainText(patch.default_msg_font_family, 50) || 'Cairo'
+        : String(cur.default_msg_font_family || 'Cairo'),
+    default_msg_font_size:
+      patch.default_msg_font_size !== undefined
+        ? Math.max(12, Math.min(20, Number(patch.default_msg_font_size) || 14))
+        : Math.max(12, Math.min(20, Number(cur.default_msg_font_size) || 14)),
+    default_msg_font_style: (() => {
+      const st = patch.default_msg_font_style !== undefined ? String(patch.default_msg_font_style) : String(cur.default_msg_font_style || 'Normal');
+      return ['Normal', 'Bold', 'Italic', 'BoldItalic'].includes(st) ? st : 'Normal';
+    })(),
+    default_msg_text_color: (() => {
+      if (patch.default_msg_text_color === undefined) {
+        const rawCur = String(cur.default_msg_text_color || '').trim();
+        return rawCur ? sanitizeHexColor(rawCur, '') : '';
+      }
+      const raw = String(patch.default_msg_text_color || '').trim();
+      if (!raw) return '';
+      return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : '';
+    })(),
     custom_css: patch.custom_css !== undefined ? String(patch.custom_css).slice(0, 8000) : cur.custom_css,
     custom_html: patch.custom_html !== undefined ? String(patch.custom_html).slice(0, 8000) : cur.custom_html,
     lock_guest_images:
@@ -4027,6 +4081,10 @@ function registerUser({ username, email, passwordHash, ipAddress, deviceId, fing
     display_name: cleanUser,
     name_color: '#f8fafc',
     text_color: '#e2e8f0',
+    custom_msg_text_color: 0,
+    custom_msg_font_family: 0,
+    custom_msg_font_style: 0,
+    custom_msg_font_size: 0,
     name_bg_color: '',
     neon_color: '',
     font_family: 'Cairo',
@@ -4621,7 +4679,8 @@ function updateUserCustomization(
     language,
     allowCalls,
     allowPm,
-    customFields
+    customFields,
+    resetMsgStyle
   }
 ) {
   const current = store.usersById.get(Number(userId));
@@ -4644,18 +4703,44 @@ function updateUserCustomization(
     );
   }
 
+  const shouldResetMsgStyle = Boolean(resetMsgStyle);
+  const nextTextColor = shouldResetMsgStyle
+    ? '#e2e8f0'
+    : (textColor !== undefined ? (textColor || '#e2e8f0') : (current.text_color || '#e2e8f0'));
+  const nextFontFamily = shouldResetMsgStyle
+    ? 'Cairo'
+    : (fontFamily !== undefined ? sanitizePlainText(fontFamily || 'Cairo', 40) : (current.font_family || 'Cairo'));
+  const nextFontStyle = shouldResetMsgStyle
+    ? 'Normal'
+    : (fontStyle !== undefined ? sanitizePlainText(fontStyle || 'Normal', 30) : (current.font_style || 'Normal'));
+  const nextFontSize = shouldResetMsgStyle
+    ? 14
+    : (fontSize !== undefined ? Math.max(13, Math.min(18, Number(fontSize) || 14)) : Math.max(13, Math.min(18, Number(current.font_size) || 14)));
+
   const updated = {
     ...current,
     display_name: nextDisplay,
     name_history: nameHistory,
     name_color: nameColor || current.name_color || '#f8fafc',
-    text_color: textColor !== undefined ? textColor || '#e2e8f0' : current.text_color || '#e2e8f0',
+    text_color: nextTextColor,
+    custom_msg_text_color: shouldResetMsgStyle
+      ? 0
+      : (textColor !== undefined ? (textColor && textColor !== '__default__' ? 1 : 0) : (current.custom_msg_text_color ? 1 : 0)),
+    custom_msg_font_family: shouldResetMsgStyle
+      ? 0
+      : (fontFamily !== undefined ? 1 : (current.custom_msg_font_family ? 1 : 0)),
+    custom_msg_font_style: shouldResetMsgStyle
+      ? 0
+      : (fontStyle !== undefined ? 1 : (current.custom_msg_font_style ? 1 : 0)),
+    custom_msg_font_size: shouldResetMsgStyle
+      ? 0
+      : (fontSize !== undefined ? 1 : (current.custom_msg_font_size ? 1 : 0)),
     name_bg_color: nameBgColor !== undefined ? String(nameBgColor || '').trim().slice(0, 30) : current.name_bg_color || '',
     neon_color: neonColor !== undefined ? String(neonColor || '').trim().slice(0, 30) : current.neon_color || '',
-    font_family: fontFamily !== undefined ? sanitizePlainText(fontFamily || 'Cairo', 40) : current.font_family || 'Cairo',
-    font_style: fontStyle !== undefined ? sanitizePlainText(fontStyle || 'Normal', 30) : current.font_style || 'Normal',
+    font_family: nextFontFamily,
+    font_style: nextFontStyle,
     name_font_style: nameFontStyle !== undefined ? sanitizePlainText(nameFontStyle || 'Normal', 30) : current.name_font_style || current.font_style || 'Normal',
-    font_size: fontSize !== undefined ? Math.max(13, Math.min(17, Number(fontSize) || 14)) : Math.max(13, Math.min(17, Number(current.font_size) || 14)),
+    font_size: nextFontSize,
     name_font_size: nameFontSize !== undefined ? Math.max(13, Math.min(18, Number(nameFontSize) || 14)) : Math.max(13, Math.min(18, Number(current.name_font_size) || 14)),
     name_style_mode:
       nameStyleMode !== undefined && ['solid', 'gradient', 'glow'].includes(String(nameStyleMode))
@@ -5728,6 +5813,14 @@ function addMessage({
   quizCardSize,
   isWelcomeBot,
   botColor,
+  welcomeTextColor,
+  welcomeBgColor,
+  welcomeFontSize,
+  welcomeBorderStyle,
+  msgCustomColor,
+  msgCustomFont,
+  msgCustomStyle,
+  msgCustomSize,
   isGift,
   isGhostOnly,
   giftData,
@@ -5772,13 +5865,17 @@ function addMessage({
     sender_name: cleanSenderName,
     sender_role: senderRole || 'member',
     name_color: nameColor || '#f8fafc',
-    text_color: textColor || '#e2e8f0',
+    text_color: textColor !== undefined ? String(textColor || '') : '#e2e8f0',
+    msg_custom_color: Boolean(msgCustomColor),
+    msg_custom_font: Boolean(msgCustomFont),
+    msg_custom_style: Boolean(msgCustomStyle),
+    msg_custom_size: Boolean(msgCustomSize),
     name_bg_color: nameBgColor || '',
     neon_color: neonColor || '',
     font_family: sanitizePlainText(fontFamily || 'Cairo', 40) || 'Cairo',
     font_style: sanitizePlainText(fontStyle || 'Normal', 30) || 'Normal',
     name_font_style: sanitizePlainText(nameFontStyle || fontStyle || 'Normal', 30) || 'Normal',
-    font_size: Math.max(13, Math.min(17, Number(fontSize) || 14)),
+    font_size: Math.max(12, Math.min(20, Number(fontSize) || 14)),
     name_font_size: Math.max(13, Math.min(18, Number(nameFontSize) || 14)),
     name_style_mode: ['solid', 'gradient', 'glow'].includes(String(nameStyleMode)) ? String(nameStyleMode) : 'solid',
     name_gradient: String(nameGradient || 'gold_royal'),
@@ -5796,6 +5893,10 @@ function addMessage({
     quiz_card_size: ['small', 'medium', 'large'].includes(String(quizCardSize || '')) ? String(quizCardSize) : 'medium',
     is_welcome_bot: Boolean(isWelcomeBot),
     bot_color: botColor ? String(botColor).slice(0, 32) : '',
+    welcome_text_color: welcomeTextColor ? sanitizeHexColor(welcomeTextColor, '') : '',
+    welcome_bg_color: welcomeBgColor ? sanitizeHexColor(welcomeBgColor, '') : '',
+    welcome_font_size: ['small', 'medium', 'large'].includes(String(welcomeFontSize || '')) ? String(welcomeFontSize) : '',
+    welcome_border_style: ['normal', 'gold', 'animated'].includes(String(welcomeBorderStyle || '')) ? String(welcomeBorderStyle) : '',
     is_gift: Boolean(isGift),
     is_ghost_only: Boolean(isGhostOnly),
     gift_data: giftData || null,
