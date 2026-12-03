@@ -518,7 +518,7 @@ textarea:focus {
   width: 124%;
   height: 124%;
   transform: translate(-50%, -50%);
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 4;
   border-radius: 50%;
   display: flex;
@@ -541,7 +541,7 @@ textarea:focus {
   transform: translate(-50%, -50%) !important;
   object-fit: contain !important;
   border-radius: 0 !important;
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 6;
 }
 
@@ -555,7 +555,7 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 6;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.55));
 }
@@ -1928,6 +1928,66 @@ textarea:focus {
 
 .slide-sheet-drawer.open {
   transform: translateX(0);
+}
+
+/* Compact Floating Private Messages Pop-up Card (keeps chat room visible) */
+.slide-sheet-drawer.is-pm-popup {
+  top: auto;
+  bottom: 62px;
+  left: 50%;
+  right: auto;
+  width: min(360px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  height: min(410px, 54dvh);
+  max-height: 54dvh;
+  border-radius: 16px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  overflow: hidden;
+  box-shadow: 0 18px 46px rgba(2, 6, 23, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transform: translate(-50%, 18px) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  z-index: 75;
+}
+
+.slide-sheet-drawer.is-pm-popup.open {
+  transform: translate(-50%, 0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.slide-sheet-drawer.is-pm-popup .slide-sheet-head {
+  padding: 8px 12px;
+  font-size: 12.5px;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.slide-sheet-drawer.is-pm-popup .slide-sheet-body {
+  padding: 8px 10px;
+  gap: 7px;
+  background: transparent;
+}
+
+.slide-sheet-drawer.is-pm-popup .pm-conv-card {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #f8fafc;
+  padding: 8px 10px;
+}
+
+.slide-sheet-drawer.is-pm-popup .pm-conv-card .muted {
+  color: #cbd5e1;
+}
+
+.slide-sheet-drawer.is-pm-popup .wall-comment-composer {
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 .slide-sheet-head,
@@ -3952,28 +4012,52 @@ textarea:focus {
 }
 
 .profile-cover-stats-bar {
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
-  z-index: 3;
+  justify-content: center;
+  gap: 6px;
+  z-index: 8;
   flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.qu-profile-stats-row {
+  margin-top: 4px;
+  margin-bottom: 2px;
+  width: 100%;
+  justify-content: center;
 }
 
 .hero-stat-pill {
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   color: #111827;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #cbd5e1;
   border-radius: 999px;
-  padding: 3px 9px;
+  padding: 5px 11px;
+  min-height: 32px;
   font-size: 11.5px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
+  pointer-events: auto;
+  position: relative;
+  z-index: 8;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.qu-thumbs-like-btn.is-liked {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: #fb7185;
+  color: #be123c;
+}
+
+.qu-thumbs-like-btn.is-liked i {
+  color: #e11d48;
+  transform: scale(1.12);
 }
 
 .profile-identity-center {
@@ -4000,13 +4084,17 @@ textarea:focus {
   justify-content: center;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 4px;
+  margin-top: 14px;
+  position: relative;
+  z-index: 7;
 }
 
 .profile-role-subtitle {
   font-size: 12px;
   font-weight: 700;
   color: #64748b;
+  position: relative;
+  z-index: 7;
 }
 
 .profile-bio-line {
@@ -4014,21 +4102,26 @@ textarea:focus {
   color: #334155;
   max-width: 100%;
   word-break: break-word;
+  position: relative;
+  z-index: 7;
 }
 
 .qu-star-rating-row {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+  position: relative;
+  z-index: 8;
 }
 
 .star-rate-btn {
   border: none;
   background: transparent;
   color: #cbd5e1;
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
-  padding: 2px;
+  padding: 4px;
+  touch-action: manipulation;
 }
 
 .star-rate-btn.active,
@@ -4042,7 +4135,10 @@ textarea:focus {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 6px;
+  position: relative;
+  z-index: 8;
+  pointer-events: auto;
 }
 
 .profile-6tabs-bar {
@@ -4272,10 +4368,12 @@ textarea:focus {
   position: relative;
   width: 86px;
   height: 86px;
+  margin-bottom: 10px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  z-index: 4;
 }
 
 .avatar-wrap.profile-avatar-85 {
@@ -4296,13 +4394,13 @@ textarea:focus {
 
 .avatar-inner-actions {
   position: absolute;
-  bottom: 0;
-  left: -4px;
-  right: -4px;
+  bottom: -4px;
+  left: -6px;
+  right: -6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  z-index: 7;
+  z-index: 14;
   pointer-events: none;
 }
 
@@ -5530,12 +5628,12 @@ textarea:focus {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 124px;
-  height: 124px;
+  width: 118px;
+  height: 118px;
   transform: translate(-50%, -50%);
   border-radius: 50%;
   background: radial-gradient(circle, rgba(2, 3, 10, 0.95) 42%, rgba(251, 191, 36, 0.26) 64%, rgba(56, 189, 248, 0.18) 80%, transparent 100%);
-  pointer-events: none;
+  pointer-events: none !important;
   z-index: 0;
   overflow: hidden;
 }
@@ -5554,6 +5652,7 @@ textarea:focus {
     rgba(254, 240, 138, 0.35) 280deg,
     transparent 360deg
   );
+  pointer-events: none !important;
   animation: cosmicVortexSpin 14s linear infinite;
 }
 
@@ -7414,9 +7513,17 @@ textarea:focus {
     max-width: 100vw;
   }
 
-  .slide-sheet-drawer {
+  .slide-sheet-drawer:not(.is-pm-popup) {
     width: 100vw;
     max-width: 100vw;
+  }
+
+  .slide-sheet-drawer.is-pm-popup {
+    width: min(344px, calc(100vw - 18px));
+    max-width: calc(100vw - 18px);
+    height: min(370px, 50dvh);
+    max-height: 50dvh;
+    bottom: 58px;
   }
 
   .modal-backdrop.modal-slideover {

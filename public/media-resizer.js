@@ -1,9 +1,9 @@
 (function (global) {
   'use strict';
 
-  const MAX_GIF_BYTES = 700 * 1024;
-  const MAX_EMOJI_GIF_BYTES = Math.round(1.8 * 1024 * 1024);
-  const MAX_FRAME_GIF_BYTES = Math.round(2.5 * 1024 * 1024);
+  const MAX_GIF_BYTES = Math.round(2.5 * 1024 * 1024);
+  const MAX_EMOJI_GIF_BYTES = 4 * 1024 * 1024;
+  const MAX_FRAME_GIF_BYTES = 5 * 1024 * 1024;
   const MAX_STATIC_BYTES = 300 * 1024;
 
   function isSvgFile(file) {
@@ -60,9 +60,24 @@
   function isAnimatedWebpBytes(bytes) {
     if (!bytes || bytes.length < 21) return false;
     if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') return false;
-    const firstChunk = readAscii(bytes, 12, 4);
-    if (firstChunk === 'VP8X' && (bytes[20] & 0x02) !== 0) {
-      return true;
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const chunkId = readAscii(bytes, offset, 4);
+      const chunkLen =
+        bytes[offset + 4] |
+        (bytes[offset + 5] << 8) |
+        (bytes[offset + 6] << 16) |
+        ((bytes[offset + 7] << 24) >>> 0);
+      if (chunkId === 'VP8X' && offset + 9 <= bytes.length && (bytes[offset + 8] & 0x02) !== 0) {
+        return true;
+      }
+      if (chunkId === 'ANIM' || chunkId === 'ANMF') {
+        return true;
+      }
+      const padded = chunkLen + (chunkLen & 1);
+      const nextOffset = offset + 8 + padded;
+      if (nextOffset <= offset + 8 || nextOffset > bytes.length) break;
+      offset = nextOffset;
     }
     return hasAsciiFourCC(bytes, 'ANIM', 12) || hasAsciiFourCC(bytes, 'ANMF', 12);
   }
@@ -73,7 +88,7 @@
     const name = String(file.name || '');
     try {
       if (typeof file.slice === 'function') {
-        const probeSize = Math.min(Number(file.size) || 65536, 65536);
+        const probeSize = Math.min(Number(file.size) || 524288, 524288);
         const buf = await file.slice(0, probeSize).arrayBuffer();
         const bytes = new Uint8Array(buf);
         if (bytes.length >= 6) {
@@ -423,6 +438,9 @@
 
   async function processImage(file, presetName = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار أي ملف.');
+    if (presetName === 'frame' && (file.size || 0) > MAX_FRAME_GIF_BYTES) {
+      throw new Error('حجم الإطار يجب ألا يتجاوز 5 ميجابايت.');
+    }
     const animatedInfo = await detectAnimatedImageInfo(file);
     if (animatedInfo) {
       const gifLimit = presetName === 'frame'
@@ -431,10 +449,10 @@
       if (file.size > gifLimit) {
         throw new Error(
           presetName === 'frame'
-            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
+            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 5 ميجابايت.'
             : presetName === 'emoji'
-              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 1.8 ميجابايت.'
-              : 'حجم الصورة المتحركة يجب أن يكون أقل من 700 كيلوبايت.'
+              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 4 ميجابايت.'
+              : 'حجم الصورة المتحركة يجب أن يكون أقل من 2.5 ميجابايت.'
         );
       }
       const rawType = String(file.type || '').toLowerCase().split(';')[0].trim();
@@ -498,6 +516,7 @@
 
   global.AsilMediaResizer = {
     MAX_GIF_BYTES,
+    MAX_EMOJI_GIF_BYTES,
     MAX_FRAME_GIF_BYTES,
     MAX_STATIC_BYTES,
     detectAnimatedImageInfo,

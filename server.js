@@ -259,8 +259,21 @@ function isApngMagicBuffer(buf) {
 }
 
 function isAnimatedWebpMagicBuffer(buf) {
-  if (buf.length >= 21 && buf.slice(12, 16).toString('ascii') === 'VP8X') {
-    if ((buf[20] & 0x02) !== 0) return true;
+  if (!Buffer.isBuffer(buf) || buf.length < 21) return false;
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const chunkId = buf.slice(offset, offset + 4).toString('ascii');
+    const chunkLen = buf.readUInt32LE(offset + 4);
+    if (chunkId === 'VP8X' && offset + 9 <= buf.length && (buf[offset + 8] & 0x02) !== 0) {
+      return true;
+    }
+    if (chunkId === 'ANIM' || chunkId === 'ANMF') {
+      return true;
+    }
+    const padded = chunkLen + (chunkLen & 1);
+    const nextOffset = offset + 8 + padded;
+    if (nextOffset <= offset + 8 || nextOffset > buf.length) break;
+    offset = nextOffset;
   }
   return buf.includes(Buffer.from('ANIM', 'ascii'), 12) || buf.includes(Buffer.from('ANMF', 'ascii'), 12);
 }
@@ -1352,7 +1365,7 @@ async function validateUploadedFileBinary(file, expectedKind = 'image') {
       fs.promises.unlink(file.path).catch(() => {});
       return { ok: false, error: 'الملف المرفوع فارغ.' };
     }
-    const readLen = Math.min(stat.size, 65536);
+    const readLen = Math.min(stat.size, 524288);
     const fd = await fs.promises.open(file.path, 'r');
     const buf = Buffer.alloc(readLen);
     try {
@@ -2117,6 +2130,9 @@ function removeOnlinePresence(targetKey) {
   }
   onlinePresenceMap.delete(key);
   recentRoomPresence.delete(key);
+  for (const wKey of [...welcomeBotLastRoomWelcome.keys()]) {
+    if (wKey.startsWith(`${key}:`)) welcomeBotLastRoomWelcome.delete(wKey);
+  }
   db.removeOnlinePresenceDoc(key);
   if (typeof releaseAllUserMicsAndYoutube === 'function') {
     releaseAllUserMicsAndYoutube(key);
@@ -3156,9 +3172,9 @@ app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), as
     binChk.isAnimated ||
     binChk.isGif ||
     mime === 'image/gif' ||
-    mime === 'image/webp' ||
     mime === 'image/apng' ||
-    /\.(gif|webp|apng)$/i.test(ext)
+    /\.(gif|apng)$/i.test(ext) ||
+    /\.(gif|webp|apng)$/i.test(String(req.file.originalname || ''))
   );
   const fallbackUrl = `/uploads/emojis/${req.file.filename}`;
   let finalUrl = fallbackUrl;
@@ -3190,10 +3206,9 @@ app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (r
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
   const binChk = await validateUploadedFileBinary(req.file, 'image');
   if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  const isGif = binChk.isGif || (await isUploadedGifFile(req.file));
-  if (isGif && (req.file.size || 0) > Math.round(2.5 * 1024 * 1024)) {
+  if ((req.file.size || 0) > 5 * 1024 * 1024) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.' });
+    return res.status(400).json({ error: 'حجم الإطار يجب ألا يتجاوز 5 ميجابايت.' });
   }
   const fallbackUrl = `/uploads/frames/${req.file.filename}`;
   let finalUrl = fallbackUrl;
@@ -4655,8 +4670,8 @@ function buildAdminOverviewPayload(reqUser) {
         welcome_bot_avatar: String(fullSettings.welcome_bot_avatar || ''),
         welcome_bot_greeting: String(fullSettings.welcome_bot_greeting || ''),
         welcome_bot_gemini_key: isOwner ? String(fullSettings.welcome_bot_gemini_key || '') : '',
-        welcome_bot_has_gemini_key: Boolean(String(fullSettings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim()),
-        welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+        welcome_bot_has_gemini_key: Boolean(String(fullSettings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()),
+        welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()),
         welcome_bot_color: String(fullSettings.welcome_bot_color || 'royal_gold'),
         welcome_position: String(fullSettings.welcome_position || 'chat'),
         welcome_text_color: String(fullSettings.welcome_text_color || '#fef3c7'),
@@ -6139,7 +6154,8 @@ function emitWelcomeBotMessage(roomId, content, speaker = null, opts = {}) {
     welcomeFontSize: isEntryWelcome ? String(s.welcome_font_size || 'medium') : '',
     welcomeBorderStyle: isEntryWelcome ? String(s.welcome_border_style || 'gold') : '',
     msgType: 'text',
-    content: String(content).slice(0, 800)
+    content: String(content).slice(0, 800),
+    createdAtMs: Number(opts?.createdAtMs) || Date.now()
   });
   lastBotActivityByRoom.set(roomId, Date.now());
   db.flushWrites().catch(() => {});
@@ -6160,11 +6176,10 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
   const dedupKey = `${entry.key}:${room.id}`;
   const prev = welcomeBotLastRoomWelcome.get(dedupKey);
   const now = Date.now();
-  const entrySess = String(entry.sessionId || '');
-  if (prev && (now - prev.at < 15 * 60 * 1000 || (entrySess && prev.sessionId && prev.sessionId === entrySess))) {
+  if (prev && now - prev.at < 45 * 1000) {
     return;
   }
-  welcomeBotLastRoomWelcome.set(dedupKey, { at: now, sessionId: entrySess });
+  welcomeBotLastRoomWelcome.set(dedupKey, { at: now });
   if (welcomeBotLastRoomWelcome.size > 3000) {
     const firstKey = welcomeBotLastRoomWelcome.keys().next().value;
     if (firstKey) welcomeBotLastRoomWelcome.delete(firstKey);
@@ -6177,41 +6192,103 @@ function triggerWelcomeBotOnRoomJoin(entry, room) {
   const targetRoomId = room.id;
   const targetRoomName = room.name || 'الغرفة';
   const targetUserName = entry.name || 'ضيفنا الكريم';
-  const targetEntryKey = entry.key;
+  let speaker = null;
+  if (s.welcome_bot_mode === 'virtual_members') {
+    const vms = getActiveVirtualMembersForRooms();
+    const inRoom = vms.filter((v) => v.roomId === targetRoomId);
+    const pool = inRoom.length ? inRoom : vms;
+    if (pool.length) speaker = pool[Math.floor(Math.random() * pool.length)];
+  }
+  const greetingTemplate = String(s.welcome_bot_greeting || s.welcome_message || '').trim();
+  const greeting = formatWelcomeGreeting(greetingTemplate, targetUserName, targetRoomName);
+  emitWelcomeBotMessage(targetRoomId, greeting, speaker, {
+    isEntryWelcome: true,
+    createdAtMs: now + 25
+  });
+}
 
-  setTimeout(() => {
-    try {
-      const stillHere = [...onlinePresenceMap.values()].some((e) => e.key === targetEntryKey && e.roomId === targetRoomId);
-      if (!stillHere) return;
-      const latestSettings = db.getSiteSettings();
-      if (Number(latestSettings.welcome_bot_enabled ?? 1) === 0) return;
-      if ((latestSettings.welcome_position || 'chat') !== 'chat') return;
-      let speaker = null;
-      if (latestSettings.welcome_bot_mode === 'virtual_members') {
-        const vms = getActiveVirtualMembersForRooms();
-        const inRoom = vms.filter((v) => v.roomId === targetRoomId);
-        const pool = inRoom.length ? inRoom : vms;
-        if (pool.length) speaker = pool[Math.floor(Math.random() * pool.length)];
-      }
-      const greetingTemplate = String(latestSettings.welcome_bot_greeting || latestSettings.welcome_message || '').trim();
-      const greeting = formatWelcomeGreeting(greetingTemplate, targetUserName, targetRoomName);
-      emitWelcomeBotMessage(targetRoomId, greeting, speaker, { isEntryWelcome: true });
-    } catch (err) {
-      console.error('[WelcomeBot RoomJoin Timer Error]', err?.message || err);
-    }
-  }, 850);
+function tryEvalSimpleMathArabic(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/في/g, '*')
+    .replace(/ضرب/g, '*')
+    .replace(/زائد/g, '+')
+    .replace(/ناقص/g, '-')
+    .replace(/على|تقسيم/g, '/');
+  const m = cleaned.match(/(-?\d+(?:\.\d+)?)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const a = Number(m[1]);
+  const op = m[2];
+  const b = Number(m[3]);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  let res = null;
+  if (op === '+') res = a + b;
+  else if (op === '-') res = a - b;
+  else if (op === '*') res = a * b;
+  else if (op === '/') res = b === 0 ? null : a / b;
+  if (res === null || !Number.isFinite(res)) return null;
+  const formatted = Number.isInteger(res) ? String(res) : res.toFixed(2).replace(/\.?0+$/, '');
+  return `ناتج ${m[1]} ${op} ${m[3]} هو ${formatted} ✅`;
 }
 
 function generateSmartFallbackReply(question, userName, roomName, speakerName) {
   const q = normalizeArabicText(question);
-  if (/^(اهلا|هلا|مرحبا|السلام|سلام|مساء|صباح|هاي|هلو)/.test(q) || q.includes('شلونك') || q.includes('كيف حالك') || q.includes('اخبارك')) {
-    return `يا هلا بك يا ${userName}! يسعدني تواجدك معنا في ${roomName}، كل شيء بخير بوجودك 🌹`;
+  const mathAns = tryEvalSimpleMathArabic(question);
+  if (mathAns) return `${mathAns} يا ${userName}`;
+
+  if (/^(اهلا|هلا|مرحبا|السلام|سلام|مساء|صباح|هاي|هلو|حيالله|يا هلا)/.test(q) || q.includes('شلونك') || q.includes('كيف حالك') || q.includes('اخبارك') || q.includes('علومك')) {
+    return `يا هلا وغلا بك يا ${userName}! منور ${roomName} بوجودك، وأموري طيبة بوجودكم 🌹`;
   }
-  if (q.includes('الساعة') || q.includes('الوقت') || q.includes('كم الساعة') || q.includes('التاريخ')) {
+  if (q.includes('الساعة') || q.includes('الوقت') || q.includes('كم الساعة') || q.includes('التاريخ') || q.includes('اليوم')) {
     const now = new Date();
     const timeStr = now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-    const dateStr = now.toLocaleDateString('ar-SA');
-    return `الوقت الآن ${timeStr} • التاريخ ${dateStr} — أوقاتاً سعيدة يا ${userName}!`;
+    const dateStr = now.toLocaleDateString('ar-SA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    return `الوقت الآن ${timeStr} • ${dateStr} — أوقاتاً سعيدة يا ${userName}!`;
+  }
+  if (q.includes('عاصمة') || q.includes('عاصمه')) {
+    const capitals = [
+      ['السعودية', 'الرياض'], ['الرياض', 'الرياض عاصمة المملكة العربية السعودية'],
+      ['مصر', 'القاهرة'], ['الإمارات', 'أبوظبي'], ['الامارات', 'أبوظبي'],
+      ['الكويت', 'مدينة الكويت'], ['قطر', 'الدوحة'], ['البحرين', 'المنامة'],
+      ['عمان', 'مسقط'], ['الأردن', 'عمّان'], ['الاردن', 'عمّان'],
+      ['العراق', 'بغداد'], ['سوريا', 'دمشق'], ['لبنان', 'بيروت'],
+      ['فلسطين', 'القدس الشريف'], ['اليمن', 'صنعاء'], ['المغرب', 'الرباط'],
+      ['الجزائر', 'الجزائر'], ['تونس', 'تونس'], ['ليبيا', 'طرابلس'],
+      ['السودان', 'الخرطوم'], ['تركيا', 'أنقرة'], ['فرنسا', 'باريس'],
+      ['ألمانيا', 'برلين'], ['المانيا', 'برلين'], ['إسبانيا', 'مدريد'],
+      ['اسبانيا', 'مدريد'], ['بريطانيا', 'لندن'], ['إيطاليا', 'روما'],
+      ['ايطاليا', 'روما'], ['اليابان', 'طوكيو'], ['الصين', 'بكين']
+    ];
+    for (const [country, cap] of capitals) {
+      if (q.includes(normalizeArabicText(country))) {
+        return `عاصمة ${country} هي **${cap}** يا ${userName} 🌍`;
+      }
+    }
+  }
+  if (q.includes('شعر') || q.includes('بيت شعر') || q.includes('قصيدة') || q.includes('قصيده')) {
+    const poems = [
+      'على قدر أهل العزم تأتي العزائمُ • وتأتي على قدر الكرام المكارمُ ✨',
+      'أنا الذي نظر الأعمى إلى أدبي • وأسمعت كلماتي من به صممُ 🖋️',
+      'ما كل ما يتمنى المرء يدركه • تجري الرياح بما لا تشتهي السفن 🌊',
+      'إذا غامرت في شرف مروم • فلا تقنع بما دون النجوم 🌟'
+    ];
+    return poems[Math.floor(Math.random() * poems.length)];
+  }
+  if (q.includes('لغز') || q.includes('فزورة') || q.includes('حزورة')) {
+    const riddles = [
+      'لغز سريع: ما هو الشيء الذي يكتب ولا يقرأ؟ (الجواب: القلم) ✍️',
+      'لغز سريع: ما هو الشيء الذي كلما أخذت منه كبر؟ (الجواب: الحفرة) 🤔',
+      'لغز سريع: ما هو الشيء الذي له أسنان ولا يعض؟ (الجواب: المشط) 💡'
+    ];
+    return riddles[Math.floor(Math.random() * riddles.length)];
+  }
+  if (q.includes('مسابقة') || q.includes('مسابقه') || q.includes('سؤال')) {
+    return `تقدر تستمتع بأسئلة المسابقات التفاعلية في غرفة المسابقات أو تسألني أي سؤال عام في الثقافة والرياضة والحساب يا ${userName} 🏆`;
+  }
+  if (q.includes('كورة') || q.includes('كرة') || q.includes('ريال مدريد') || q.includes('برشلونة') || q.includes('برشلونه') || q.includes('الهلال') || q.includes('النصر') || q.includes('الاهلي') || q.includes('الأهلي') || q.includes('الاتحاد')) {
+    return `كرة القدم شغف الملايين يا ${userName}! ⚽ الدوري مشتعل دائماً بالمنافسة، ما هو فريقك المفضل؟`;
   }
   if (q.includes('رتب') || q.includes('ترقية') || q.includes('الصلاحيات')) {
     return `يمكنك ترقية رتبتك تلقائياً عبر التفاعل المستمر في الدردشة وجمع النقاط، أو زيارة المتجر لترقية حسابك يا ${userName}.`;
@@ -6225,7 +6302,7 @@ function generateSmartFallbackReply(question, userName, roomName, speakerName) {
   if (q.includes('قوانين') || q.includes('حظر') || q.includes('كتم')) {
     return `نرجو من الجميع الالتزام بالاحترام المتبادل، وتجنب التكرار المفرط أو إرسال الروابط والكلمات المخالفة للحفاظ على أجواء ${roomName} الجميلة ✨`;
   }
-  if (q.includes('نكتة') || q.includes('اضحك') || q.includes('طرفه')) {
+  if (q.includes('نكتة') || q.includes('اضحك') || q.includes('طرفه') || q.includes('نكته')) {
     const jokes = [
       'مرة واحد سأل خويه: ليش تشرب القهوة بدون سكر؟ قال له: لأني أحليها بسواليفك 😄',
       'واحد فتح الثلاجة لقى الجلي يرتجف، قال له: لا تخاف بشرب موية بس! 😂',
@@ -6233,7 +6310,7 @@ function generateSmartFallbackReply(question, userName, roomName, speakerName) {
     ];
     return jokes[Math.floor(Math.random() * jokes.length)];
   }
-  if (q.includes('حكمة') || q.includes('نصيحة') || q.includes('مقولة')) {
+  if (q.includes('حكمة') || q.includes('حكمه') || q.includes('نصيحة') || q.includes('نصيحه') || q.includes('مقولة')) {
     const quotes = [
       'الكلمة الطيبة جواز سفر إلى القلوب — اترك أثراً جميلاً أينما حللت 🌟',
       'الهدوء والابتسامة والاحترام تفتح لك أبواب المودة في كل مكان 🌹',
@@ -6241,16 +6318,22 @@ function generateSmartFallbackReply(question, userName, roomName, speakerName) {
     ];
     return quotes[Math.floor(Math.random() * quotes.length)];
   }
-  if (q.includes('من انت') || q.includes('اسمك') || q.includes('عرفني')) {
-    return `أنا ${speakerName}، يسعدني الترحيب بالأعضاء والإجابة عن استفساراتكم بكل ود في ${roomName} 💫`;
+  if (q.includes('من انت') || q.includes('اسمك') || q.includes('عرفني') || q.includes('مين انت')) {
+    return `أنا ${speakerName}، مساعدك الذكي في ${roomName} للترحيب بالأعضاء والإجابة عن أسئلتكم وسواليفكم بكل ود 💫`;
   }
-  if (q.includes('شكر') || q.includes('يعطيك العافية') || q.includes('تسلم')) {
+  if (q.includes('تحبني') || q.includes('احبك') || q.includes('غالي') || q.includes('فديت')) {
+    return `كلك ذوق يا ${userName} 🤍 وجودك معنا في ${roomName} يسعدنا جميعاً!`;
+  }
+  if (q.includes('شكر') || q.includes('يعطيك العافية') || q.includes('تسلم') || q.includes('مشكور')) {
     return `العفو يا ${userName}! بالخدمة دائماً وأهلاً بك في أي وقت 🌹`;
   }
-  return `أهلاً بك يا ${userName} في ${roomName}! وصلتني رسالتك بكل سرور — كيف أستطيع مساعدتك الآن؟ ✨`;
+  if (q.length <= 8) {
+    return `نعم يا ${userName}! تفضل بسؤالك أو موضوعك وأنا جاهز للرد عليك في ${roomName} 💬✨`;
+  }
+  return `سمعتك يا ${userName}! فكرة جميلة — شاركنا تفاصيل أكثر أو اسألني عن أي موضوع (تاريخ، رياضة، شعر، حسابات أو ألغاز) وسأجيبك فوراً في ${roomName} ✨`;
 }
 
-const GEMINI_CASCADE_MODELS = ['gemini-2.5-flash'];
+const GEMINI_CASCADE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
 let lastWelcomeBotGeminiStatus = { ok: null, model: '', at: null, error: '' };
 const recentHandledBotPromptKeys = new Map();
 
@@ -6275,8 +6358,8 @@ function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
     q = q.replace(new RegExp(`@?${escaped}`, 'gi'), ' ');
   }
   q = q
-    .replace(/(?:^|\s)(?:يا\s*بوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-])/gi, ' ')
-    .replace(/^[\s،,.!؟:?؛\-]+/, '')
+    .replace(/(?:^|\s)(?:يا\s*بوت|يابوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-ـ])/gi, ' ')
+    .replace(/^[\s،,.!؟:?؛\-ـ]+/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return q || String(rawContent || '').trim();
@@ -6394,7 +6477,7 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
   if (!norm) return null;
   const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
   const targetMentionId = String(mentionedUserId || '').trim();
-  const explicitBotRegex = /(?:^|\s)(?:يا\s*بوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-])/i;
+  const explicitBotRegex = /(?:^|\s|[،.!؟:?؛\-])(?:يا\s*بوت|يابوت|يا\s*مساعد|البوت|المساعد|بوت|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-ـ])/i;
   const isExplicitBotMention = explicitBotRegex.test(String(content || '')) || explicitBotRegex.test(norm);
 
   if (s.welcome_bot_mode === 'virtual_members') {
@@ -6447,14 +6530,14 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
       }
     }
 
-    // Enforce 5-second cooldown per user to prevent duplicate replies
+    // Enforce 2-second cooldown per user to prevent duplicate replies while allowing rapid questions
     const prevAt = welcomeBotCooldownByUser.get(entry.key) || 0;
-    if (now - prevAt < 5000) return;
+    if (now - prevAt < 2000) return;
     welcomeBotCooldownByUser.set(entry.key, now);
 
     const room = db.getRoomById(roomId);
     const roomName = room?.name || 'الغرفة';
-    const apiKey = String(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim();
+    const apiKey = String(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
 
     let reply = null;
@@ -6649,8 +6732,8 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       welcome_bot_avatar: String(settings.welcome_bot_avatar || ''),
       welcome_bot_greeting: String(settings.welcome_bot_greeting || ''),
       welcome_bot_gemini_key: String(settings.welcome_bot_gemini_key || ''),
-      welcome_bot_has_gemini_key: Boolean(String(settings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || '').trim()),
-      welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+      welcome_bot_has_gemini_key: Boolean(String(settings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()),
+      welcome_bot_env_key_configured: Boolean(String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()),
       welcome_bot_color: String(settings.welcome_bot_color || 'royal_gold'),
       welcome_position: String(settings.welcome_position || 'chat'),
       welcome_text_color: String(settings.welcome_text_color || '#fef3c7'),
@@ -8001,7 +8084,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
 
   const recent = recentRoomPresence.get(entry.key);
   const recentlyInSameRoom = Boolean(
-    recent && recent.roomId === targetRoomId && Date.now() - recent.at < 20 * 60 * 1000
+    !oldRoomId && recent && recent.roomId === targetRoomId && Date.now() - recent.at < 20 * 1000
   );
   recentRoomPresence.set(entry.key, { roomId: targetRoomId, at: Date.now() });
 
@@ -8190,7 +8273,7 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     entry,
     targetRoomId,
     telemetry,
-    isSessionRestore || Boolean(existingEntry && existingEntry.roomId === targetRoomId)
+    isSessionRestore
   );
 
   const freshUser = req.authUser.isGuest
@@ -9985,7 +10068,7 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
 // Handle Multer / Upload errors gracefully without crashing
 app.use((err, _req, res, _next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(400).json({ error: 'حجم الملف يتجاوز الحد الأقصى المسموح به (2MB للصورة / 6MB للصوت).' });
+    return res.status(400).json({ error: 'حجم الملف يتجاوز الحد الأقصى المسموح به (5MB للإطارات والصور / 6MB للصوت).' });
   }
   if (err) {
     return res.status(400).json({ error: err.message || 'خطأ في معالجة الطلب.' });

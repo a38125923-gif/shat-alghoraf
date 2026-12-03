@@ -2165,7 +2165,7 @@
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       html = html.replace(
         new RegExp(escapedCode, 'g'),
-        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+        `<img src="${escapeHtml(e.image_url)}" class="inline-custom-emoji" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
       );
     }
     return html;
@@ -5325,11 +5325,6 @@
             </div>
             <input type="file" id="quOwnerCoverFile" accept="image/*" class="sr-file-input" />
           ` : ''}
-          <div class="profile-cover-stats-bar">
-            <span class="hero-stat-pill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="quVisitorsCountVal">${Number(u.visitorsCount || 0)}</strong> <small>الزوار</small></span>
-            ${allowProfRating && isReg ? `<span class="hero-stat-pill" title="النجوم والتقييم"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> <strong id="quRatingAvg">${avgRating}</strong> <small>التقييم</small></span>` : ''}
-            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn${isLikedByMe ? ' is-liked' : ''}" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-heart"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
-          </div>
         </div>
 
         <div class="profile-centered-identity">
@@ -5355,6 +5350,11 @@
           <div class="profile-role-subtitle" id="quHeaderRoleSub">${isTargetOwnerGalaxy ? '<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مؤسس ومالك الشات</span> ' : ''}${escapeHtml(getRank(u.role).label)} • المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)} ${u.vipFamily ? `• <i class="fa-solid fa-crown"></i> ${escapeHtml(u.vipFamily)}` : ''}</div>
           ${u.statusText ? `<div class="profile-status-pill"><i class="fa-solid fa-circle-dot"></i> ${escapeHtml(u.statusText)}</div>` : ''}
           ${u.bio ? `<p class="profile-bio-line">${escapeHtml(u.bio)}</p>` : ''}
+          <div class="profile-cover-stats-bar qu-profile-stats-row">
+            <span class="hero-stat-pill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="quVisitorsCountVal">${Number(u.visitorsCount || 0)}</strong> <small>الزوار</small></span>
+            ${allowProfRating && isReg ? `<span class="hero-stat-pill" title="النجوم والتقييم"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> <strong id="quRatingAvg">${avgRating}</strong> <small>التقييم</small></span>` : ''}
+            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn${isLikedByMe ? ' is-liked' : ''}" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-heart"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
+          </div>
           ${hasMusic ? `
             <div class="profile-mini-music-bar">
               <button type="button" class="mini-music-play-btn" id="quMusicToggleBtn" title="تشغيل/إيقاف موسيقى البروفايل"><i class="fa-solid fa-play"></i></button>
@@ -5504,6 +5504,8 @@
       </div>
     `;
 
+    let userToggledLikeLocally = false;
+
     if (isReg && !isMe && !isSelfPreview) {
       api('/api/profile/interact', {
         method: 'POST',
@@ -5512,12 +5514,16 @@
         const upd = visitRes?.user || visitRes?.target;
         if (!upd) return;
         u.visitorsCount = upd.visitorsCount;
-        u.likesCount = upd.likesCount;
-        u.likedBy = upd.likedBy || u.likedBy;
         u.ratingSum = upd.ratingSum;
         u.ratingCount = upd.ratingCount;
         if ($('quVisitorsCountVal')) $('quVisitorsCountVal').textContent = String(upd.visitorsCount || 0);
-        if ($('quLikesCount')) $('quLikesCount').textContent = String(upd.likesCount || 0);
+        if (!userToggledLikeLocally) {
+          u.likesCount = upd.likesCount;
+          u.likedBy = upd.likedBy || u.likedBy;
+          if ($('quLikesCount')) $('quLikesCount').textContent = String(upd.likesCount || 0);
+          const likedNow = Boolean(state.user?.key && Array.isArray(u.likedBy) && u.likedBy.includes(state.user.key));
+          $('quLikeBtn')?.classList.toggle('is-liked', likedNow);
+        }
         if ($('quRatingAvg')) {
           $('quRatingAvg').textContent = upd.ratingCount > 0 ? (Number(upd.ratingSum || 0) / Number(upd.ratingCount)).toFixed(1) : '5.0';
         }
@@ -5571,8 +5577,8 @@
     });
 
     $('quLikeBtn')?.addEventListener('click', async () => {
+      const btn = $('quLikeBtn');
       if (isSelfPreview) {
-        const btn = $('quLikeBtn');
         const likesEl = $('quLikesCount');
         const nextLiked = !btn?.classList.contains('is-liked');
         btn?.classList.toggle('is-liked', nextLiked);
@@ -5587,6 +5593,9 @@
         showToast('الإعجاب متاح للأعضاء المسجلين فقط.', true);
         return;
       }
+      if (btn?.dataset.busy === '1') return;
+      userToggledLikeLocally = true;
+      if (btn) btn.dataset.busy = '1';
       try {
         const res = await api('/api/profile/interact', { method: 'POST', body: { targetKey: u.key, like: true } });
         const upd = res?.user || res?.target;
@@ -5607,6 +5616,8 @@
         showToast(nowLiked ? '❤️ تم تسجيل إعجابك بالملف!' : 'تم إلغاء الإعجاب بالملف.');
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        if (btn) btn.dataset.busy = '0';
       }
     });
 
@@ -7952,11 +7963,17 @@
   // SLIDE-OVER DRAWER: WALL (REACTIONS, COMMENTS, GOLD INVITES), ROOMS & PM
   // ==========================================
   function closeSlideSheetDrawer() {
-    $('slideSheetDrawer')?.classList.remove('open');
+    $('slideSheetDrawer')?.classList.remove('open', 'is-pm-popup');
     state.activeSlideDrawer = null;
   }
 
   async function openSlideSheetDrawer(mode, targetArg = null) {
+    const prevPmTargetKey = state.activeSlidePmTarget?.key || null;
+    const prevPmDraft = (mode === 'pm' && targetArg && prevPmTargetKey === targetArg.key)
+      ? ($('pmComposeInput')?.value || '')
+      : '';
+    const wasPmFocused = mode === 'pm' && document.activeElement?.id === 'pmComposeInput';
+
     state.activeSlideDrawer = mode;
     state.activeSlidePmTarget = mode === 'pm' ? targetArg : null;
     $('usersSidePanel')?.classList.remove('open');
@@ -7965,6 +7982,7 @@
     const bodyEl = $('slideSheetBody');
     if (!drawer || !bodyEl) return;
 
+    drawer.classList.toggle('is-pm-popup', mode === 'pm');
     drawer.classList.add('open');
 
     if (mode === 'rooms') {
@@ -8056,7 +8074,7 @@
           .reverse();
         bodyEl.innerHTML = `
           <button type="button" id="backToPmListBtn" class="btn-secondary btn-xs" style="align-self:flex-start;"><i class="fa-solid fa-arrow-right"></i> جميع المحادثات</button>
-          <div style="display:flex;flex-direction:column;gap:6px;flex:1;overflow-y:auto;">
+          <div id="pmThreadMessagesBox" style="display:flex;flex-direction:column;gap:6px;flex:1;overflow-y:auto;">
             ${thread.map((m) => `
               <div class="admin-list-card" style="background:${m.from_key === state.user.key ? 'rgba(245,158,11,0.16)' : 'rgba(30,41,59,0.85)'};border-color:${m.from_key === state.user.key ? 'rgba(245,158,11,0.38)' : 'rgba(148,163,184,0.2)'};color:#f8fafc;">
                 <div><strong>${escapeHtml(m.from_name)}:</strong> ${escapeHtml(m.content)}</div>
@@ -8069,14 +8087,25 @@
             <button type="button" id="pmComposeSendBtn" class="btn-primary btn-xs">إرسال</button>
           </div>
         `;
+        const pmThreadBox = $('pmThreadMessagesBox');
+        if (pmThreadBox) pmThreadBox.scrollTop = pmThreadBox.scrollHeight;
+        const pmInp = $('pmComposeInput');
+        if (pmInp && prevPmDraft) {
+          pmInp.value = prevPmDraft;
+        }
+        if (pmInp && wasPmFocused) {
+          pmInp.focus();
+        }
         $('backToPmListBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm', null));
         const submitPm = async () => {
           if (isPmLockedForMe()) {
             showToast('الرسائل الخاصة مقفلة مؤقتاً للجميع من قبل المالك.', true);
             return;
           }
-          const val = $('pmComposeInput')?.value.trim();
+          const inpEl = $('pmComposeInput');
+          const val = inpEl?.value.trim();
           if (!val) return;
+          if (inpEl) inpEl.value = '';
           try {
             const res = await api('/api/pm/send', {
               method: 'POST',
@@ -8087,6 +8116,7 @@
             }
             openSlideSheetDrawer('pm', targetArg);
           } catch (err) {
+            if (inpEl && !inpEl.value) inpEl.value = val;
             showToast(err.message, true);
           }
         };
@@ -9309,7 +9339,7 @@
       `).join('');
       const customGifHtml = animatedCustom.map((e) => `
         <button type="button" class="emoji-pick-btn sticker-gif-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}">
-          <img src="${escapeHtml(e.image_url)}" decoding="async" alt="${escapeHtml(e.code)}" />
+          <img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" />
         </button>
       `).join('');
       grid.innerHTML = builtinHtml + customGifHtml;
@@ -9343,7 +9373,7 @@
 
     if (tab === 'custom') {
       grid.innerHTML = state.emojis.length
-        ? state.emojis.map((e) => `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}"><img src="${escapeHtml(e.image_url)}" decoding="async" alt="${escapeHtml(e.code)}" /></button>`).join('')
+        ? state.emojis.map((e) => `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}"><img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" /></button>`).join('')
         : '<div class="muted" style="grid-column:1/-1;text-align:center;">لا توجد ملصقات مخصصة.</div>';
     } else {
       const list = EMOJI_CATEGORIES[tab] || EMOJI_CATEGORIES.faces;
@@ -9482,6 +9512,21 @@
     });
     $('closeUsersSideBtn')?.addEventListener('click', () => $('usersSidePanel')?.classList.remove('open'));
     $('closeSlideSheetBtn')?.addEventListener('click', closeSlideSheetDrawer);
+    document.addEventListener('click', (e) => {
+      if (state.activeSlideDrawer !== 'pm') return;
+      const drawer = $('slideSheetDrawer');
+      if (!drawer || !drawer.classList.contains('open')) return;
+      const t = e.target;
+      if (
+        drawer.contains(t) ||
+        t.closest('#topPmBtn, #quPmBtn, #quickUserModal, .compact-pm-alert-card, .pm-conv-card, #backToPmListBtn, #pmComposeSendBtn')
+      ) {
+        return;
+      }
+      if (t.closest('#messagesContainer, #chatStage, .chat-stage, .chat-composer-bar, #topHeaderBar, .top-header-bar')) {
+        closeSlideSheetDrawer();
+      }
+    });
     $('footerWallBtn')?.addEventListener('click', () => openSlideSheetDrawer('wall'));
     $('quickImageUploadBtn')?.addEventListener('click', () => $('chatImageFileInput')?.click());
     $('quickTextStyleBtn')?.addEventListener('click', () => {
@@ -10323,7 +10368,7 @@
         return window.AsilMediaResizer.isGifFile(file);
       }
       if (!file) return false;
-      return String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
+      return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
     }
 
     async function processAppImageFile(file, preset = 'chat_image') {
@@ -10331,14 +10376,17 @@
       if (window.AsilMediaResizer?.processImage) {
         return window.AsilMediaResizer.processImage(file, preset);
       }
+      if (preset === 'frame' && file.size > 5 * 1024 * 1024) {
+        throw new Error('حجم الإطار يجب ألا يتجاوز 5 ميجابايت.');
+      }
       const isGif = await isGifUploadFile(file);
       const gifCap = preset === 'frame'
-        ? Math.round(2.5 * 1024 * 1024)
-        : (preset === 'emoji' ? Math.round(1.8 * 1024 * 1024) : 700 * 1024);
+        ? 5 * 1024 * 1024
+        : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
       if (isGif && file.size > gifCap) {
         throw new Error(
           preset === 'frame'
-            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
+            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 5 ميجابايت.'
             : 'حجم الصورة المتحركة يجب ألا يتجاوز الحد المسموح.'
         );
       }

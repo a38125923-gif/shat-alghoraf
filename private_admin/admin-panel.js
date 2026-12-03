@@ -101,6 +101,7 @@
       title: 'الأعضاء والمظهر والبث',
       icon: 'fa-solid fa-users-gear',
       items: [
+        { tab: 'room_typography', label: 'الترحيب وخطوط الغرفة', icon: 'fa-solid fa-palette', keywords: 'ترحيب خط خطوط لون موضع أعلى أسفل رسالة غرف' },
         { tab: 'members_control', label: 'الأعضاء والمظهر والبث', icon: 'fa-solid fa-users-gear', keywords: 'أعضاء كاشف هوية بنك روبي مظهر راديو مؤثرات أخبار فيسات ايموجي بث عاجل مطر ذهبي' },
         { tab: 'scheduled_messages', label: 'الرسائل المجدولة', icon: 'fa-solid fa-clock-rotate-left', keywords: 'مجدولة دورية تنبيهات رسائل تلقائية تكرار إعلان' }
       ]
@@ -499,13 +500,15 @@
         const res = await window.AsilMediaResizer.processImage(file, preset);
         return { file: res.file || file, isGif: Boolean(res.isGif), isAnimated: Boolean(res.isAnimated || res.isGif), mimeType: res.mimeType || '' };
       }
-      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(file.name || '');
-      const gifCap = preset === 'frame' ? Math.round(2.5 * 1024 * 1024) : (preset === 'emoji' ? Math.round(1.8 * 1024 * 1024) : 700 * 1024);
+      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
+      const gifCap = preset === 'frame' ? 5 * 1024 * 1024 : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
       if (isGif && file.size > gifCap) {
         throw new Error(
           preset === 'frame'
-            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 2.5 ميجابايت.'
-            : 'حجم صورة GIF المتحركة كبير جداً.'
+            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 5 ميجابايت.'
+            : preset === 'emoji'
+              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 4 ميجابايت.'
+              : 'حجم الصورة المتحركة يجب ألا يتجاوز 2.5 ميجابايت.'
         );
       }
       return { file, isGif, isAnimated: isGif, mimeType: file.type || '' };
@@ -599,7 +602,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'live_rooms_monitor', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
+      return ['ranks_matrix', 'protection', 'live_rooms_monitor', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -827,6 +830,7 @@
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
       if (tab === 'ads_manager') return renderAdsManagerTab(body, ov, suite, isOwner);
       if (tab === 'members_control') return renderMembersControlTab(body, ov, suite, isOwner);
+      if (tab === 'room_typography') return renderRoomTypographyTab(body, ov, suite, isOwner);
       if (tab === 'bans_mutes') return renderBansMutesTab(body, ov, suite, isOwner);
       if (tab === 'audit_log') return renderAuditLogTab(body, ov, suite, isOwner);
       if (tab === 'owner_tools') return renderOwnerToolsTab(body, ov, suite, isOwner);
@@ -1571,11 +1575,11 @@
                 <option value="permanent">دائم</option>
                 <option value="monthly">شهري (30 يوماً)</option>
               </select>
-              <input type="text" id="sfImgUrl" placeholder="رابط صورة الإطار (PNG / SVG / GIF) أو ارفع من الجوال" style="grid-column:1 / -1;" />
+              <input type="text" id="sfImgUrl" placeholder="رابط صورة الإطار (PNG / SVG / GIF / WebP حتى 5MB) أو ارفع من الجوال" style="grid-column:1 / -1;" />
             </div>
             <div class="inline-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
               <img id="sfFramePreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" class="hidden" style="width:42px;height:42px;object-fit:contain;border-radius:50%;border:1px solid rgba(251,191,36,0.45);background:rgba(15,23,42,0.8);" alt="" />
-              <label for="sfImgFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-mobile-screen-button"></i> رفع إطار من الجوال (PNG / SVG / GIF)</label>
+              <label for="sfImgFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-mobile-screen-button"></i> رفع إطار من الجوال (حتى 5MB)</label>
               <input type="file" id="sfImgFile" accept="image/png,image/svg+xml,image/gif,image/webp,image/*" style="display:none;" />
               <span id="sfFileNameLbl" class="muted" style="font-size:11px;"></span>
               <button type="button" id="sfAddFrameBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ الإطار 💾</button>
@@ -2245,6 +2249,199 @@
           savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
         }
         runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات البوت الترحيبي بنجاح!', targetRefreshTab, targetRefreshSub);
+      });
+    }
+
+    function renderRoomTypographyTab(body, ov, suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">هذا القسم مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
+        return;
+      }
+      const s = ov?.settings || {};
+      const wTextCol = /^#[0-9a-fA-F]{3,8}$/.test(String(s.welcome_text_color || '').trim()) ? String(s.welcome_text_color).trim() : '#fef3c7';
+      const wBgCol = /^#[0-9a-fA-F]{3,8}$/.test(String(s.welcome_bg_color || '').trim()) ? String(s.welcome_bg_color).trim() : '#0f2342';
+      const wPos = ['top', 'bottom', 'chat'].includes(String(s.welcome_position || '')) ? String(s.welcome_position) : 'chat';
+      const wBorder = ['normal', 'gold', 'animated'].includes(String(s.welcome_border_style || '')) ? String(s.welcome_border_style) : 'gold';
+      const wSize = ['small', 'medium', 'large'].includes(String(s.welcome_font_size || '')) ? String(s.welcome_font_size) : 'medium';
+      const defFont = String(s.default_msg_font_family || 'Cairo');
+      const defSize = Math.max(12, Math.min(20, Number(s.default_msg_font_size) || 14));
+      const defStyle = String(s.default_msg_font_style || 'Normal');
+      const defColor = /^#[0-9a-fA-F]{3,8}$/.test(String(s.default_msg_text_color || '').trim()) ? String(s.default_msg_text_color).trim() : '';
+
+      body.innerHTML = `
+        <div class="owner-suite-section" style="border-color:rgba(245,158,11,0.42);">
+          <h4><i class="fa-solid fa-door-open" style="color:#F59E0B;"></i> تحكم المالك في مكان وشكل وحجم ولون رسالة الترحيب داخل الغرف</h4>
+          <div style="margin-bottom:10px;">
+            <label class="muted">نص رسالة الترحيب داخل الغرف (يدعم [الاسم] و [الغرفة])</label>
+            <input type="text" id="rtWelcomeMessage" value="${escapeHtml(s.welcome_bot_greeting || s.welcome_message || 'أهلاً وسهلاً بك يا [الاسم] في [الغرفة]! نورتنا ويسعدنا تواجدك معنا 🌹')}" maxlength="400" />
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="muted">مكان الظهور داخل الغرفة</label>
+              <select id="rtWelcomePosition">
+                <option value="chat" ${wPos === 'chat' ? 'selected' : ''}>💬 رسالة ترحيبية داخل محادثة الغرفة</option>
+                <option value="top" ${wPos === 'top' ? 'selected' : ''}>📌 شريط ثابت في أعلى الغرفة</option>
+                <option value="bottom" ${wPos === 'bottom' ? 'selected' : ''}>⬇️ شريط ثابت في أسفل الغرفة فوق مربع الكتابة</option>
+              </select>
+            </div>
+            <div>
+              <label class="muted">نمط الإطار</label>
+              <select id="rtWelcomeBorderStyle">
+                <option value="normal" ${wBorder === 'normal' ? 'selected' : ''}>إطار عادي</option>
+                <option value="gold" ${wBorder === 'gold' ? 'selected' : ''}>إطار ذهبي ملكي</option>
+                <option value="animated" ${wBorder === 'animated' ? 'selected' : ''}>إطار متحرك مضيء</option>
+              </select>
+            </div>
+            <div>
+              <label class="muted">حجم خط الترحيب</label>
+              <select id="rtWelcomeFontSize">
+                <option value="small" ${wSize === 'small' ? 'selected' : ''}>صغير</option>
+                <option value="medium" ${wSize === 'medium' ? 'selected' : ''}>متوسط</option>
+                <option value="large" ${wSize === 'large' ? 'selected' : ''}>كبير</option>
+              </select>
+            </div>
+            <div class="form-grid-2">
+              <div><label class="muted">لون نص الترحيب</label><input type="color" id="rtWelcomeTextColor" value="${escapeHtml(wTextCol)}" /></div>
+              <div><label class="muted">لون خلفية الترحيب</label><input type="color" id="rtWelcomeBgColor" value="${escapeHtml(wBgCol)}" /></div>
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <label class="muted">معاينة مباشرة لشكل الترحيب:</label>
+            <div id="rtWelcomeLivePreview" style="margin-top:4px;padding:10px 14px;border-radius:12px;transition:all .2s ease;"></div>
+          </div>
+        </div>
+
+        <div class="owner-suite-section" style="margin-top:12px;border-color:rgba(56,189,248,0.42);">
+          <h4><i class="fa-solid fa-font" style="color:#38bdf8;"></i> تحكم المالك في خط ولون وحجم رسائل الأعضاء الافتراضي داخل الغرف</h4>
+          <p class="muted" style="font-size:12px;margin-bottom:8px;">يُطبّق فوراً على رسائل الأعضاء داخل الغرف مع احترام التخصيص الفردي لمن غيّر خطه بنفسه.</p>
+          <div class="form-grid-2">
+            <div>
+              <label class="muted">نوع الخط العربي الافتراضي</label>
+              <select id="rtDefMsgFontFamily">
+                ${ARABIC_MSG_FONT_OPTIONS.map((f) => `<option value="${escapeHtml(f.id)}" ${defFont === f.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="muted">حجم الخط الافتراضي (px)</label>
+              <input type="number" id="rtDefMsgFontSize" value="${defSize}" min="12" max="20" />
+            </div>
+            <div>
+              <label class="muted">نمط الخط (Bold / Italic)</label>
+              <select id="rtDefMsgFontStyle">
+                <option value="Normal" ${defStyle === 'Normal' ? 'selected' : ''}>عادي (Normal)</option>
+                <option value="Bold" ${defStyle === 'Bold' ? 'selected' : ''}>عريض (Bold)</option>
+                <option value="Italic" ${defStyle === 'Italic' ? 'selected' : ''}>مائل (Italic)</option>
+                <option value="BoldItalic" ${defStyle === 'BoldItalic' ? 'selected' : ''}>عريض ومائل</option>
+              </select>
+            </div>
+            <div>
+              <label class="muted">لون خط الرسائل الافتراضي <span id="rtDefMsgColorModeLbl" style="color:#38bdf8;font-weight:700;">(${defColor ? escapeHtml(defColor) : 'تلقائي متباين'})</span></label>
+              <div class="inline-row" style="gap:6px;align-items:center;">
+                <input type="color" id="rtDefMsgTextColor" value="${escapeHtml(defColor || '#f1f5f9')}" data-custom-active="${defColor ? '1' : '0'}" style="flex:1;" />
+                <button type="button" id="rtDefMsgAutoColorBtn" class="btn-secondary btn-xs">تلقائي</button>
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <label class="muted">معاينة مباشرة لرسالة عضو داخل الغرفة:</label>
+            <div id="rtMsgLivePreview" style="margin-top:4px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.28);"></div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="rtSaveAllBtn" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق إعدادات الترحيب والخطوط في Firebase</button>
+        </div>
+      `;
+
+      const updateLivePreviews = () => {
+        const wPv = $('rtWelcomeLivePreview');
+        if (wPv) {
+          const msgTxt = String($('rtWelcomeMessage')?.value || 'أهلاً وسهلاً بك معنا في الغرفة 🌹')
+            .replace(/\[الاسم\]/g, state.user?.name || 'أحمد')
+            .replace(/\[الغرفة\]/g, 'الغرفة العامة');
+          const bg = $('rtWelcomeBgColor')?.value || '#0f2342';
+          const tc = $('rtWelcomeTextColor')?.value || '#fef3c7';
+          const bdr = $('rtWelcomeBorderStyle')?.value || 'gold';
+          const sz = $('rtWelcomeFontSize')?.value || 'medium';
+          const pos = $('rtWelcomePosition')?.value || 'chat';
+          const fontPx = sz === 'small' ? '12px' : sz === 'large' ? '16px' : '14px';
+          const borderCss = bdr === 'gold'
+            ? '1.5px solid #f59e0b;box-shadow:0 0 14px rgba(245,158,11,0.3);'
+            : bdr === 'animated'
+              ? '2px solid #38bdf8;box-shadow:0 0 18px rgba(56,189,248,0.4);'
+              : '1px solid rgba(148,163,184,0.35);';
+          const posBadge = pos === 'top' ? '📌 أعلى الغرفة' : pos === 'bottom' ? '⬇️ أسفل الغرفة' : '💬 داخل المحادثة';
+          wPv.style.cssText = `margin-top:4px;padding:10px 14px;border-radius:12px;background:${bg};color:${tc};font-size:${fontPx};font-weight:700;${borderCss}`;
+          wPv.innerHTML = `<span style="opacity:0.78;font-size:11px;margin-left:8px;">[${posBadge}]</span> ✨ ${escapeHtml(msgTxt)}`;
+        }
+        const mPv = $('rtMsgLivePreview');
+        if (mPv) {
+          const ff = $('rtDefMsgFontFamily')?.value || 'Cairo';
+          const fs = Math.max(12, Math.min(20, Number($('rtDefMsgFontSize')?.value) || 14));
+          const fst = $('rtDefMsgFontStyle')?.value || 'Normal';
+          const customActive = $('rtDefMsgTextColor')?.dataset.customActive === '1';
+          const col = customActive ? ($('rtDefMsgTextColor')?.value || '#f1f5f9') : '#f1f5f9';
+          const fw = (fst === 'Bold' || fst === 'BoldItalic') ? '800' : '500';
+          const fi = (fst === 'Italic' || fst === 'BoldItalic') ? 'italic' : 'normal';
+          mPv.style.cssText = `margin-top:4px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,0.78);border:1px solid rgba(148,163,184,0.28);font-family:'${ff}','Cairo',sans-serif;font-size:${fs}px;font-weight:${fw};font-style:${fi};color:${col};`;
+          mPv.textContent = 'أهلاً بالجميع في شات العرب الأصيل! هذه معاينة لرسائل الأعضاء داخل الغرف.';
+        }
+      };
+
+      ['rtWelcomeMessage', 'rtWelcomePosition', 'rtWelcomeBorderStyle', 'rtWelcomeFontSize', 'rtWelcomeTextColor', 'rtWelcomeBgColor', 'rtDefMsgFontFamily', 'rtDefMsgFontSize', 'rtDefMsgFontStyle'].forEach((id) => {
+        $(id)?.addEventListener('input', updateLivePreviews);
+        $(id)?.addEventListener('change', updateLivePreviews);
+      });
+      $('rtDefMsgTextColor')?.addEventListener('input', (e) => {
+        e.target.dataset.customActive = '1';
+        if ($('rtDefMsgColorModeLbl')) $('rtDefMsgColorModeLbl').textContent = `(${e.target.value})`;
+        updateLivePreviews();
+      });
+      $('rtDefMsgAutoColorBtn')?.addEventListener('click', () => {
+        if ($('rtDefMsgTextColor')) $('rtDefMsgTextColor').dataset.customActive = '0';
+        if ($('rtDefMsgColorModeLbl')) $('rtDefMsgColorModeLbl').textContent = '(تلقائي متباين)';
+        updateLivePreviews();
+      });
+      updateLivePreviews();
+
+      $('rtSaveAllBtn')?.addEventListener('click', async () => {
+        const btn = $('rtSaveAllBtn');
+        const prevHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ في Firebase...';
+        }
+        try {
+          const welcomeTxt = String($('rtWelcomeMessage')?.value || '').trim();
+          const bodyPayload = {
+            welcome_message: welcomeTxt,
+            welcome_bot_greeting: welcomeTxt,
+            welcome_position: $('rtWelcomePosition')?.value || 'chat',
+            welcome_border_style: $('rtWelcomeBorderStyle')?.value || 'gold',
+            welcome_font_size: $('rtWelcomeFontSize')?.value || 'medium',
+            welcome_text_color: $('rtWelcomeTextColor')?.value || '#fef3c7',
+            welcome_bg_color: $('rtWelcomeBgColor')?.value || '#0f2342',
+            default_msg_font_family: $('rtDefMsgFontFamily')?.value || 'Cairo',
+            default_msg_font_size: Math.max(12, Math.min(20, Number($('rtDefMsgFontSize')?.value) || 14)),
+            default_msg_font_style: $('rtDefMsgFontStyle')?.value || 'Normal',
+            default_msg_text_color: $('rtDefMsgTextColor')?.dataset.customActive === '1'
+              ? ($('rtDefMsgTextColor')?.value || '')
+              : ''
+          };
+          const res = await api('/api/admin/settings', { method: 'PUT', body: bodyPayload });
+          if (res?.settings && typeof rawCtx.applySiteSettings === 'function') {
+            rawCtx.applySiteSettings(res.settings);
+          }
+          showToast('تم حفظ وتطبيق إعدادات الترحيب وخطوط الغرفة في Firebase فوراً!');
+          await refreshPanel('room_typography');
+        } catch (err) {
+          showToast(err.message || 'تعذر حفظ الإعدادات.', true);
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml || 'حفظ';
+          }
+        }
       });
     }
 
