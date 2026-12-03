@@ -2131,7 +2131,7 @@ function attachRealtimeListeners() {
     fsListen('admin_secrets', (changes) => {
       for (const ch of changes) {
         if (ch.id === 'bots' && ch.type !== 'removed' && ch.data) {
-          store.siteSettings.welcome_bot_gemini_key = String(ch.data.welcome_bot_gemini_key || '');
+          store.siteSettings.welcome_bot_gemini_key = String(ch.data.welcome_bot_gemini_key || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
         }
       }
     })
@@ -2596,7 +2596,7 @@ async function init(eventHooks = {}) {
 
     for (const sDoc of adminSecretsDocs || []) {
       if (sDoc.id === 'bots' && sDoc.data && String(sDoc.data.welcome_bot_gemini_key || '').trim()) {
-        store.siteSettings.welcome_bot_gemini_key = String(sDoc.data.welcome_bot_gemini_key).trim();
+        store.siteSettings.welcome_bot_gemini_key = String(sDoc.data.welcome_bot_gemini_key).replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
       }
     }
     if (shouldStripKeyFromPublicSiteDoc && store.siteSettings.welcome_bot_gemini_key) {
@@ -3781,7 +3781,7 @@ function updateSiteSettings(patch = {}) {
         : String(cur.welcome_bot_greeting || DEFAULT_SITE_SETTINGS.welcome_bot_greeting),
     welcome_bot_gemini_key:
       patch.welcome_bot_gemini_key !== undefined
-        ? String(patch.welcome_bot_gemini_key).trim().slice(0, 200)
+        ? String(patch.welcome_bot_gemini_key).replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '').slice(0, 200)
         : String(cur.welcome_bot_gemini_key || ''),
     welcome_bot_color: (() => {
       const allowed = ['royal_gold', 'sky_blue', 'emerald_green', 'ruby_red', 'royal_purple'];

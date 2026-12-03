@@ -2107,8 +2107,10 @@
             avatar: String(wb.welcome_bot_avatar || ''),
             greeting: String(wb.welcome_bot_greeting || 'أهلاً وسهلاً بك يا [الاسم] في [الغرفة]! نورتنا ويسعدنا تواجدك معنا 🌹'),
             geminiKey: isOwner ? String(wb.welcome_bot_gemini_key || '') : '',
+            initialGeminiKey: isOwner ? String(wb.welcome_bot_gemini_key || '') : '',
             hasGeminiKey: Boolean(wb.welcome_bot_has_gemini_key || os.welcome_bot_has_gemini_key),
             envKeyConfigured: Boolean(wb.welcome_bot_env_key_configured || os.welcome_bot_env_key_configured),
+            clearGeminiKey: false,
             color: String(wb.welcome_bot_color || 'royal_gold'),
             welcomePosition: String(wb.welcome_position || os.welcome_position || 'chat'),
             welcomeTextColor: String(wb.welcome_text_color || os.welcome_text_color || '#fef3c7'),
@@ -2170,16 +2172,35 @@
             <label class="muted">رسالة الترحيب المخصصة ([الاسم] و [الغرفة])</label>
             <textarea id="wbGreetingInput" rows="2" maxlength="300">${escapeHtml(draft.greeting)}</textarea>
           </div>
-          ${isOwner ? `
+          ${isOwner ? (() => {
+            const gemStatus = wb.lastGeminiStatus || state.lastGeminiTestResult || null;
+            const gemErrHtml = gemStatus && gemStatus.ok === false && gemStatus.error
+              ? `<div id="wbGeminiStatusBox" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.45);color:#fecaca;font-size:12px;line-height:1.5;">
+                  <strong>⚠️ فشل آخر اتصال بـ Google Gemini:</strong> ${escapeHtml(gemStatus.error)}
+                </div>`
+              : (gemStatus && gemStatus.ok === true
+                ? `<div id="wbGeminiStatusBox" style="margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.38);color:#a7f3d0;font-size:12px;line-height:1.5;">
+                    <strong>✅ متصل بنجاح عبر ${escapeHtml(gemStatus.model || 'gemini-2.5-flash')}</strong>${gemStatus.reply ? ` — معاينة: ${escapeHtml(gemStatus.reply)}` : ''}
+                  </div>`
+                : '<div id="wbGeminiStatusBox" style="margin-top:6px;font-size:11.5px;color:#94a3b8;">اضغط "اختبار Gemini" للتحقق من استجابة نموذج <strong>gemini-2.5-flash</strong> مباشرة.</div>');
+            const badgeHtml = draft.hasGeminiKey
+              ? (gemStatus && gemStatus.ok === false && gemStatus.error
+                ? '<span style="color:#f87171;font-weight:800;margin-right:6px;">⚠ المفتاح محفوظ لكن الاتصال فشل</span>'
+                : `<span style="color:#10b981;font-weight:800;margin-right:6px;">✓ مفتاح Gemini محفوظ ${draft.envKeyConfigured && !draft.geminiKey ? '(من الخادم)' : ''}</span>`)
+              : '<span style="color:#fbbf24;font-weight:700;margin-right:6px;">! لم يُحفظ مفتاح Gemini بعد (يعمل البديل الحر مؤقتاً)</span>';
+            return `
             <div style="margin-top:10px;">
               <label class="muted">
-                مفتاح Gemini API (اختياري — نموذج <strong>gemini-2.5-flash</strong>)
-                ${draft.hasGeminiKey ? `<span style="color:#10b981;font-weight:800;margin-right:6px;">✓ متصل بمفتاح Gemini ${draft.envKeyConfigured && !draft.geminiKey ? '(من الخادم)' : ''}</span>` : '<span style="color:#38bdf8;font-weight:700;margin-right:6px;">✓ الذكاء الاصطناعي الحر مفعّل تلقائياً (أو أضف مفتاح Gemini لأولوية أعلى)</span>'}
+                مفتاح Gemini API (نموذج <strong>gemini-2.5-flash</strong>)
+                ${badgeHtml}
               </label>
-              <div class="inline-row" style="gap:6px;">
-                <input type="password" id="wbGeminiKeyInput" value="${escapeHtml(draft.geminiKey)}" placeholder="${draft.envKeyConfigured && !draft.geminiKey ? 'مفعّل تلقائياً من GEMINI_API_KEY (أو أدخل مفتاحاً بديلاً)...' : 'AIzaSy...'}" autocomplete="off" style="flex:1;" />
-                <button type="button" id="wbToggleKeyVisBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-eye"></i></button>
+              <div class="inline-row" style="gap:6px;flex-wrap:wrap;">
+                <input type="password" id="wbGeminiKeyInput" value="${escapeHtml(draft.geminiKey)}" placeholder="${draft.hasGeminiKey && !draft.geminiKey ? 'المفتاح محفوظ (اتركه كما هو للحفاظ عليه أو أدخل مفتاحاً جديداً)...' : 'AIzaSy...'}" autocomplete="off" style="flex:1;min-width:170px;" />
+                <button type="button" id="wbToggleKeyVisBtn" class="btn-secondary btn-xs" title="إظهار/إخفاء المفتاح"><i class="fa-solid fa-eye"></i></button>
+                <button type="button" id="wbTestGeminiBtn" class="btn-primary btn-xs"><i class="fa-solid fa-plug-circle-check"></i> اختبار Gemini</button>
+                ${draft.hasGeminiKey && !draft.envKeyConfigured ? '<button type="button" id="wbClearKeyBtn" class="btn-danger btn-xs" title="مسح المفتاح المحفوظ">إزالة المفتاح</button>' : ''}
               </div>
+              ${gemErrHtml}
             </div>
             <div style="margin-top:12px;padding:10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(245,158,11,0.28);">
               <strong style="display:block;margin-bottom:8px;color:#fbbf24;"><i class="fa-solid fa-paint-roller"></i> مكان وشكل رسالة الترحيب داخل الغرف</strong>
@@ -2214,7 +2235,8 @@
                 </div>
               </div>
             </div>
-          ` : ''}
+            `;
+          })() : ''}
           <div style="margin-top:12px;">
             <label class="muted">لون بطاقة البوت الذكي:</label>
             <div class="wbot-color-grid" id="wbColorGrid">
@@ -2281,6 +2303,68 @@
       $('wbToggleKeyVisBtn')?.addEventListener('click', () => {
         const inp = $('wbGeminiKeyInput');
         if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+      });
+      $('wbClearKeyBtn')?.addEventListener('click', () => {
+        syncInputsIntoDraft();
+        draft.geminiKey = '';
+        draft.initialGeminiKey = '__FORCE_CLEAR__';
+        draft.clearGeminiKey = true;
+        draft.hasGeminiKey = false;
+        if ($('wbGeminiKeyInput')) $('wbGeminiKeyInput').value = '';
+        renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride);
+        showToast('تم تجهيز مسح المفتاح — اضغط "حفظ وتطبيق" لتأكيد الحذف.');
+      });
+      $('wbTestGeminiBtn')?.addEventListener('click', async () => {
+        syncInputsIntoDraft();
+        const btn = $('wbTestGeminiBtn');
+        const statusBox = $('wbGeminiStatusBox');
+        const enteredKey = String(draft.geminiKey || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الاختبار...';
+        }
+        try {
+          const res = await api('/api/owner/action', {
+            method: 'POST',
+            body: {
+              action: 'welcome_bot_test_gemini',
+              ...(enteredKey ? { welcome_bot_gemini_key: enteredKey } : {})
+            }
+          });
+          const statusObj = res?.lastGeminiStatus || (res?.ok
+            ? { ok: true, model: res?.model || 'gemini-2.5-flash', reply: res?.reply || '' }
+            : { ok: false, model: res?.model || 'gemini-2.5-flash', error: res?.error || 'فشل الاتصال' });
+          if (res?.reply) statusObj.reply = res.reply;
+          state.lastGeminiTestResult = statusObj;
+          if (state.ownerSuite?.welcomeBotSettings) {
+            state.ownerSuite.welcomeBotSettings.lastGeminiStatus = statusObj;
+          }
+          if (res?.ok) {
+            if (statusBox) {
+              statusBox.style.cssText = 'margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.38);color:#a7f3d0;font-size:12px;line-height:1.5;';
+              statusBox.innerHTML = `<strong>✅ متصل بنجاح عبر ${escapeHtml(res.model || 'gemini-2.5-flash')}</strong> — رد تجريبي: ${escapeHtml(res.reply || '')}`;
+            }
+            showToast(`تم الاتصال بـ ${res.model || 'gemini-2.5-flash'} بنجاح!`);
+          } else {
+            const errTxt = res?.error || 'تعذر الاتصال بـ Google Gemini API';
+            if (statusBox) {
+              statusBox.style.cssText = 'margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.45);color:#fecaca;font-size:12px;line-height:1.5;';
+              statusBox.innerHTML = `<strong>⚠️ فشل اتصال Google Gemini:</strong> ${escapeHtml(errTxt)}`;
+            }
+            showToast(`فشل Gemini: ${errTxt}`, true);
+          }
+        } catch (err) {
+          if (statusBox) {
+            statusBox.style.cssText = 'margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.45);color:#fecaca;font-size:12px;line-height:1.5;';
+            statusBox.innerHTML = `<strong>⚠️ خطأ الاختبار:</strong> ${escapeHtml(err.message)}`;
+          }
+          showToast(err.message, true);
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-plug-circle-check"></i> اختبار Gemini';
+          }
+        }
       });
       $('wbAvatarFile')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
@@ -2350,13 +2434,21 @@
           virtual_members_list: draft.virtualMembers
         };
         if (isOwner) {
-          savePayload.welcome_bot_gemini_key = draft.geminiKey;
+          const cleanGemKey = String(draft.geminiKey || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
+          if (draft.clearGeminiKey) {
+            savePayload.welcome_bot_gemini_key = '';
+          } else if (cleanGemKey) {
+            savePayload.welcome_bot_gemini_key = cleanGemKey;
+          } else if (draft.initialGeminiKey) {
+            savePayload.welcome_bot_gemini_key = '';
+          }
           savePayload.welcome_position = draft.welcomePosition || 'chat';
           savePayload.welcome_text_color = draft.welcomeTextColor || '#fef3c7';
           savePayload.welcome_bg_color = draft.welcomeBgColor || '#0f2342';
           savePayload.welcome_font_size = draft.welcomeFontSize || 'medium';
           savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
         }
+        state.lastGeminiTestResult = null;
         runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات البوت الترحيبي بنجاح!', targetRefreshTab, targetRefreshSub);
       });
     }
@@ -5296,6 +5388,12 @@
           return;
         }
         renderer.syncOwnerTabVisibility();
+        if (payload?.kind === 'gemini_error' && payload?.lastGeminiStatus) {
+          ctx.state.lastGeminiTestResult = payload.lastGeminiStatus;
+          if (ctx.state.ownerSuite?.welcomeBotSettings) {
+            ctx.state.ownerSuite.welcomeBotSettings.lastGeminiStatus = payload.lastGeminiStatus;
+          }
+        }
         if (ctx.state.adminOverview) {
           ctx.state.adminOverview.ranks = ctx.state.ranks;
           const activeTag = document.activeElement?.tagName;

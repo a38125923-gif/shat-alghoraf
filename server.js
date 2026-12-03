@@ -6296,18 +6296,47 @@ function cleanAiResponseText(raw, maxLen = 780) {
   return `${(lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trim()}...`;
 }
 
+function sanitizeApiKeyValue(raw) {
+  return String(raw || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '').trim();
+}
+
+function enforceConciseArabicWords(rawText, maxWords = 30) {
+  const cleaned = cleanAiResponseText(rawText, 420);
+  if (!cleaned) return '';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return cleaned;
+  const slicedWords = words.slice(0, maxWords).join(' ');
+  const lastStop = Math.max(
+    slicedWords.lastIndexOf('.'),
+    slicedWords.lastIndexOf('!'),
+    slicedWords.lastIndexOf('؟'),
+    slicedWords.lastIndexOf('،')
+  );
+  if (lastStop > Math.floor(slicedWords.length * 0.55)) {
+    return slicedWords.slice(0, lastStop + 1).trim();
+  }
+  return `${slicedWords.replace(/[،,؛:.\-ـ]+$/g, '').trim()}...`;
+}
+
 function buildUniversalBotPrompts({ question, userName, roomName, speakerName, mainBotName, isVirtual }) {
   const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
   const persona = isVirtual
-    ? `أنت عضو عربي مثقف وذكي اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
-    : `أنت "${speakerName}"، مساعد ذكاء اصطناعي موسوعي في غرفة الدردشة العربية "${roomName}".`;
-  const sysPrompt = `${persona} المستخدم "${userName}" يسألك سؤالاً أو يتحدث معك. أجب على أي سؤال في أي مجال في العالم (علوم، تاريخ، دين، تقنية، برمجة، طب، رياضة، لغات، ترجمة، طبخ، نصائح، دردشة عامة، إلخ) بإجابة حقيقية ومباشرة ودقيقة ومختصرة باللغة العربية السلسة (1 إلى 4 جمل واضحة ومفيدة فقط). ابدأ بالإجابة مباشرة ولا تكرر الترحيب العام ولا تعتذر ولا تقل "اسألني عن مواضيع محددة".`;
-  const userPrompt = cleanQuestion.slice(0, 600);
+    ? `أنت عضو عربي ودود وخفيف الظل اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
+    : `أنت "${speakerName}"، مساعد دردشة عربي ذكي وودود في غرفة "${roomName}".`;
+  const sysPrompt = `${persona} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات (مثل كيفك وهلا) والنكت والأسئلة المفتوحة في أي مجال. التزم بصرامة تامة بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 30 كلمة نهائياً. لا تكتب مقالات ولا قوائم ولا رموز ماركداون ولا تعتذر.`;
+  const userPrompt = (cleanQuestion || String(question || '').trim()).slice(0, 500);
   return { cleanQuestion, sysPrompt, userPrompt };
 }
 
-const GEMINI_CASCADE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
+const GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
+const GEMINI_FALLBACK_MODELS = ['gemini-2.0-flash'];
 const KEYLESS_AI_MODELS = ['openai', 'openai-fast', 'mistral'];
+const GEMINI_CHAT_SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
+];
 let lastWelcomeBotGeminiStatus = { ok: null, model: '', provider: '', at: null, error: '' };
 const recentHandledBotPromptKeys = new Map();
 
@@ -6317,7 +6346,7 @@ function recordWelcomeBotGeminiStatus({ ok, model = '', provider = '', error = '
     model: String(model || ''),
     provider: String(provider || ''),
     at: new Date().toISOString(),
-    error: ok ? '' : String(error || 'تعذر الاتصال').slice(0, 260)
+    error: ok ? '' : String(error || 'تعذر الاتصال').slice(0, 320)
   };
   if (!ok && error) {
     console.error('[WelcomeBot AI]', lastWelcomeBotGeminiStatus.error);
@@ -6341,9 +6370,13 @@ function stripBotMentionFromQuestion(rawContent, speakerName, mainBotName) {
   return q;
 }
 
-async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useThinkingConfig = true) {
+async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useThinkingConfig = true) {
   let timeout = null;
   try {
+    const key = sanitizeApiKeyValue(rawKey);
+    if (!key) {
+      return { text: null, status: 400, errorReason: `${modelName}: مفتاح Gemini API فارغ أو غير صالح` };
+    }
     if (typeof fetch !== 'function') {
       return { text: null, status: 0, errorReason: `${modelName}: fetch API غير متاحة في بيئة الخادم` };
     }
@@ -6351,13 +6384,13 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
     if (controller) {
       timeout = setTimeout(() => {
         try { controller.abort(); } catch {}
-      }, 10000);
+      }, 12000);
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
     const supportsThinkingZero = useThinkingConfig && /^gemini-2\.5/i.test(modelName);
     const generationConfig = {
-      temperature: 0.7,
-      maxOutputTokens: 700,
+      temperature: 0.75,
+      maxOutputTokens: 220,
       ...(supportsThinkingZero ? { thinkingConfig: { thinkingBudget: 0 } } : {})
     };
     const resp = await fetch(endpoint, {
@@ -6367,38 +6400,44 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: sysPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        safetySettings: GEMINI_CHAT_SAFETY_SETTINGS,
         generationConfig
       })
     });
-    const data = await resp.json().catch(() => null);
+    const rawBody = await resp.text().catch(() => '');
+    let data = null;
+    try {
+      data = rawBody ? JSON.parse(rawBody) : null;
+    } catch {
+      data = null;
+    }
     if (!resp.ok) {
-      const apiMsg = data?.error?.message || resp.statusText || `HTTP ${resp.status}`;
+      const apiStatus = data?.error?.status ? ` [${data.error.status}]` : '';
+      const apiMsg = data?.error?.message || resp.statusText || rawBody.slice(0, 140) || `HTTP ${resp.status}`;
       if (resp.status === 400 && supportsThinkingZero && /thinking/i.test(String(apiMsg))) {
         return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, false);
       }
-      return { text: null, status: resp.status, errorReason: `${modelName}: (${resp.status}) ${apiMsg}` };
+      return { text: null, status: resp.status, errorReason: `${modelName} (${resp.status}${apiStatus}): ${apiMsg}` };
     }
     if (data?.promptFeedback?.blockReason) {
-      return { text: null, status: resp.status, errorReason: `${modelName}: حجب (${data.promptFeedback.blockReason})` };
+      return { text: null, status: resp.status, errorReason: `${modelName}: حظر من Google (${data.promptFeedback.blockReason})` };
     }
     const candidate = data?.candidates?.[0];
     const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
-    const text = cleanAiResponseText(
-      parts
-        .filter((p) => typeof p?.text === 'string' && !p.thought)
-        .map((p) => p.text)
-        .join(' '),
-      780
-    );
+    const rawText = parts
+      .filter((p) => typeof p?.text === 'string' && !p.thought)
+      .map((p) => p.text)
+      .join(' ');
+    const text = enforceConciseArabicWords(rawText, 30);
     if (!text) {
       const finish = candidate?.finishReason || 'EMPTY_RESPONSE';
-      return { text: null, status: resp.status, errorReason: `${modelName}: استجابة فارغة (${finish})` };
+      return { text: null, status: resp.status, errorReason: `${modelName}: استجابة فارغة من Google (${finish})` };
     }
     return { text, status: 200, errorReason: '', model: modelName };
   } catch (err) {
     const errMsg = err?.name === 'AbortError'
-      ? `${modelName}: انتهت المهلة (10s)`
-      : `${modelName}: ${err?.message || 'فشل الاتصال'}`;
+      ? `${modelName}: انتهت المهلة (12s)`
+      : `${modelName}: ${err?.message || 'فشل الاتصال بشبكة Google'}`;
     return { text: null, status: 0, errorReason: errMsg };
   } finally {
     if (timeout) clearTimeout(timeout);
@@ -6407,26 +6446,43 @@ async function callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userProm
 
 async function callWelcomeBotGemini(apiKey, promptCtx) {
   try {
-    const key = String(apiKey || '').trim();
-    if (!key) return { text: null, errorReason: '' };
+    const key = sanitizeApiKeyValue(apiKey);
+    if (!key) return { text: null, errorReason: 'لا يوجد مفتاح Gemini API محفوظ' };
     const { sysPrompt, userPrompt } = buildUniversalBotPrompts(promptCtx);
 
-    const errors = [];
-    for (const modelName of GEMINI_CASCADE_MODELS) {
-      let res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
-      if (!res?.text && Number(res?.status) === 503) {
-        await new Promise((resolve) => setTimeout(resolve, 450));
-        res = await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
-      }
-      if (res?.text) {
-        recordWelcomeBotGeminiStatus({ ok: true, model: res.model || modelName, provider: 'gemini' });
-        return res;
-      }
-      if (res?.errorReason) errors.push(res.errorReason);
+    let res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, true);
+    if (!res?.text && Number(res?.status) === 503) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, true);
     }
-    return { text: null, errorReason: errors.join(' | ') || 'تعذر الاتصال بنموذج Gemini' };
+    if (res?.text) {
+      recordWelcomeBotGeminiStatus({ ok: true, model: res.model || GEMINI_PRIMARY_MODEL, provider: 'gemini' });
+      return res;
+    }
+
+    const errors = [];
+    if (res?.errorReason) errors.push(res.errorReason);
+
+    // Only try fallback model if primary model was unavailable/overloaded/network timeout — never hide key/permission/quota errors
+    const shouldTryFallbackModel = [0, 404, 503].includes(Number(res?.status));
+    if (shouldTryFallbackModel) {
+      for (const fallbackModel of GEMINI_FALLBACK_MODELS) {
+        const fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false);
+        if (fbRes?.text) {
+          recordWelcomeBotGeminiStatus({ ok: true, model: fbRes.model || fallbackModel, provider: 'gemini' });
+          return fbRes;
+        }
+        if (fbRes?.errorReason) errors.push(fbRes.errorReason);
+      }
+    }
+
+    const finalError = errors.join(' | ') || 'تعذر الاتصال بنموذج Gemini';
+    recordWelcomeBotGeminiStatus({ ok: false, model: GEMINI_PRIMARY_MODEL, provider: 'gemini', error: finalError });
+    return { text: null, status: res?.status || 0, errorReason: finalError };
   } catch (outerErr) {
-    return { text: null, errorReason: `Gemini Error: ${outerErr?.message || 'خطأ غير متوقع'}` };
+    const errMsg = `Gemini Error: ${outerErr?.message || 'خطأ غير متوقع'}`;
+    recordWelcomeBotGeminiStatus({ ok: false, model: GEMINI_PRIMARY_MODEL, provider: 'gemini', error: errMsg });
+    return { text: null, status: 0, errorReason: errMsg };
   }
 }
 
@@ -6466,7 +6522,7 @@ async function callPollinationsKeylessAi(promptCtx) {
             { role: 'user', content: userPrompt }
           ],
           temperature: 0.7,
-          max_tokens: 450,
+          max_tokens: 180,
           private: true
         })
       });
@@ -6482,7 +6538,7 @@ async function callPollinationsKeylessAi(promptCtx) {
       } catch {
         rawText = rawBody;
       }
-      const cleaned = cleanAiResponseText(rawText, 780);
+      const cleaned = enforceConciseArabicWords(rawText, 30);
       if (cleaned && !isInvalidPublicAiOutput(cleaned)) {
         recordWelcomeBotGeminiStatus({ ok: true, model: modelName, provider: 'pollinations' });
         return { text: cleaned, provider: 'pollinations', model: modelName };
@@ -6498,73 +6554,6 @@ async function callPollinationsKeylessAi(promptCtx) {
   return { text: null, errorReason: errors.join(' | ') || 'فشل الاتصال بالذكاء الاصطناعي الحر' };
 }
 
-function extractKnowledgeSearchQuery(cleanQuestion) {
-  return String(cleanQuestion || '')
-    .replace(/^(?:من\s+هو|من\s+هي|ما\s+هو|ما\s+هي|ماهو|ماهي|ما\s+معنى|كم\s+يبلغ|كم\s+عدد|متى\s+ولد|متى\s+تأسست|متى|أين\s+تقع|أين\s+يقع|أين|اشرح\s+لي|اشرح|اخبرني\s+عن|حدثني\s+عن|تكلم\s+عن|نبذة\s+عن|معلومات\s+عن|ماذا\s+تعرف\s+عن)\s+/i, '')
-    .replace(/[؟?!.،]+$/g, '')
-    .trim();
-}
-
-async function fetchJsonWithTimeout(url, timeoutMs = 6500) {
-  if (typeof fetch !== 'function') return null;
-  let timeout = null;
-  try {
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    if (controller) {
-      timeout = setTimeout(() => {
-        try { controller.abort(); } catch {}
-      }, timeoutMs);
-    }
-    const resp = await fetch(url, {
-      headers: {
-        'Accept': 'application/json',
-        'User-Agent': 'ArabAsilChatBot/1.0 (https://shat-alghoraf.onrender.com/)'
-      },
-      ...(controller ? { signal: controller.signal } : {})
-    });
-    if (!resp.ok) return null;
-    return await resp.json().catch(() => null);
-  } catch {
-    return null;
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
-}
-
-async function callLiveWebKnowledgeFallback(cleanQuestion) {
-  const query = extractKnowledgeSearchQuery(cleanQuestion) || cleanQuestion;
-  if (!query || query.length < 2) return null;
-
-  try {
-    // 1. Arabic Wikipedia Search + Intro Extract
-    const searchUrl = `https://ar.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=1&format=json&srlimit=2`;
-    const searchJson = await fetchJsonWithTimeout(searchUrl, 6000);
-    const firstTitle = searchJson?.query?.search?.[0]?.title;
-    if (firstTitle) {
-      const extractUrl = `https://ar.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=3&redirects=1&titles=${encodeURIComponent(firstTitle)}&format=json`;
-      const extractJson = await fetchJsonWithTimeout(extractUrl, 6000);
-      const pages = extractJson?.query?.pages || {};
-      const firstPage = Object.values(pages)[0];
-      const extract = cleanAiResponseText(firstPage?.extract || '', 720);
-      if (extract && extract.length > 20) {
-        recordWelcomeBotGeminiStatus({ ok: true, model: 'ar.wikipedia', provider: 'wikipedia' });
-        return extract;
-      }
-    }
-
-    // 2. DuckDuckGo Instant Answer API
-    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const ddg = await fetchJsonWithTimeout(ddgUrl, 5500);
-    const ddgText = cleanAiResponseText(ddg?.Answer || ddg?.AbstractText || ddg?.Definition || '', 720);
-    if (ddgText && ddgText.length > 15) {
-      recordWelcomeBotGeminiStatus({ ok: true, model: 'duckduckgo', provider: 'duckduckgo' });
-      return ddgText;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
 
 function textContainsNormalizedBotName(content, botName) {
   if (textContainsMemberName(content, botName)) return true;
@@ -6641,13 +6630,13 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
 
     const room = db.getRoomById(roomId);
     const roomName = room?.name || 'الغرفة';
-    const apiKey = String(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    const apiKey = sanitizeApiKeyValue(s.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '');
     const mainBotName = String(s.welcome_bot_name || 'مساعد الأصيل').trim();
     const cleanQ = stripBotMentionFromQuestion(content, speaker.name, mainBotName);
 
     let reply = null;
     if (!cleanQ) {
-      reply = `أهلاً بك يا ${entry.name}! تفضل بطرح سؤالك مباشرة في أي موضوع وسأجيبك فوراً 💬`;
+      reply = `أهلاً بك يا ${entry.name}! اكتب سؤالك أو دردش معي مباشرة وسأرد عليك فوراً 💬`;
     } else {
       const exactMath = tryEvalSimpleMathArabic(cleanQ);
       if (exactMath) {
@@ -6664,39 +6653,38 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
       isVirtual: Boolean(speaker.isVirtual)
     };
 
-    const aiErrors = [];
     if (!reply && apiKey) {
+      let gemRes = null;
       try {
-        const gemRes = await callWelcomeBotGemini(apiKey, promptCtx);
-        if (gemRes?.text) {
-          reply = gemRes.text;
-        } else if (gemRes?.errorReason) {
-          aiErrors.push(gemRes.errorReason);
-        }
+        gemRes = await callWelcomeBotGemini(apiKey, promptCtx);
       } catch (gemErr) {
-        aiErrors.push(gemErr?.message || 'Gemini error');
+        gemRes = { text: null, errorReason: gemErr?.message || 'Gemini error' };
+        recordWelcomeBotGeminiStatus({ ok: false, model: GEMINI_PRIMARY_MODEL, provider: 'gemini', error: gemRes.errorReason });
       }
-    }
-
-    if (!reply) {
+      if (gemRes?.text) {
+        reply = gemRes.text;
+      } else {
+        const errDetail = String(gemRes?.errorReason || 'تعذر الاتصال بـ Google Gemini API');
+        emitAdminSyncEvent('gemini_error', {
+          error: errDetail,
+          model: GEMINI_PRIMARY_MODEL,
+          lastGeminiStatus: lastWelcomeBotGeminiStatus
+        });
+        reply = entry.role === 'site_owner'
+          ? `⚠️ خطأ Google Gemini: ${errDetail}`
+          : `عذراً يا ${entry.name}، المساعد يواجه خطأ مؤقتاً مع Gemini الآن ⚙️`;
+      }
+    } else if (!reply) {
       const keylessRes = await callPollinationsKeylessAi(promptCtx);
       if (keylessRes?.text) {
         reply = keylessRes.text;
-      } else if (keylessRes?.errorReason) {
-        aiErrors.push(keylessRes.errorReason);
+      } else {
+        const errDetail = String(keylessRes?.errorReason || 'لم يتم حفظ مفتاح Gemini API وتعذر الاتصال بالبديل الحر');
+        recordWelcomeBotGeminiStatus({ ok: false, model: 'keyless', provider: 'pollinations', error: errDetail });
+        reply = entry.role === 'site_owner'
+          ? `⚠️ لم يتم حفظ مفتاح Gemini API في لوحة التحكم (${errDetail})`
+          : `عذراً يا ${entry.name}، تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً — أعد المحاولة بعد لحظات 🌐`;
       }
-    }
-
-    if (!reply) {
-      const wikiAnswer = await callLiveWebKnowledgeFallback(cleanQ);
-      if (wikiAnswer) {
-        reply = wikiAnswer;
-      }
-    }
-
-    if (!reply) {
-      recordWelcomeBotGeminiStatus({ ok: false, error: aiErrors.join(' | ') || 'تعذر الوصول لمحركات الذكاء الاصطناعي' });
-      reply = `عذراً يا ${entry.name}، تعذر الوصول لمحرك الذكاء الاصطناعي حالياً بسبب انقطاع مؤقت — أعد إرسال سؤالك بعد لحظات 🌐`;
     }
 
     const stillOnline = [...onlinePresenceMap.values()].some((e) => e.roomId === roomId);
@@ -7329,7 +7317,11 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     if (body.welcome_bot_avatar !== undefined) patch.welcome_bot_avatar = String(body.welcome_bot_avatar || '');
     if (body.welcome_bot_greeting !== undefined) patch.welcome_bot_greeting = String(body.welcome_bot_greeting || '');
     if (isOwner && body.welcome_bot_gemini_key !== undefined) {
-      patch.welcome_bot_gemini_key = String(body.welcome_bot_gemini_key || '');
+      const nextKey = sanitizeApiKeyValue(body.welcome_bot_gemini_key);
+      if (nextKey !== sanitizeApiKeyValue(db.getSiteSettings().welcome_bot_gemini_key)) {
+        lastWelcomeBotGeminiStatus = { ok: null, model: '', provider: '', at: null, error: '' };
+      }
+      patch.welcome_bot_gemini_key = nextKey;
     }
     if (body.welcome_bot_color !== undefined) patch.welcome_bot_color = String(body.welcome_bot_color || 'royal_gold');
     if (isOwner && body.welcome_position !== undefined) patch.welcome_position = String(body.welcome_position || 'chat');
@@ -7352,6 +7344,54 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     });
     await db.flushWrites();
     return { status: 200, data: { ok: true, settings: pubSettings } };
+  }
+
+  if (action === 'welcome_bot_test_gemini') {
+    if (!isOwner) return { status: 403, error: 'اختبار مفتاح Gemini مخصص لصاحب الموقع (المستوى 15) فقط.' };
+    const curSettings = db.getSiteSettings();
+    const candidateKey = sanitizeApiKeyValue(
+      body.welcome_bot_gemini_key !== undefined && String(body.welcome_bot_gemini_key || '').trim()
+        ? body.welcome_bot_gemini_key
+        : (curSettings.welcome_bot_gemini_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '')
+    );
+    if (!candidateKey) {
+      const noKeyErr = 'لا يوجد مفتاح Gemini API محفوظ أو مُدخل للاختبار.';
+      recordWelcomeBotGeminiStatus({ ok: false, model: GEMINI_PRIMARY_MODEL, provider: 'gemini', error: noKeyErr });
+      return {
+        status: 200,
+        data: { ok: false, model: GEMINI_PRIMARY_MODEL, error: noKeyErr, lastGeminiStatus: lastWelcomeBotGeminiStatus }
+      };
+    }
+    const testRes = await callWelcomeBotGeminiWithModel(
+      candidateKey,
+      GEMINI_PRIMARY_MODEL,
+      'أنت مساعد دردشة عربي ودود ومختصر جداً.',
+      'رد بجملة عربية ترحيبية لطيفة من سطر واحد تؤكد أن الاتصال يعمل بنجاح.',
+      true
+    );
+    if (testRes?.text) {
+      recordWelcomeBotGeminiStatus({ ok: true, model: testRes.model || GEMINI_PRIMARY_MODEL, provider: 'gemini' });
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          model: testRes.model || GEMINI_PRIMARY_MODEL,
+          reply: testRes.text,
+          lastGeminiStatus: lastWelcomeBotGeminiStatus
+        }
+      };
+    }
+    const errMsg = String(testRes?.errorReason || 'فشل الاتصال بنموذج gemini-2.5-flash');
+    recordWelcomeBotGeminiStatus({ ok: false, model: GEMINI_PRIMARY_MODEL, provider: 'gemini', error: errMsg });
+    return {
+      status: 200,
+      data: {
+        ok: false,
+        model: GEMINI_PRIMARY_MODEL,
+        error: errMsg,
+        lastGeminiStatus: lastWelcomeBotGeminiStatus
+      }
+    };
   }
 
   return null;

@@ -9001,6 +9001,9 @@
           ensureAdminUiMounted();
         },
         onAdminSync(payload) {
+          if (payload?.kind === 'gemini_error' && payload?.error && state.user?.role === 'site_owner') {
+            showToast(`⚠️ خطأ Google Gemini: ${payload.error}`, true);
+          }
           window.__asilAdminPanelSync?.(payload);
         },
         onSettings(settings) {
