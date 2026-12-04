@@ -88,11 +88,10 @@
     },
     {
       id: 'grp_rooms_security',
-      title: 'الغرف والحماية والرادار',
+      title: 'الغرف والحماية',
       icon: 'fa-solid fa-shield-halved',
       items: [
         { tab: 'protection', label: 'الغرف والحماية', icon: 'fa-solid fa-shield-halved', keywords: 'غرف حماية كلمات ممنوعة تكرار vpn مايكات خلفية' },
-        { tab: 'live_rooms_monitor', label: 'المراقبة الحية للغرف', icon: 'fa-solid fa-satellite-dish', keywords: 'رادار الغرف مراقبة حية مباشر رسائل مايكات حذف سحب كتم تنظيف' },
         { tab: 'audit_log', label: 'السجل والرادار', icon: 'fa-solid fa-clipboard-list', keywords: 'سجل رادار متواجدين مخالفات روبي روابط خاص' }
       ]
     },
@@ -377,17 +376,13 @@
   }
 
   function stopLiveRadarSafe() {
-    try {
-      window.AsilRealtime?.stopMultiRoomRadar?.();
-    } catch {
-      // ignore
-    }
+    // Live cabin room radar removed for performance
   }
 
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'live_rooms_monitor', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'ads') return { tab: 'ads_manager', sub: null };
@@ -396,7 +391,6 @@
     if (t === 'store_mgr') return { tab: 'store_gifts', sub: subOverride || 'frames' };
     if (t === 'stats') return { tab: 'staff_activity', sub: subOverride || null };
     if (t === 'rooms') return { tab: 'protection', sub: subOverride || 'rooms' };
-    if (t === 'radar_live' || t === 'live_monitor') return { tab: 'live_rooms_monitor', sub: subOverride || null };
     if (t === 'bans' || t === 'banned_management') return { tab: 'bans_mutes', sub: subOverride || null };
     if (t === 'bank') return { tab: 'members_control', sub: subOverride || 'bank' };
     if (t === 'cms' || t === 'news' || t === 'emojis') return { tab: 'members_control', sub: subOverride || 'appearance' };
@@ -426,19 +420,18 @@
     document.body.appendChild(modal);
 
     document.getElementById('closeAdminModalBtn')?.addEventListener('click', () => {
-      stopLiveRadarSafe();
       if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
       else modal.classList.add('hidden');
     });
     modal.addEventListener('click', (e) => {
       if (e.target === modal) {
-        stopLiveRadarSafe();
         if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
         else modal.classList.add('hidden');
       }
     });
     wireAccordionNav(document.getElementById('adminModalTabsBar'), (tabName) => {
-      ctx.renderTab(tabName);
+      if (typeof ctx.selectTab === 'function') ctx.selectTab(tabName);
+      else ctx.renderTab(tabName);
     });
     return modal;
   }
@@ -602,7 +595,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'live_rooms_monitor', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
+      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -695,7 +688,88 @@
       });
     }
 
-    async function refreshPanel(tab, preselectRoomId = null, subOverride = null, silent = false) {
+    const SECTION_CACHE_TTL_MS = 25000;
+    const SUITE_REQUIRED_SECTIONS = new Set([
+      'members_control',
+      'bans_mutes',
+      'audit_log',
+      'staff_activity',
+      'scheduled_messages',
+      'owner_tools',
+      'welcome_bot'
+    ]);
+    const sectionFetchedAt = new Map();
+    let activePanelReqId = 0;
+
+    function highlightActiveNavTab(tab) {
+      const tabsWrap = activeTabsContainer || document;
+      tabsWrap.querySelectorAll('.adm-tab').forEach((b) => b.classList.toggle('active', b.dataset.admTab === tab));
+      tabsWrap.querySelectorAll('.adm-accordion-group').forEach((grp) => {
+        const hasActive = Boolean(grp.querySelector(`.adm-tab[data-adm-tab="${tab}"]`));
+        grp.classList.toggle('has-active', hasActive);
+        if (hasActive) grp.open = true;
+      });
+    }
+
+    function mergeOverviewSection(prevOv, nextOv, section) {
+      if (!prevOv || !prevOv.stats) return nextOv;
+      const merged = { ...prevOv };
+      merged.section = nextOv.section || section;
+      if (nextOv.stats) merged.stats = nextOv.stats;
+      if (nextOv.settings) merged.settings = nextOv.settings;
+      if (nextOv.ranks !== undefined) merged.ranks = nextOv.ranks;
+      if (nextOv.rooms !== undefined) merged.rooms = nextOv.rooms;
+      if (['protection', 'store_gifts', 'members_control', 'bans_mutes'].includes(section)) {
+        merged.users = Array.isArray(nextOv.users) ? nextOv.users : [];
+      }
+      if (section === 'bans_mutes') {
+        merged.onlineGuests = Array.isArray(nextOv.onlineGuests) ? nextOv.onlineGuests : [];
+        merged.bans = Array.isArray(nextOv.bans) ? nextOv.bans : [];
+        merged.mutes = Array.isArray(nextOv.mutes) ? nextOv.mutes : [];
+        merged.reports = Array.isArray(nextOv.reports) ? nextOv.reports : [];
+        merged.roomBans = Array.isArray(nextOv.roomBans) ? nextOv.roomBans : [];
+      }
+      if (section === 'members_control') {
+        merged.emojis = Array.isArray(nextOv.emojis) ? nextOv.emojis : [];
+        merged.news = Array.isArray(nextOv.news) ? nextOv.news : [];
+      } else if (section === 'room_typography' && Array.isArray(nextOv.emojis) && nextOv.emojis.length && (!Array.isArray(merged.emojis) || !merged.emojis.length)) {
+        merged.emojis = nextOv.emojis;
+      }
+      if (section === 'store_gifts') {
+        merged.giftsCatalog = Array.isArray(nextOv.giftsCatalog) ? nextOv.giftsCatalog : [];
+        merged.customFrames = Array.isArray(nextOv.customFrames) ? nextOv.customFrames : [];
+      }
+      if (['ranks_matrix', 'store_gifts'].includes(section)) {
+        merged.framesCatalog = Array.isArray(nextOv.framesCatalog) ? nextOv.framesCatalog : [];
+      }
+      if (section === 'audit_log') {
+        merged.adminLogs = Array.isArray(nextOv.adminLogs) ? nextOv.adminLogs : [];
+        merged.pmLinkAlerts = Array.isArray(nextOv.pmLinkAlerts) ? nextOv.pmLinkAlerts : [];
+        merged.violationLogs = Array.isArray(nextOv.violationLogs) ? nextOv.violationLogs : [];
+      }
+      if (section === 'ads_manager') {
+        merged.adUnits = Array.isArray(nextOv.adUnits) ? nextOv.adUnits : [];
+      }
+      if (nextOv.botConfig) {
+        merged.botConfig = { ...(prevOv.botConfig || {}), ...nextOv.botConfig };
+      }
+      return merged;
+    }
+
+    function mergeSuiteSection(prevSuite, nextSuite) {
+      if (!nextSuite) return prevSuite || null;
+      return { ...(prevSuite || {}), ...nextSuite };
+    }
+
+    function invalidateSectionCache(sectionName = null) {
+      if (!sectionName) {
+        sectionFetchedAt.clear();
+        return;
+      }
+      sectionFetchedAt.delete(sectionName);
+    }
+
+    async function refreshPanel(tab, preselectRoomId = null, subOverride = null, silent = false, forceReload = true) {
       const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
       const { tab: rawNormTab, sub } = normalizeAdminTabTarget(tab || state.activeAdminTab || 'auto', subOverride);
       const normTab = resolveAllowedAdminTab(rawNormTab, isOwner);
@@ -712,30 +786,65 @@
       }
       state.activeAdminTab = normTab;
       if (sub) state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), [normTab]: sub };
+      highlightActiveNavTab(normTab);
+
       if (!silent) {
         if (preselectRoomId !== undefined && preselectRoomId !== null) state.editingRoomId = preselectRoomId;
         else if (sub !== 'rooms') state.editingRoomId = null;
         if (normTab !== 'ranks_matrix') state.editingRankKey = null;
         state.welcomeBotDraft = null;
         state.giftsDraft = null;
-        if (activeBodyEl) activeBodyEl.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">جاري تحميل بيانات اللوحة...</div>';
       }
+
+      if (forceReload) sectionFetchedAt.clear();
+      const lastAt = sectionFetchedAt.get(normTab) || 0;
+      const isFresh = !forceReload && state.adminOverview && (Date.now() - lastAt) < SECTION_CACHE_TTL_MS;
+      if (isFresh) {
+        syncOwnerTabVisibility();
+        renderOwnerEmergencyBar(true, state.adminOverview, state.ownerSuite);
+        renderTab(normTab);
+        return;
+      }
+
+      if (!silent && activeBodyEl) {
+        activeBodyEl.innerHTML = '<div class="muted" style="padding:22px;text-align:center;"><i class="fa-solid fa-spinner fa-spin" style="margin-left:6px;color:#F59E0B;"></i> جاري تحميل بيانات هذا القسم فقط...</div>';
+      }
+
+      const reqId = ++activePanelReqId;
+      const secQuery = `?section=${encodeURIComponent(normTab)}`;
+      const needSuite = SUITE_REQUIRED_SECTIONS.has(normTab);
       try {
         const [ov, suite] = await Promise.all([
-          api('/api/admin/overview'),
-          api('/api/owner/suite').catch(() => null)
+          api(`/api/admin/overview${secQuery}`),
+          needSuite ? api(`/api/owner/suite${secQuery}`).catch(() => null) : Promise.resolve(null)
         ]);
-        state.adminOverview = ov;
-        if (suite) state.ownerSuite = suite;
+        if (reqId !== activePanelReqId) return;
+
+        state.adminOverview = mergeOverviewSection(state.adminOverview, ov, normTab);
+        if (suite) state.ownerSuite = mergeSuiteSection(state.ownerSuite, suite);
+        sectionFetchedAt.set(normTab, Date.now());
         if (ov?.ranks) state.ranks = ov.ranks;
         if (ov?.rooms) state.rooms = ov.rooms;
         if (ov?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(ov.settings);
         syncOwnerTabVisibility();
-        renderOwnerEmergencyBar(true, ov, suite || state.ownerSuite);
+        renderOwnerEmergencyBar(true, state.adminOverview, state.ownerSuite);
         renderTab(normTab);
       } catch (err) {
-        if (!silent && activeBodyEl) activeBodyEl.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+        if (reqId !== activePanelReqId) return;
+        if (!silent && activeBodyEl) {
+          activeBodyEl.innerHTML = `<div class="form-error" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span>${escapeHtml(err.message)}</span><button type="button" id="admRetrySectionBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> إعادة المحاولة</button></div>`;
+          $('admRetrySectionBtn')?.addEventListener('click', () => refreshPanel(normTab, preselectRoomId, subOverride, false, true));
+        }
       }
+    }
+
+    function selectTab(rawTab) {
+      const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+      const { tab: rawNormTab, sub } = normalizeAdminTabTarget(rawTab || 'auto');
+      const normTab = resolveAllowedAdminTab(rawNormTab, isOwner);
+      if (!isOwner || !normTab) return renderTab(rawTab);
+      if (sub) state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), [normTab]: sub };
+      return refreshPanel(normTab, null, sub || null, false, false);
     }
 
     function syncOwnerTabVisibility() {
@@ -764,7 +873,8 @@
         if (res?.ranks) state.ranks = res.ranks;
         if (typeof rawCtx.syncLocalMirror === 'function') rawCtx.syncLocalMirror();
         if (typeof rawCtx.renderUserIdentity === 'function') rawCtx.renderUserIdentity();
-        await refreshPanel(refreshTab, state.editingRoomId || null, refreshSub);
+        invalidateSectionCache();
+        await refreshPanel(refreshTab, state.editingRoomId || null, refreshSub, false, true);
         return res;
       } catch (err) {
         showToast(err.message, true);
@@ -780,7 +890,8 @@
         if (okMsg) showToast(okMsg);
         if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
         if (typeof rawCtx.syncLocalMirror === 'function') rawCtx.syncLocalMirror();
-        await refreshPanel(refreshTab, null, refreshSub);
+        invalidateSectionCache();
+        await refreshPanel(refreshTab, null, refreshSub, false, true);
         return res;
       } catch (err) {
         showToast(err.message, true);
@@ -797,7 +908,6 @@
       const { tab: rawNormTab, sub } = normalizeAdminTabTarget(rawTab);
       const tab = resolveAllowedAdminTab(rawNormTab, isOwner);
       if (!isOwner || !tab) {
-        stopLiveRadarSafe();
         if (!rawCtx.isStandalone) {
           if (typeof rawCtx.closeModal === 'function') rawCtx.closeModal('adminModal');
           else $('adminModal')?.classList.add('hidden');
@@ -807,24 +917,14 @@
         }
         return;
       }
-      if (tab !== 'live_rooms_monitor') {
-        stopLiveRadarSafe();
-      }
       state.activeAdminTab = tab;
       if (sub && !state.activeAdminSubTab?.[tab]) {
         state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), [tab]: sub };
       }
-      const tabsWrap = activeTabsContainer || document;
-      tabsWrap.querySelectorAll('.adm-tab').forEach((b) => b.classList.toggle('active', b.dataset.admTab === tab));
-      tabsWrap.querySelectorAll('.adm-accordion-group').forEach((grp) => {
-        const hasActive = Boolean(grp.querySelector(`.adm-tab[data-adm-tab="${tab}"]`));
-        grp.classList.toggle('has-active', hasActive);
-        if (hasActive) grp.open = true;
-      });
+      highlightActiveNavTab(tab);
 
       if (tab === 'ranks_matrix') return renderRanksMatrixTab(body, ov, suite, isOwner);
       if (tab === 'protection') return renderProtectionTab(body, ov, suite, isOwner);
-      if (tab === 'live_rooms_monitor') return renderLiveRoomsMonitorTab(body, ov, suite, isOwner);
       if (tab === 'store_gifts') return renderStoreGiftsTab(body, ov, suite, isOwner);
       if (tab === 'quiz_bot') return renderQuizBotTab(body, ov, suite, isOwner);
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
@@ -1600,7 +1700,7 @@
             ${customFrames.map((f) => `
               <div class="admin-list-card">
                 <div style="display:flex;align-items:center;gap:8px;">
-                  ${f.imageUrl ? `<img src="${escapeHtml(f.imageUrl)}" style="width:36px;height:36px;object-fit:contain;border-radius:8px;" alt="" />` : ''}
+                  ${f.imageUrl ? `<img src="${escapeHtml(f.imageUrl)}" loading="lazy" decoding="async" style="width:36px;height:36px;object-fit:contain;border-radius:8px;" alt="" />` : ''}
                   <div><strong>${escapeHtml(f.label)}</strong><div class="muted">${f.isFree || Number(f.price || 0) === 0 ? '✨ مجاني للأعضاء' : `💎 ${Number(f.price || 0)} روبي`} • ${f.durationType === 'monthly' ? 'شهري' : 'دائم'}</div></div>
                 </div>
                 <button type="button" class="btn-danger btn-xs sf-del-frame-btn" data-fid="${escapeHtml(f.id)}">حذف</button>
@@ -2367,7 +2467,7 @@
             ${draft.virtualMembers.length ? draft.virtualMembers.map((vm, idx) => `
               <div class="admin-list-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
-                  ${vm.avatarUrl ? `<img src="${escapeHtml(vm.avatarUrl)}" alt="${escapeHtml(vm.name)}" class="wbot-avatar-preview" />` : `<span class="wbot-avatar-fallback">${escapeHtml((vm.name || 'ع').slice(0, 1))}</span>`}
+                  ${vm.avatarUrl ? `<img src="${escapeHtml(vm.avatarUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(vm.name)}" class="wbot-avatar-preview" />` : `<span class="wbot-avatar-fallback">${escapeHtml((vm.name || 'ع').slice(0, 1))}</span>`}
                   <div style="min-width:0;"><strong>${escapeHtml(vm.name)}</strong><div class="muted" style="font-size:11.5px;">${escapeHtml(vmRoleOptions.find((x) => x.key === vm.role)?.label || vm.role)}</div></div>
                 </div>
                 <button type="button" class="btn-danger btn-xs wb-del-vm-btn" data-vm-idx="${idx}"><i class="fa-solid fa-trash"></i> حذف</button>
@@ -2885,7 +2985,7 @@
                 <div class="admin-list-card" style="flex-direction:column;align-items:stretch;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                     <div style="display:flex;align-items:center;gap:8px;">
-                      ${u.avatarUrl ? `<img src="${escapeHtml(u.avatarUrl)}" style="width:36px;height:36px;border-radius:10px;object-fit:cover;border:1px solid rgba(251,191,36,0.35);" alt="" />` : ''}
+                      ${u.avatarUrl ? `<img src="${escapeHtml(u.avatarUrl)}" loading="lazy" decoding="async" style="width:36px;height:36px;border-radius:10px;object-fit:cover;border:1px solid rgba(251,191,36,0.35);" alt="" />` : ''}
                       <div>
                         <strong>${escapeHtml(u.displayName)} (@${escapeHtml(u.username)}) ${u.isSupremeOwner ? '<i class="fa-solid fa-shield-halved" style="color:#F59E0B;"></i>' : ''}</strong>
                         <div class="muted">${escapeHtml(u.email)} • ${roleBadgeHTML(u.role)} • 💎 ${u.coins} ${u.isBanned ? '<span class="adm-ban-badge-pill">محظور isBanned</span>' : ''} ${u.isGhosted ? '• <span style="color:#a78bfa;">شبح</span>' : ''}</div>
@@ -3867,7 +3967,7 @@
           let badgeTxt = '';
           if (item.type === 'custom') {
             const e = item.emoji;
-            previewHtml = `<img src="${escapeHtml(e.image_url)}" style="width:34px;height:34px;object-fit:contain;border-radius:6px;background:rgba(255,255,255,0.06);" alt="" />`;
+            previewHtml = `<img src="${escapeHtml(e.image_url)}" loading="lazy" decoding="async" style="width:34px;height:34px;object-fit:contain;border-radius:6px;background:rgba(255,255,255,0.06);" alt="" />`;
             titleTxt = e.code || 'ملصق';
             badgeTxt = e.is_animated ? '<span class="muted" style="font-size:10.5px;">(متحرك)</span>' : '<span class="muted" style="font-size:10.5px;">(مرفوع)</span>';
           } else if (item.type === 'animated_sticker') {
@@ -4402,642 +4502,6 @@
       });
     }
 
-    function renderLiveRoomsMonitorTab(body, ov, _suite, isOwner) {
-      if (!isOwner) {
-        body.innerHTML = '<div class="form-error">رادار الغرف المباشر حصري لصاحب الموقع (المستوى 15).</div>';
-        return;
-      }
-      stopLiveRadarSafe();
-
-      const radarMap = new Map();
-      const initialRooms = Array.isArray(ov.rooms) ? ov.rooms : (Array.isArray(state.rooms) ? state.rooms : []);
-      initialRooms.forEach((rm) => {
-        if (!rm?.id) return;
-        radarMap.set(rm.id, {
-          room: rm,
-          onlineCount: Number(rm.realOnlineCount ?? 0),
-          activeMicsCount: 0,
-          activeMics: [],
-          messages: [],
-          loadedDetail: false
-        });
-      });
-
-      let activeRoomId = null;
-      let lockedRoomOrder = null;
-      let radarRequestSeq = 0;
-
-      const THEME_SWATCHES = {
-        classic_light: 'linear-gradient(135deg, #334155 0%, #1e293b 100%)',
-        warm_peach: 'linear-gradient(135deg, #fb923c 0%, #7c2d12 100%)',
-        sunset_rose: 'linear-gradient(135deg, #fb7185 0%, #881337 100%)',
-        sky_breeze: 'linear-gradient(135deg, #38bdf8 0%, #0c4a6e 100%)',
-        royal_night: 'linear-gradient(135deg, #1e293b 0%, #090d16 100%)'
-      };
-
-      const getOrderedEntries = () => {
-        const entries = [...radarMap.values()];
-        if (activeRoomId && Array.isArray(lockedRoomOrder) && lockedRoomOrder.length) {
-          const idxMap = new Map(lockedRoomOrder.map((id, idx) => [id, idx]));
-          return entries.sort((a, b) => {
-            const ia = idxMap.has(a.room.id) ? idxMap.get(a.room.id) : 9999;
-            const ib = idxMap.has(b.room.id) ? idxMap.get(b.room.id) : 9999;
-            return ia - ib;
-          });
-        }
-        return entries.sort((a, b) => {
-          const aLive = (Number(a.onlineCount) || 0) * 1000 + (Number(a.activeMicsCount) || 0) * 500 + (Number(a.room?.activity_points) || 0);
-          const bLive = (Number(b.onlineCount) || 0) * 1000 + (Number(b.activeMicsCount) || 0) * 500 + (Number(b.room?.activity_points) || 0);
-          if (bLive !== aLive) return bLive - aLive;
-          return String(a.room?.name || '').localeCompare(String(b.room?.name || ''), 'ar');
-        });
-      };
-
-      body.innerHTML = `
-        <div class="radar-cabin-shell">
-          <div class="radar-toolbar radar-cabin-toolbar">
-            <div class="radar-live-badge">
-              <span class="radar-live-dot"></span>
-              <span>رادار المقصورة العلوية — اضغط على أي غرفة لفتح بثها المباشر</span>
-            </div>
-            <div class="inline-row" style="gap:8px;">
-              <span class="muted" id="radarRoomsCountBadge">${radarMap.size} غرف</span>
-              <button type="button" id="radarRefreshAllBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-rotate"></i> تحديث</button>
-            </div>
-          </div>
-
-          <div id="radarCabinStrip" class="radar-cabin-strip" role="tablist" aria-label="شريط الغرف المباشر"></div>
-
-          <div id="radarCabinActiveBar" class="radar-cabin-active-bar hidden"></div>
-
-          <div id="radarCabinStageWrap" class="radar-cabin-stage-wrap hidden">
-            <div id="radarCabinStage" class="radar-cabin-stage"></div>
-          </div>
-
-          <div id="radarCabinEmptyHint" class="radar-cabin-empty-hint">
-            <i class="fa-solid fa-tower-broadcast" style="font-size:22px;color:#fbbf24;"></i>
-            <div>اختر غرفة من الشريط العلوي لفتح المراقبة الحية لآخر 30 رسالة والمايكات والتحكم الفوري</div>
-          </div>
-        </div>
-      `;
-
-      const formatRadarTime = (ms) => {
-        if (!ms) return '';
-        try {
-          return new Date(Number(ms)).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-        } catch {
-          return '';
-        }
-      };
-
-      const renderCabinMsgHtml = (rid, m) => {
-        if (!m || !m.id) return '';
-        const isSys = Boolean(m.is_admin_notice || m.msg_type === 'system' || m.sender_key === 'system:official' || m.sender_key === 'system:quizbot' || m.sender_key === 'system:welcomebot');
-        const senderKey = String(m.sender_key || '');
-        const isOwnerSender = m.sender_role === 'site_owner' && !isSys;
-        const rawTxt = String(m.content || '').trim();
-        const rawCol = String(m.text_color || '').trim();
-        let txtColor = '#f1f5f9';
-        if (/^#[0-9a-fA-F]{6}$/.test(rawCol)) {
-          const rC = parseInt(rawCol.slice(1, 3), 16);
-          const gC = parseInt(rawCol.slice(3, 5), 16);
-          const bC = parseInt(rawCol.slice(5, 7), 16);
-          const lum = (0.299 * rC + 0.587 * gC + 0.114 * bC) / 255;
-          if (lum >= 0.42) txtColor = rawCol;
-        }
-        const fontSize = Math.max(12, Math.min(17, Number(m.font_size || m.fontSize) || 13.5));
-
-        let bodyContentHtml = '';
-        if (m.msg_type === 'youtube' && m.video_meta?.videoId) {
-          const ytTitle = String(m.video_meta?.title || rawTxt || 'فيديو يوتيوب').trim();
-          const ytThumb = String(m.video_meta?.thumbnail || `https://i.ytimg.com/vi/${m.video_meta.videoId}/hqdefault.jpg`);
-          bodyContentHtml = `
-            <div class="radar-cabin-media-yt">
-              <img src="${escapeHtml(ytThumb)}" loading="lazy" alt="" />
-              <span>📺 ${escapeHtml(ytTitle)}</span>
-            </div>
-          `;
-        } else if (m.msg_type === 'image' && m.media_url) {
-          bodyContentHtml = `
-            ${rawTxt ? `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>` : ''}
-            <img src="${escapeHtml(m.media_url)}" class="radar-cabin-msg-img" loading="lazy" alt="صورة" onclick="window.open(this.src,'_blank')" />
-          `;
-        } else if (m.msg_type === 'audio' && m.media_url) {
-          bodyContentHtml = `
-            ${rawTxt ? `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>` : ''}
-            <audio controls src="${escapeHtml(m.media_url)}" class="radar-cabin-msg-audio"></audio>
-          `;
-        } else {
-          bodyContentHtml = `<div class="radar-cabin-msg-text" style="color:${escapeHtml(txtColor)};font-size:${fontSize}px;">${escapeHtml(rawTxt)}</div>`;
-        }
-
-        const replyHtml = m.reply_to && (m.reply_to.senderName || m.reply_to.content)
-          ? `<div class="radar-cabin-reply">↩️ ${escapeHtml(m.reply_to.senderName || 'عضو')}: ${escapeHtml(String(m.reply_to.content || '').slice(0, 70))}</div>`
-          : '';
-
-        const avatarHtml = formatAvatarHTML(m, 'sm');
-        const badgeHtml = roleBadgeHTML(m.sender_role || (isSys ? 'system' : 'member'), true);
-        const nameHtml = formatNameHTML(m, { surface: 'dark' });
-        const timeStr = formatRadarTime(m.created_at_ms || m.created_at);
-
-        return `
-          <div class="radar-cabin-msg-row ${isOwnerSender ? 'is-owner-msg' : ''} ${isSys ? 'is-sys-msg' : ''}" data-radar-msg-id="${escapeHtml(m.id)}">
-            <div class="radar-cabin-msg-avatar">${avatarHtml}</div>
-            <div class="radar-cabin-msg-main">
-              <div class="radar-cabin-msg-head">
-                <div class="radar-cabin-msg-identity">
-                  ${badgeHtml}
-                  ${nameHtml}
-                  ${timeStr ? `<span class="radar-cabin-msg-time">${escapeHtml(timeStr)}</span>` : ''}
-                </div>
-                <div class="radar-msg-actions">
-                  ${!isSys && senderKey && !isOwnerSender && senderKey !== state.user?.key ? `
-                    <button type="button" class="radar-mini-btn warn radar-mute-user-btn" data-rid="${escapeHtml(rid)}" data-uk="${escapeHtml(senderKey)}" data-uname="${escapeHtml(m.sender_name || '')}" title="كتم العضو (15 دقيقة)">
-                      <i class="fa-solid fa-volume-xmark"></i>
-                    </button>
-                  ` : ''}
-                  <button type="button" class="radar-mini-btn danger radar-del-msg-btn" data-rid="${escapeHtml(rid)}" data-mid="${escapeHtml(m.id)}" title="حذف الرسالة">
-                    <i class="fa-solid fa-trash-can"></i>
-                  </button>
-                </div>
-              </div>
-              ${replyHtml}
-              ${bodyContentHtml}
-            </div>
-          </div>
-        `;
-      };
-
-      const renderTopStrip = () => {
-        const strip = $('radarCabinStrip');
-        if (!strip) return;
-        const ordered = getOrderedEntries();
-        if ($('radarRoomsCountBadge')) {
-          $('radarRoomsCountBadge').textContent = `${ordered.length} غرف`;
-        }
-        if (!ordered.length) {
-          strip.innerHTML = '<div class="muted" style="padding:12px;">لا توجد غرف متاحة للمراقبة.</div>';
-          return;
-        }
-        strip.innerHTML = ordered.map((entry) => {
-          const r = entry.room || {};
-          const rid = r.id;
-          const cnt = Number(entry.onlineCount) || 0;
-          const micsCnt = Number(entry.activeMicsCount) || 0;
-          const isActiveRoom = cnt > 0 || micsCnt > 0;
-          const isOpen = activeRoomId === rid;
-          const thumbSrc = r.wallpaper_url || r.image_url || '';
-          const themeBg = r.bg_custom || THEME_SWATCHES[r.bg_theme] || THEME_SWATCHES.royal_night;
-          return `
-            <button type="button"
-              class="radar-strip-card ${isActiveRoom ? 'is-live-room' : ''} ${isOpen ? 'is-open-room' : ''}"
-              data-radar-strip-rid="${escapeHtml(rid)}"
-              aria-pressed="${isOpen ? 'true' : 'false'}">
-              <div class="radar-strip-thumb" style="background:${escapeHtml(themeBg)};">
-                ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" loading="lazy" decoding="async" alt="" />` : `<span class="radar-strip-ico">${escapeHtml(r.icon || '💬')}</span>`}
-                ${isActiveRoom ? '<span class="radar-strip-live-pill"><span class="radar-strip-live-dot"></span> نشطة</span>' : ''}
-              </div>
-              <div class="radar-strip-meta">
-                <div class="radar-strip-name" title="${escapeHtml(r.name || rid)}">${escapeHtml(r.icon || '💬')} ${escapeHtml(r.name || rid)}</div>
-                <div class="radar-strip-count">
-                  <i class="fa-solid fa-users"></i>
-                  <span>${cnt}</span>
-                  ${micsCnt > 0 ? `<span class="radar-strip-mics-tag"><i class="fa-solid fa-microphone"></i> ${micsCnt}</span>` : ''}
-                </div>
-              </div>
-            </button>
-          `;
-        }).join('');
-      };
-
-      const renderActiveBar = () => {
-        const bar = $('radarCabinActiveBar');
-        if (!bar) return;
-        const entry = activeRoomId ? radarMap.get(activeRoomId) : null;
-        if (!entry) {
-          bar.classList.add('hidden');
-          bar.innerHTML = '';
-          return;
-        }
-        const r = entry.room || {};
-        bar.classList.remove('hidden');
-        bar.innerHTML = `
-          <div class="radar-cabin-active-info">
-            <span class="radar-live-dot"></span>
-            <span>👑 الغرفة المفتوحة الآن:</span>
-            <strong>${escapeHtml(r.icon || '💬')} ${escapeHtml(r.name || activeRoomId)}</strong>
-            <span class="radar-online-pill" id="radarCabinHeaderOnlinePill"><i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل</span>
-          </div>
-          <div class="inline-row" style="gap:6px;">
-            <button type="button" class="radar-mini-btn danger radar-clear-room-btn" data-rid="${escapeHtml(activeRoomId)}" title="تنظيف الغرفة"><i class="fa-solid fa-broom"></i> تنظيف</button>
-            <button type="button" id="radarCloseStageBtn" class="radar-mini-btn" title="إغلاق المعاينة"><i class="fa-solid fa-xmark"></i> إغلاق</button>
-          </div>
-        `;
-        $('radarCloseStageBtn')?.addEventListener('click', () => closeCabinRoom());
-      };
-
-      const renderStageMics = () => {
-        if (!activeRoomId) return;
-        const entry = radarMap.get(activeRoomId);
-        const micsEl = $('radarCabinMics');
-        if (!entry || !micsEl) return;
-        const activeMics = Array.isArray(entry.activeMics) ? entry.activeMics.filter((s) => s && s.holderKey) : [];
-        entry.activeMicsCount = activeMics.length;
-        if (!activeMics.length) {
-          micsEl.innerHTML = '<span class="muted" style="font-size:11.5px;"><i class="fa-solid fa-microphone-slash"></i> لا يوجد متحدثون على المايك حالياً</span>';
-          return;
-        }
-        micsEl.innerHTML = activeMics.map((s) => `
-          <div class="radar-mic-chip">
-            <span><i class="fa-solid fa-microphone"></i> #${Number(s.slot)} ${escapeHtml(s.holderName || s.holderKey)}</span>
-            ${s.holderRole !== 'site_owner' && s.holderKey !== state.user?.key ? `
-              <button type="button" class="radar-mini-btn danger radar-kick-mic-btn" data-rid="${escapeHtml(activeRoomId)}" data-slot="${Number(s.slot)}" data-uk="${escapeHtml(s.holderKey)}" title="سحب من المايك">
-                <i class="fa-solid fa-arrow-down"></i> سحب
-              </button>
-            ` : ''}
-          </div>
-        `).join('');
-      };
-
-      const renderStageOnlineCount = () => {
-        if (!activeRoomId) return;
-        const entry = radarMap.get(activeRoomId);
-        if (!entry) return;
-        const pill = $('radarCabinHeaderOnlinePill');
-        if (pill) pill.innerHTML = `<i class="fa-solid fa-users"></i> ${Number(entry.onlineCount) || 0} متصل`;
-        const stripCard = $('radarCabinStrip')?.querySelector(`.radar-strip-card[data-radar-strip-rid="${CSS.escape(activeRoomId)}"]`);
-        if (stripCard) {
-          const cntSpan = stripCard.querySelector('.radar-strip-count span');
-          if (cntSpan) cntSpan.textContent = String(Number(entry.onlineCount) || 0);
-        }
-      };
-
-      const renderStageMessages = (scrollBottom = false) => {
-        if (!activeRoomId) return;
-        const entry = radarMap.get(activeRoomId);
-        const feed = $('radarCabinFeed');
-        if (!entry || !feed) return;
-        const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
-        const msgs = (Array.isArray(entry.messages) ? entry.messages : []).slice(-30);
-        feed.innerHTML = msgs.length
-          ? msgs.map((m) => renderCabinMsgHtml(activeRoomId, m)).join('')
-          : '<div class="muted" style="text-align:center;padding:30px 10px;">لا توجد رسائل في هذه الغرفة حالياً.</div>';
-        if (scrollBottom || wasNearBottom) {
-          feed.scrollTop = feed.scrollHeight;
-        }
-      };
-
-      const renderStageShell = () => {
-        const wrap = $('radarCabinStageWrap');
-        const stage = $('radarCabinStage');
-        const emptyHint = $('radarCabinEmptyHint');
-        if (!wrap || !stage) return;
-        const entry = activeRoomId ? radarMap.get(activeRoomId) : null;
-        if (!entry) {
-          wrap.classList.add('hidden');
-          stage.innerHTML = '';
-          stage.style.backgroundImage = '';
-          stage.style.background = '';
-          emptyHint?.classList.remove('hidden');
-          renderActiveBar();
-          renderTopStrip();
-          return;
-        }
-
-        const r = entry.room || {};
-        emptyHint?.classList.add('hidden');
-        wrap.classList.remove('hidden');
-        stage.style.backgroundImage = '';
-        stage.style.background = '';
-        if (r.wallpaper_url) {
-          stage.style.backgroundImage = `url("${r.wallpaper_url}")`;
-        } else if (r.bg_custom) {
-          stage.style.background = r.bg_custom;
-        } else {
-          stage.style.background = THEME_SWATCHES[r.bg_theme] || THEME_SWATCHES.royal_night;
-        }
-
-        stage.innerHTML = `
-          <div class="radar-cabin-backdrop-overlay"></div>
-          <div class="radar-cabin-stage-inner">
-            <div id="radarCabinMics" class="radar-mics-strip radar-cabin-mics"></div>
-            <div id="radarCabinFeed" class="radar-cabin-feed">
-              ${!entry.loadedDetail ? '<div class="muted" style="text-align:center;padding:28px 10px;"><i class="fa-solid fa-spinner fa-spin"></i> جاري تحميل آخر 30 رسالة للغرفة...</div>' : ''}
-            </div>
-            <form id="radarCabinComposer" class="radar-composer-row radar-cabin-composer" data-rid="${escapeHtml(activeRoomId)}">
-              <input type="text" class="radar-quick-input" maxlength="500" placeholder="اكتب رسالة باسم المالك إلى ${escapeHtml(r.name || activeRoomId)}..." />
-              <button type="submit" class="btn-primary btn-xs" style="min-height:38px;padding:0 14px;"><i class="fa-solid fa-paper-plane"></i> إرسال</button>
-            </form>
-          </div>
-        `;
-        renderActiveBar();
-        renderTopStrip();
-        renderStageMics();
-        if (entry.loadedDetail) {
-          renderStageMessages(true);
-        }
-      };
-
-      const startRadarSubscription = () => {
-        if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
-        const listenIds = activeRoomId ? [activeRoomId] : [];
-        window.AsilRealtime?.startMultiRoomRadar?.(listenIds, {
-          summaryOnly: !activeRoomId,
-          onRoomMessages(rid, msgs) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.loadedDetail = true;
-            entry.messages = Array.isArray(msgs) ? msgs.slice(-30) : [];
-            renderStageMessages(false);
-          },
-          onNewMessage(msg) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id || msg.room_id !== activeRoomId) return;
-            const entry = radarMap.get(msg.room_id);
-            if (!entry) return;
-            entry.loadedDetail = true;
-            if (!entry.messages.some((m) => String(m.id) === String(msg.id))) {
-              entry.messages.push(msg);
-              entry.messages = entry.messages.slice(-30);
-              renderStageMessages(true);
-            }
-          },
-          onMessageUpdated(msg) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !msg?.room_id || msg.room_id !== activeRoomId) return;
-            const entry = radarMap.get(msg.room_id);
-            if (!entry) return;
-            const idx = entry.messages.findIndex((m) => String(m.id) === String(msg.id));
-            if (idx >= 0) {
-              entry.messages[idx] = msg;
-              renderStageMessages(false);
-            }
-          },
-          onMessageDeleted(rid, msgId) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.messages = entry.messages.filter((m) => String(m.id) !== String(msgId));
-            renderStageMessages(false);
-          },
-          onRoomCleared(rid) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.messages = [];
-            renderStageMessages(false);
-          },
-          onRoomMics(rid, slots) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.activeMics = (Array.isArray(slots) ? slots : []).filter((s) => s && s.holderKey);
-            entry.activeMicsCount = entry.activeMics.length;
-            renderStageMics();
-            renderTopStrip();
-          },
-          onRoomUsers(rid, users) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || rid !== activeRoomId) return;
-            const entry = radarMap.get(rid);
-            if (!entry) return;
-            entry.onlineCount = Array.isArray(users) ? users.length : 0;
-            renderStageOnlineCount();
-            renderTopStrip();
-          },
-          onPresenceMap(byRoom) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !byRoom || !activeRoomId) return;
-            if (Array.isArray(byRoom[activeRoomId])) {
-              const entry = radarMap.get(activeRoomId);
-              if (entry) {
-                entry.onlineCount = byRoom[activeRoomId].length;
-                renderStageOnlineCount();
-                renderTopStrip();
-              }
-            }
-          },
-          onRooms(rooms) {
-            if (state.activeAdminTab !== 'live_rooms_monitor' || !Array.isArray(rooms)) return;
-            rooms.forEach((rm) => {
-              if (!rm?.id) return;
-              const existing = radarMap.get(rm.id);
-              if (existing) {
-                existing.room = rm;
-                if (rm.realOnlineCount !== undefined) existing.onlineCount = Number(rm.realOnlineCount) || 0;
-              } else {
-                radarMap.set(rm.id, {
-                  room: rm,
-                  onlineCount: Number(rm.realOnlineCount ?? 0),
-                  activeMicsCount: 0,
-                  activeMics: [],
-                  messages: [],
-                  loadedDetail: false
-                });
-              }
-            });
-            renderTopStrip();
-            if (activeRoomId) renderStageOnlineCount();
-          }
-        });
-      };
-
-      const closeCabinRoom = () => {
-        activeRoomId = null;
-        lockedRoomOrder = null;
-        radarRequestSeq += 1;
-        renderStageShell();
-        startRadarSubscription();
-      };
-
-      const openCabinRoom = async (rid) => {
-        if (!rid || !radarMap.has(rid)) return;
-        if (activeRoomId === rid) {
-          closeCabinRoom();
-          return;
-        }
-        if (!Array.isArray(lockedRoomOrder)) {
-          lockedRoomOrder = getOrderedEntries().map((e) => e.room.id);
-        }
-        activeRoomId = rid;
-        const entry = radarMap.get(rid);
-        entry.loadedDetail = false;
-        renderStageShell();
-        startRadarSubscription();
-
-        const mySeq = ++radarRequestSeq;
-        try {
-          const res = await api(`/api/owner/live-rooms-radar?roomId=${encodeURIComponent(rid)}`);
-          if (state.activeAdminTab !== 'live_rooms_monitor' || mySeq !== radarRequestSeq || activeRoomId !== rid) return;
-          const item = res?.item;
-          if (item?.room?.id) {
-            entry.room = item.room;
-            entry.onlineCount = Number(item.realOnlineCount ?? item.onlineCount ?? 0);
-            entry.activeMics = Array.isArray(item.activeMics) ? item.activeMics : [];
-            entry.activeMicsCount = entry.activeMics.length;
-            entry.messages = Array.isArray(item.messages) ? item.messages.slice(-30) : [];
-            entry.loadedDetail = true;
-            renderStageMics();
-            renderStageOnlineCount();
-            renderActiveBar();
-            renderTopStrip();
-            renderStageMessages(true);
-          }
-        } catch (err) {
-          if (activeRoomId === rid) showToast(err.message || 'تعذر تحميل بث الغرفة.', true);
-        }
-      };
-
-      const hydrateSummaryAndStart = async () => {
-        try {
-          const res = await api('/api/owner/live-rooms-radar?summary=1');
-          if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
-          if (Array.isArray(res?.rooms)) {
-            const nextIds = new Set();
-            res.rooms.forEach((item) => {
-              if (!item?.room?.id) return;
-              nextIds.add(item.room.id);
-              const existing = radarMap.get(item.room.id);
-              if (existing) {
-                existing.room = item.room;
-                existing.onlineCount = Number(item.realOnlineCount ?? item.onlineCount ?? 0);
-                existing.activeMicsCount = Number(item.activeMicsCount) || 0;
-              } else {
-                radarMap.set(item.room.id, {
-                  room: item.room,
-                  onlineCount: Number(item.realOnlineCount ?? item.onlineCount ?? 0),
-                  activeMicsCount: Number(item.activeMicsCount) || 0,
-                  activeMics: [],
-                  messages: [],
-                  loadedDetail: false
-                });
-              }
-            });
-            for (const oldId of [...radarMap.keys()]) {
-              if (!nextIds.has(oldId)) radarMap.delete(oldId);
-            }
-          }
-        } catch (err) {
-          showToast(err.message || 'تعذر تحميل ملخص الغرف.', true);
-        }
-        if (state.activeAdminTab !== 'live_rooms_monitor' || !body.isConnected) return;
-        renderTopStrip();
-        if (activeRoomId && radarMap.has(activeRoomId)) {
-          const curId = activeRoomId;
-          activeRoomId = null;
-          await openCabinRoom(curId);
-        } else {
-          startRadarSubscription();
-        }
-      };
-
-      $('radarCabinStrip')?.addEventListener('click', (e) => {
-        const card = e.target.closest('.radar-strip-card');
-        if (!card) return;
-        const rid = card.dataset.radarStripRid;
-        if (rid) openCabinRoom(rid);
-      });
-
-      const cabinShell = body.querySelector('.radar-cabin-shell');
-      cabinShell?.addEventListener('click', async (e) => {
-        const delBtn = e.target.closest('.radar-del-msg-btn');
-        if (delBtn) {
-          const rid = delBtn.dataset.rid;
-          const mid = delBtn.dataset.mid;
-          if (!rid || !mid) return;
-          try {
-            await api(`/api/chat/messages/${encodeURIComponent(mid)}?roomId=${encodeURIComponent(rid)}`, { method: 'DELETE' });
-            const entry = radarMap.get(rid);
-            if (entry) {
-              entry.messages = entry.messages.filter((m) => String(m.id) !== String(mid));
-              if (activeRoomId === rid) renderStageMessages(false);
-            }
-            showToast('تم حذف الرسالة من الغرفة.');
-          } catch (err) { showToast(err.message, true); }
-          return;
-        }
-
-        const muteBtn = e.target.closest('.radar-mute-user-btn');
-        if (muteBtn) {
-          const rid = muteBtn.dataset.rid;
-          const uk = muteBtn.dataset.uk;
-          const uname = muteBtn.dataset.uname || uk;
-          if (!uk) return;
-          try {
-            await api('/api/mod/mute', { method: 'POST', body: { targetKey: uk, roomId: rid, durationMinutes: 15, reason: 'كتم سريع من رادار الغرف' } });
-            showToast(`تم كتم "${uname}" لمدة 15 دقيقة.`);
-          } catch (err) { showToast(err.message, true); }
-          return;
-        }
-
-        const kickMicBtn = e.target.closest('.radar-kick-mic-btn');
-        if (kickMicBtn) {
-          const rid = kickMicBtn.dataset.rid;
-          const slot = Number(kickMicBtn.dataset.slot);
-          const uk = kickMicBtn.dataset.uk;
-          if (!rid) return;
-          try {
-            const res = await api('/api/chat/mics/kick', { method: 'POST', body: { roomId: rid, slot, targetKey: uk } });
-            const entry = radarMap.get(rid);
-            if (entry && Array.isArray(res?.slots)) {
-              entry.activeMics = res.slots.filter((s) => s && s.holderKey);
-              entry.activeMicsCount = entry.activeMics.length;
-              if (activeRoomId === rid) renderStageMics();
-              renderTopStrip();
-            }
-            showToast('تم سحب العضو من المايك بنجاح.');
-          } catch (err) { showToast(err.message, true); }
-          return;
-        }
-
-        const clearBtn = e.target.closest('.radar-clear-room-btn');
-        if (clearBtn) {
-          const rid = clearBtn.dataset.rid;
-          if (!rid) return;
-          try {
-            await api('/api/mod/clear-room', { method: 'POST', body: { roomId: rid } });
-            const entry = radarMap.get(rid);
-            if (entry) {
-              entry.messages = [];
-              if (activeRoomId === rid) renderStageMessages(false);
-            }
-            showToast('تم تنظيف الغرفة بنجاح.');
-          } catch (err) { showToast(err.message, true); }
-        }
-      });
-
-      cabinShell?.addEventListener('submit', async (e) => {
-        const form = e.target.closest('#radarCabinComposer');
-        if (!form) return;
-        e.preventDefault();
-        const rid = form.dataset.rid;
-        const inp = form.querySelector('.radar-quick-input');
-        const text = (inp?.value || '').trim();
-        if (!rid || !text) return;
-        inp.value = '';
-        try {
-          const res = await api('/api/owner/action', {
-            method: 'POST',
-            body: { action: 'radar_send_message', roomId: rid, content: text }
-          });
-          if (res?.msg) {
-            const entry = radarMap.get(rid);
-            if (entry && !entry.messages.some((m) => String(m.id) === String(res.msg.id))) {
-              entry.messages.push(res.msg);
-              entry.messages = entry.messages.slice(-30);
-              if (activeRoomId === rid) renderStageMessages(true);
-            }
-          }
-        } catch (err) {
-          showToast(err.message, true);
-          inp.value = text;
-        }
-      });
-
-      $('radarRefreshAllBtn')?.addEventListener('click', () => {
-        hydrateSummaryAndStart();
-      });
-
-      hydrateSummaryAndStart();
-    }
-
     function renderAuditLogTab(body, ov, suite, isOwner) {
       const logs = Array.isArray(suite.adminLogs) ? suite.adminLogs : (Array.isArray(ov.adminLogs) ? ov.adminLogs : []);
       const pmAlerts = Array.isArray(suite.pmLinkAlerts) ? suite.pmLinkAlerts : [];
@@ -5570,7 +5034,7 @@
                   <tr>
                     <td>
                       <div style="display:flex;align-items:center;gap:8px;">
-                        ${row.avatarUrl ? `<img src="${escapeHtml(row.avatarUrl)}" style="width:30px;height:30px;border-radius:8px;object-fit:cover;" alt="" />` : ''}
+                        ${row.avatarUrl ? `<img src="${escapeHtml(row.avatarUrl)}" loading="lazy" decoding="async" style="width:30px;height:30px;border-radius:8px;object-fit:cover;" alt="" />` : ''}
                         <div>
                           <strong>${escapeHtml(row.displayName || row.username)}</strong>
                           <div class="muted" style="font-size:11px;">@${escapeHtml(row.username || '')}</div>
@@ -5818,6 +5282,7 @@
         activeTabsContainer = tabsEl;
       },
       refreshPanel,
+      selectTab,
       renderTab,
       syncOwnerTabVisibility,
       getPanelCaps,
@@ -5831,7 +5296,6 @@
     openModal(ctx, rawTab = 'auto', preselectRoomId = null, subOverride = null) {
       const isOwnerInit = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
       if (!isOwnerInit) {
-        stopLiveRadarSafe();
         if (typeof ctx.showToast === 'function') {
           ctx.showToast('مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.', true);
         }
@@ -5840,6 +5304,7 @@
       ensureAdminModalCss();
       const renderer = createRenderer(ctx);
       ctx.renderTab = renderer.renderTab;
+      ctx.selectTab = renderer.selectTab;
       const modal = ensureModalElement(ctx);
       const bodyEl = document.getElementById('adminModalBody');
       const tabsEl = document.getElementById('adminModalTabsBar');
@@ -5852,7 +5317,6 @@
         if (!mEl || mEl.classList.contains('hidden')) return;
         const ownerNow = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
         if (!ownerNow) {
-          stopLiveRadarSafe();
           if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
           else mEl.classList.add('hidden');
           if (typeof ctx.showToast === 'function') ctx.showToast('تم سحب صلاحيات لوحة التحكم من حسابك.', true);
@@ -5870,13 +5334,10 @@
           const activeTag = document.activeElement?.tagName;
           const isTypingInsideModal = activeTag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && mEl.contains(document.activeElement);
           const curTab = ctx.state.activeAdminTab || 'ranks_matrix';
-          if (curTab === 'live_rooms_monitor') {
-            return;
-          }
           if (payload && payload.kind && !isTypingInsideModal) {
             clearTimeout(syncDebounceTimer);
             syncDebounceTimer = setTimeout(() => {
-              renderer.refreshPanel(curTab, ctx.state.editingRoomId || null, null, true);
+              renderer.refreshPanel(curTab, ctx.state.editingRoomId || null, null, true, true);
             }, 400);
           } else if (!isTypingInsideModal) {
             renderer.renderOwnerEmergencyBar(true, ctx.state.adminOverview, ctx.state.ownerSuite);
@@ -5887,7 +5348,7 @@
 
       if (typeof ctx.openModal === 'function') ctx.openModal('adminModal');
       else modal.classList.remove('hidden');
-      return renderer.refreshPanel(rawTab, preselectRoomId, subOverride);
+      return renderer.refreshPanel(rawTab, preselectRoomId, subOverride, false, true);
     },
     mountStandalone(rootEl, opts = {}) {
       ensureAdminModalCss();
@@ -5895,7 +5356,6 @@
       const renderer = createRenderer(ctx);
       const isOwner = ctx.state.user?.role === 'site_owner' || Boolean(ctx.state.user?.isSupremeOwner);
       if (!isOwner) {
-        stopLiveRadarSafe();
         rootEl.innerHTML = '<div class="form-error" style="margin:24px;">مركز القيادة والإدارة الموحّد مخصص لصاحب الموقع (المستوى 15) فقط.</div>';
         return Promise.resolve();
       }
@@ -5927,10 +5387,9 @@
       renderer.syncOwnerTabVisibility();
 
       wireAccordionNav(tabsEl, (tabName) => {
-        renderer.renderTab(tabName);
+        renderer.selectTab(tabName);
       });
       document.getElementById('standaloneAdmLogoutBtn')?.addEventListener('click', () => {
-        stopLiveRadarSafe();
         if (typeof opts.onLogout === 'function') opts.onLogout();
         else {
           localStorage.removeItem('arabic_chat_token_v3');
@@ -5938,7 +5397,7 @@
         }
       });
 
-      return renderer.refreshPanel(opts.initialTab || 'ranks_matrix');
+      return renderer.refreshPanel(opts.initialTab || 'ranks_matrix', null, null, false, true);
     }
   };
 })();

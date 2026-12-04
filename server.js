@@ -1462,34 +1462,6 @@ function emitAdminSyncEvent(kind = 'general', detail = {}) {
     }
   }
 }
-const OWNER_RADAR_ROOM = 'owner_radar';
-function hasOwnerRadarSubscribers() {
-  if (!io) return false;
-  const room = io.sockets?.adapter?.rooms?.get(OWNER_RADAR_ROOM);
-  return Boolean(room && room.size > 0);
-}
-function emitToOwnerRadar(event, payload) {
-  if (!io || !event || !hasOwnerRadarSubscribers()) return;
-  if (event === 'radar_rooms') {
-    io.to(OWNER_RADAR_ROOM).emit(event, payload);
-    return;
-  }
-  const targetRoomId = String(payload?.room_id || payload?.roomId || '').trim();
-  const roomSockets = io.sockets?.adapter?.rooms?.get(OWNER_RADAR_ROOM);
-  if (!roomSockets) return;
-  for (const sid of roomSockets) {
-    const sock = io.sockets.sockets.get(sid);
-    if (!sock) continue;
-    if (sock.data?.radarSummaryOnly) continue;
-    const subRoomId = String(sock.data?.radarRoomId || '').trim();
-    if (subRoomId && targetRoomId && subRoomId !== targetRoomId) continue;
-    try {
-      sock.emit(event, payload);
-    } catch {
-      // ignore
-    }
-  }
-}
 const recentDeletedMsgLog = new Map(); // msgId -> deletedAtMs
 const recentUpdatedMsgLog = new Map(); // msgId -> updatedAtMs
 function recordDeletedMessage(msgId) {
@@ -1690,7 +1662,6 @@ function syncRoomMicsToFirestore(roomId) {
   db.syncRoomMicsDoc(roomId, slots);
   if (io) {
     io.to(roomId).emit('room_mics', { roomId, slots });
-    emitToOwnerRadar('radar_room_mics', { roomId, slots });
   }
 }
 
@@ -1716,6 +1687,28 @@ function computeRoomKingKey(roomId) {
   return topKey;
 }
 
+let presenceSeq = 1;
+let roomsListSeq = 1;
+const roomUsersSeqMap = new Map();
+
+function bumpRoomUsersSeq(roomId) {
+  if (!roomId) return;
+  roomUsersSeqMap.set(roomId, (roomUsersSeqMap.get(roomId) || 1) + 1);
+}
+
+function getRoomUsersSeq(roomId) {
+  return roomUsersSeqMap.get(roomId) || 1;
+}
+
+function hasConnectedOwnerSocket() {
+  for (const [key, sockSet] of userSocketsMap.entries()) {
+    if (!sockSet || sockSet.size === 0) continue;
+    const entry = onlinePresenceMap.get(key);
+    if (entry && isViewerSupremeOwner(entry)) return true;
+  }
+  return false;
+}
+
 function getRoomUsersList(roomId, viewerIsOwner = false) {
   const byKey = new Map();
   for (const entry of onlinePresenceMap.values()) {
@@ -1727,57 +1720,67 @@ function getRoomUsersList(roomId, viewerIsOwner = false) {
         userId: entry.userId,
         isGuest: entry.isGuest,
         name: entry.name,
-        displayName: entry.displayName,
-        username: entry.username,
         role: entry.role,
-        rank: rankObj,
+        isSupremeOwner: Boolean(entry.isSupremeOwner),
         level: Number(rankObj?.power || (entry.isGuest ? 1 : 2)),
         nameColor: entry.nameColor,
-        textColor: entry.textColor,
         nameBgColor: entry.nameBgColor,
         neonColor: entry.neonColor,
         fontFamily: normalizeProfileFont(entry.fontFamily),
-        fontStyle: entry.fontStyle,
-        fontSize: Math.max(13, Math.min(17, Number(entry.fontSize) || 14)),
+        nameFontStyle: normalizeFontStyle(entry.nameFontStyle || entry.fontStyle),
         nameFontSize: Math.max(13, Math.min(18, Number(entry.nameFontSize) || 14)),
         nameStyleMode: entry.nameStyleMode || 'solid',
         nameGradient: entry.nameGradient || 'gold_royal',
         avatarUrl: entry.avatarUrl,
-        coverUrl: entry.coverUrl || '',
         avatarFrame: entry.avatarFrame,
         nameplateStyle: entry.nameplateStyle,
         nameShine: entry.nameShine || 'none',
         nameAnim: entry.nameAnim || 'none',
         nameAnimSpeed: entry.nameAnimSpeed || 'normal',
-        profileBgEffect: entry.profileBgEffect || 'none',
         vipWings: Boolean(entry.vipWings),
-        profileMusic: entry.profileMusic || '',
-        bio: entry.bio || '',
-        statusText: entry.statusText || '',
-        age: entry.age || '',
-        gender: entry.gender || '',
-        country: entry.country || '',
-        allowCalls: entry.allowCalls !== false,
-        allowPm: entry.allowPm !== false,
-        likesCount: Number(entry.likesCount) || 0,
-        ratingAvg: Number(entry.ratingAvg) || 5.0,
-        ratingCount: Number(entry.ratingCount) || 0,
         isStealth: entryStealth,
         isHidden: entryStealth,
         isGhosted: Boolean(entry.isGhosted),
         isShadowMuted: Boolean(entry.isShadowMuted || guestShadowMutedKeys.has(entry.key)),
         isFrozen: Boolean(entry.isFrozen || guestFrozenKeys.has(entry.key)),
-        coins: Number(entry.coins) || 0,
-        vipFamily: entry.vipFamily || '',
         activityPoints: Number(entry.activityPoints) || 0,
-        giftsReceived: Number(entry.giftsReceived) || 0,
-        giftsSent: Number(entry.giftsSent) || 0
+        roomId: entry.roomId || roomId
       });
     }
   }
   const virtualUsers = getActiveVirtualMembersForRooms();
   for (const vu of virtualUsers) {
-    if (vu.roomId === roomId) byKey.set(vu.key, vu);
+    if (vu.roomId === roomId) {
+      byKey.set(vu.key, {
+        key: vu.key,
+        virtualId: vu.virtualId,
+        userId: null,
+        isGuest: false,
+        isVirtual: true,
+        name: vu.name,
+        role: vu.role,
+        level: Number(vu.level || 4),
+        nameColor: vu.nameColor,
+        nameBgColor: vu.nameBgColor || '',
+        neonColor: vu.neonColor || '',
+        fontFamily: vu.fontFamily || 'Cairo',
+        nameFontStyle: vu.fontStyle || 'Normal',
+        nameFontSize: Number(vu.nameFontSize) || 14,
+        nameStyleMode: vu.nameStyleMode || 'solid',
+        nameGradient: vu.nameGradient || 'gold_royal',
+        avatarUrl: vu.avatarUrl || '',
+        avatarFrame: vu.avatarFrame || 'none',
+        nameplateStyle: vu.nameplateStyle || 'default',
+        nameShine: vu.nameShine || 'none',
+        nameAnim: vu.nameAnim || 'none',
+        nameAnimSpeed: vu.nameAnimSpeed || 'normal',
+        vipWings: Boolean(vu.vipWings),
+        isStealth: false,
+        isHidden: false,
+        activityPoints: Number(vu.activityPoints) || 0,
+        roomId: vu.roomId
+      });
+    }
   }
   return [...byKey.values()].sort(
     (a, b) =>
@@ -1801,32 +1804,25 @@ function buildGlobalOnlineUsers(viewerIsOwner = false) {
       isGuest: entry.isGuest,
       name: entry.name,
       role: entry.role,
-      rank: db.getRankByKey(entry.role),
+      isSupremeOwner: Boolean(entry.isSupremeOwner),
       nameColor: entry.nameColor,
+      nameBgColor: entry.nameBgColor || '',
+      neonColor: entry.neonColor || '',
+      fontFamily: normalizeProfileFont(entry.fontFamily),
+      nameFontStyle: normalizeFontStyle(entry.nameFontStyle || entry.fontStyle),
+      nameFontSize: Math.max(13, Math.min(18, Number(entry.nameFontSize) || 14)),
+      nameStyleMode: entry.nameStyleMode || 'solid',
+      nameGradient: entry.nameGradient || 'gold_royal',
       avatarUrl: entry.avatarUrl,
-      coverUrl: entry.coverUrl || '',
       avatarFrame: entry.avatarFrame,
       nameplateStyle: entry.nameplateStyle,
       nameShine: entry.nameShine || 'none',
       nameAnim: entry.nameAnim || 'none',
       nameAnimSpeed: entry.nameAnimSpeed || 'normal',
-      profileBgEffect: entry.profileBgEffect || 'none',
       vipWings: Boolean(entry.vipWings),
-      profileMusic: entry.profileMusic || '',
-      bio: entry.bio || '',
-      statusText: entry.statusText || '',
-      age: entry.age || '',
-      gender: entry.gender || '',
-      country: entry.country || '',
-      allowCalls: entry.allowCalls !== false,
-      allowPm: entry.allowPm !== false,
-      likesCount: Number(entry.likesCount) || 0,
-      ratingAvg: Number(entry.ratingAvg) || 5.0,
-      ratingCount: Number(entry.ratingCount) || 0,
       isGhosted: Boolean(entry.isGhosted),
       isShadowMuted: Boolean(entry.isShadowMuted || guestShadowMutedKeys.has(entry.key)),
       isFrozen: Boolean(entry.isFrozen || guestFrozenKeys.has(entry.key)),
-      vipFamily: entry.vipFamily || '',
       activityPoints: Number(entry.activityPoints) || 0,
       roomId: entry.roomId || null,
       roomName: rm ? rm.name : ''
@@ -1834,7 +1830,28 @@ function buildGlobalOnlineUsers(viewerIsOwner = false) {
   }
   const virtualUsers = getActiveVirtualMembersForRooms();
   for (const vu of virtualUsers) {
-    byKey.set(vu.key, vu);
+    byKey.set(vu.key, {
+      key: vu.key,
+      virtualId: vu.virtualId,
+      userId: null,
+      isGuest: false,
+      isVirtual: true,
+      name: vu.name,
+      role: vu.role,
+      nameColor: vu.nameColor,
+      avatarUrl: vu.avatarUrl || '',
+      avatarFrame: vu.avatarFrame || 'none',
+      nameplateStyle: vu.nameplateStyle || 'default',
+      nameShine: vu.nameShine || 'none',
+      nameAnim: vu.nameAnim || 'none',
+      nameAnimSpeed: vu.nameAnimSpeed || 'normal',
+      vipWings: Boolean(vu.vipWings),
+      isStealth: false,
+      isHidden: false,
+      activityPoints: Number(vu.activityPoints) || 0,
+      roomId: vu.roomId || null,
+      roomName: vu.roomName || ''
+    });
   }
   return [...byKey.values()].sort(
     (a, b) =>
@@ -1853,37 +1870,20 @@ function buildPersistentMembersList(viewerIsOwner = false) {
     const key = `user:${u.id}`;
     const isStealth = isUserStealth(u);
     const live = onlineByKey.get(key);
-    const ratingCount = Number(u.rating_count) || 0;
-    const ratingAvg = ratingCount > 0 ? Number(((Number(u.rating_sum) || 0) / ratingCount).toFixed(1)) : 5.0;
     return {
       key,
       userId: u.id,
       isGuest: false,
-      username: u.username,
       name: db.getEffectiveName(u),
-      displayName: u.display_name || u.username,
       role: u.role,
-      rank: db.getRankByKey(u.role),
+      isSupremeOwner: db.isSupremeOwnerEmail(u.email),
       avatarUrl: u.avatar_url || '',
-      coverUrl: u.cover_url || '',
       avatarFrame: u.avatar_frame || 'none',
       nameplateStyle: u.nameplate_style || 'default',
       nameShine: u.name_shine || 'none',
       nameAnim: normalizeNameAnim(u.name_anim),
       nameAnimSpeed: normalizeNameAnimSpeed(u.name_anim_speed),
-      profileBgEffect: u.profile_bg_effect || 'none',
       vipWings: Boolean(u.vip_wings),
-      profileMusic: u.profile_music || '',
-      bio: u.bio || '',
-      statusText: u.status_text || '',
-      age: u.age || '',
-      gender: u.gender || '',
-      country: u.country || '',
-      allowCalls: u.allow_calls !== 0,
-      allowPm: u.allow_pm !== 0,
-      likesCount: Number(u.likes_count) || 0,
-      ratingAvg,
-      ratingCount,
       isGhosted: Boolean(u.is_ghosted),
       isStealth,
       isHidden: isStealth,
@@ -1892,15 +1892,12 @@ function buildPersistentMembersList(viewerIsOwner = false) {
       nameBgColor: u.name_bg_color || '',
       neonColor: u.neon_color || '',
       fontFamily: normalizeProfileFont(u.font_family),
-      fontStyle: normalizeFontStyle(u.font_style),
       nameFontStyle: normalizeFontStyle(u.name_font_style || u.font_style),
       nameFontSize: Math.max(13, Math.min(18, Number(u.name_font_size) || 14)),
       nameStyleMode: ['solid', 'gradient', 'glow'].includes(String(u.name_style_mode)) ? String(u.name_style_mode) : 'solid',
       nameGradient: u.name_gradient || 'gold_royal',
-      vipFamily: u.vip_family || '',
       coins: Number(u.coins) || 0,
       activityPoints: Number(u.activity_points) || 0,
-      giftsReceived: Number(u.gifts_received) || 0,
       roomId: live?.roomId || null,
       online: (viewerIsOwner || !isStealth) && Boolean(live)
     };
@@ -1910,38 +1907,22 @@ function buildPersistentMembersList(viewerIsOwner = false) {
   const registeredKeys = new Set(registered.map((m) => m.key));
   const guests = db.getAllGuests()
     .filter((g) => g && g.key && !registeredKeys.has(g.key))
-    .slice(0, 200)
+    .slice(0, 120)
     .map((g) => {
       const live = onlineByKey.get(g.key);
       return {
         key: g.key,
         userId: null,
         isGuest: true,
-        username: g.name || 'زائر',
         name: g.name || 'زائر',
-        displayName: g.display_name || g.name || 'زائر',
         role: 'guest',
-        rank: guestRank,
         avatarUrl: g.avatar_url || '',
-        coverUrl: '',
         avatarFrame: g.avatar_frame || 'none',
         nameplateStyle: g.nameplate_style || 'default',
         nameShine: g.name_shine || 'none',
         nameAnim: normalizeNameAnim(g.name_anim),
         nameAnimSpeed: normalizeNameAnimSpeed(g.name_anim_speed),
-        profileBgEffect: 'none',
         vipWings: false,
-        profileMusic: '',
-        bio: g.bio || '',
-        statusText: '',
-        age: '',
-        gender: '',
-        country: g.country || '',
-        allowCalls: true,
-        allowPm: true,
-        likesCount: 0,
-        ratingAvg: 5.0,
-        ratingCount: 0,
         isGhosted: false,
         isStealth: false,
         isHidden: false,
@@ -1950,16 +1931,12 @@ function buildPersistentMembersList(viewerIsOwner = false) {
         nameBgColor: g.name_bg_color || '',
         neonColor: g.neon_color || '',
         fontFamily: normalizeProfileFont(g.font_family),
-        fontStyle: normalizeFontStyle(g.font_style),
         nameFontStyle: normalizeFontStyle(g.font_style),
         nameFontSize: Math.max(13, Math.min(18, Number(g.name_font_size) || 14)),
         nameStyleMode: ['solid', 'gradient', 'glow'].includes(String(g.name_style_mode)) ? String(g.name_style_mode) : 'solid',
         nameGradient: g.name_gradient || 'gold_royal',
-        vipFamily: '',
         coins: 0,
         activityPoints: 0,
-        giftsReceived: 0,
-        lastSeenAt: g.last_seen_at || g.created_at || '',
         roomId: live?.roomId || null,
         online: Boolean(live)
       };
@@ -1979,19 +1956,33 @@ function buildPersistentMembersList(viewerIsOwner = false) {
 function buildRoomsPayload(viewerIsOwner = false) {
   const boost = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
   const virtualUsers = getActiveVirtualMembersForRooms();
+  const roomKeyMap = new Map();
+  for (const e of onlinePresenceMap.values()) {
+    if (!e || !e.roomId) continue;
+    if (!viewerIsOwner && isStealthEntry(e)) continue;
+    let set = roomKeyMap.get(e.roomId);
+    if (!set) {
+      set = new Set();
+      roomKeyMap.set(e.roomId, set);
+    }
+    set.add(e.key);
+  }
+  for (const vu of virtualUsers) {
+    if (!vu || !vu.roomId) continue;
+    let set = roomKeyMap.get(vu.roomId);
+    if (!set) {
+      set = new Set();
+      roomKeyMap.set(vu.roomId, set);
+    }
+    set.add(vu.key);
+  }
   return db.getAllRooms().map((r) => {
     const pub = db.sanitizeRoomForPublic(r);
-    const activeKeys = new Set();
-    for (const e of onlinePresenceMap.values()) {
-      if (e.roomId === r.id && (viewerIsOwner || !isStealthEntry(e))) activeKeys.add(e.key);
-    }
-    for (const vu of virtualUsers) {
-      if (vu.roomId === r.id) activeKeys.add(vu.key);
-    }
+    const activeCount = roomKeyMap.get(r.id)?.size || 0;
     return {
       ...pub,
-      realOnlineCount: activeKeys.size,
-      onlineCount: activeKeys.size + boost
+      realOnlineCount: activeCount,
+      onlineCount: activeCount + boost
     };
   });
 }
@@ -2156,7 +2147,8 @@ function removeOnlinePresence(targetKey) {
   scheduleBroadcastPersistentMembers();
 }
 
-function broadcastRoomUsers(roomId) {
+const roomUsersBroadcastTimers = new Map();
+function flushBroadcastRoomUsers(roomId) {
   if (!io || !roomId) return;
   const kingKey = computeRoomKingKey(roomId);
   const publicPayload = {
@@ -2164,15 +2156,20 @@ function broadcastRoomUsers(roomId) {
     users: getRoomUsersList(roomId, false),
     roomKingKey: kingKey
   };
-  const ownerPayload = {
-    roomId,
-    users: getRoomUsersList(roomId, true),
-    roomKingKey: kingKey
-  };
+  let ownerPayload = null;
   for (const [key, sockSet] of userSocketsMap.entries()) {
+    if (!sockSet || sockSet.size === 0) continue;
     const entry = onlinePresenceMap.get(key);
     if (!entry || entry.roomId !== roomId) continue;
-    const payload = isViewerSupremeOwner(entry) ? ownerPayload : publicPayload;
+    const isSup = isViewerSupremeOwner(entry);
+    if (isSup && !ownerPayload) {
+      ownerPayload = {
+        roomId,
+        users: getRoomUsersList(roomId, true),
+        roomKingKey: kingKey
+      };
+    }
+    const payload = isSup ? ownerPayload : publicPayload;
     for (const sock of sockSet) {
       try {
         sock.emit('room_users', payload);
@@ -2181,16 +2178,29 @@ function broadcastRoomUsers(roomId) {
       }
     }
   }
-  emitToOwnerRadar('radar_room_users', { roomId, users: ownerPayload.users });
 }
 
-function broadcastGlobalOnlineUsers() {
+function broadcastRoomUsers(roomId) {
+  if (!io || !roomId) return;
+  bumpRoomUsersSeq(roomId);
+  if (roomUsersBroadcastTimers.has(roomId)) return;
+  const t = setTimeout(() => {
+    roomUsersBroadcastTimers.delete(roomId);
+    flushBroadcastRoomUsers(roomId);
+  }, 160);
+  if (typeof t.unref === 'function') t.unref();
+  roomUsersBroadcastTimers.set(roomId, t);
+}
+
+let globalOnlineBroadcastTimer = null;
+function flushBroadcastGlobalOnlineUsers() {
   if (!io) return;
   const publicList = buildGlobalOnlineUsers(false);
-  const ownerList = buildGlobalOnlineUsers(true);
+  const ownerList = hasConnectedOwnerSocket() ? buildGlobalOnlineUsers(true) : null;
   for (const [key, sockSet] of userSocketsMap.entries()) {
+    if (!sockSet || sockSet.size === 0) continue;
     const entry = onlinePresenceMap.get(key);
-    const list = isViewerSupremeOwner(entry) ? ownerList : publicList;
+    const list = (ownerList && isViewerSupremeOwner(entry)) ? ownerList : publicList;
     for (const sock of sockSet) {
       try {
         sock.emit('online_users', list);
@@ -2201,14 +2211,25 @@ function broadcastGlobalOnlineUsers() {
   }
 }
 
+function broadcastGlobalOnlineUsers() {
+  presenceSeq += 1;
+  if (!io || globalOnlineBroadcastTimer) return;
+  globalOnlineBroadcastTimer = setTimeout(() => {
+    globalOnlineBroadcastTimer = null;
+    flushBroadcastGlobalOnlineUsers();
+  }, 400);
+  if (typeof globalOnlineBroadcastTimer.unref === 'function') globalOnlineBroadcastTimer.unref();
+}
+
 let persistentMembersBroadcastTimer = null;
 function broadcastPersistentMembers() {
   if (!io) return;
   const publicList = buildPersistentMembersList(false);
-  const ownerList = buildPersistentMembersList(true);
+  const ownerList = hasConnectedOwnerSocket() ? buildPersistentMembersList(true) : null;
   for (const [key, sockSet] of userSocketsMap.entries()) {
+    if (!sockSet || sockSet.size === 0) continue;
     const entry = onlinePresenceMap.get(key);
-    const list = isViewerSupremeOwner(entry) ? ownerList : publicList;
+    const list = (ownerList && isViewerSupremeOwner(entry)) ? ownerList : publicList;
     for (const sock of sockSet) {
       try {
         sock.emit('persistent_members', list);
@@ -2224,17 +2245,19 @@ function scheduleBroadcastPersistentMembers() {
   persistentMembersBroadcastTimer = setTimeout(() => {
     persistentMembersBroadcastTimer = null;
     broadcastPersistentMembers();
-  }, 250);
+  }, 800);
   if (typeof persistentMembersBroadcastTimer.unref === 'function') persistentMembersBroadcastTimer.unref();
 }
 
-function broadcastRoomsList() {
+let roomsListBroadcastTimer = null;
+function flushBroadcastRoomsList() {
   if (!io) return;
   const publicRooms = buildRoomsPayload(false);
-  const ownerRooms = buildRoomsPayload(true);
+  const ownerRooms = hasConnectedOwnerSocket() ? buildRoomsPayload(true) : null;
   for (const [key, sockSet] of userSocketsMap.entries()) {
+    if (!sockSet || sockSet.size === 0) continue;
     const entry = onlinePresenceMap.get(key);
-    const payload = isViewerSupremeOwner(entry) ? ownerRooms : publicRooms;
+    const payload = (ownerRooms && isViewerSupremeOwner(entry)) ? ownerRooms : publicRooms;
     for (const sock of sockSet) {
       try {
         sock.emit('rooms', payload);
@@ -2243,7 +2266,16 @@ function broadcastRoomsList() {
       }
     }
   }
-  emitToOwnerRadar('radar_rooms', { rooms: ownerRooms });
+}
+
+function broadcastRoomsList() {
+  roomsListSeq += 1;
+  if (!io || roomsListBroadcastTimer) return;
+  roomsListBroadcastTimer = setTimeout(() => {
+    roomsListBroadcastTimer = null;
+    flushBroadcastRoomsList();
+  }, 350);
+  if (typeof roomsListBroadcastTimer.unref === 'function') roomsListBroadcastTimer.unref();
 }
 
 function broadcastTypingUsers(roomId) {
@@ -4582,7 +4614,61 @@ app.get('/api/rooms/:id/messages', requireAuth, async (req, res) => {
   return res.json({ roomId, messages });
 });
 
-function buildAdminOverviewPayload(reqUser) {
+function compactAdminUserRow(u, includeFullManageFields = false) {
+  const rank = db.getRankByKey(u.role);
+  const isBanned = Boolean(u.isBanned || u.is_banned === 1);
+  const isSupremeOwner = db.isSupremeOwnerEmail(u.email);
+  const base = {
+    id: u.id,
+    key: `user:${u.id}`,
+    username: u.username,
+    displayName: db.getEffectiveName(u),
+    role: u.role,
+    rank,
+    avatarUrl: u.avatar_url || '',
+    isBanned,
+    isGhosted: Boolean(u.is_ghosted === 1),
+    isSupremeOwner,
+    coins: Number(u.coins) || 0,
+    activity_points: Number(u.activity_points) || 0
+  };
+  if (!includeFullManageFields) return base;
+  return {
+    ...base,
+    email: u.email,
+    display_name: u.display_name || u.username,
+    coverUrl: u.cover_url || '',
+    avatar_frame: u.avatar_frame || 'none',
+    nameplate_style: u.nameplate_style || 'default',
+    name_color: u.name_color || '',
+    text_color: u.text_color || '',
+    name_bg_color: u.name_bg_color || '',
+    neon_color: u.neon_color || '',
+    font_family: u.font_family || 'Cairo',
+    font_style: u.font_style || 'Normal',
+    name_font_style: u.name_font_style || u.font_style || 'Normal',
+    name_style_mode: u.name_style_mode || 'solid',
+    name_gradient: u.name_gradient || 'gold_royal',
+    name_anim: u.name_anim || 'none',
+    name_anim_speed: u.name_anim_speed || 'normal',
+    name_shine: u.name_shine || 'none',
+    vip_wings: Boolean(u.vip_wings),
+    vip_family: u.vip_family || '',
+    bio: u.bio || '',
+    status_text: u.status_text || '',
+    country: u.country || '',
+    is_shadow_muted: Number(u.is_shadow_muted) || 0,
+    is_frozen: Number(u.is_frozen) || 0,
+    is_stealth: Number(u.is_stealth) || 0,
+    invites_count: Number(u.invites_count) || 0,
+    gifts_received: Number(u.gifts_received) || 0,
+    gifts_sent: Number(u.gifts_sent) || 0,
+    owned_frames: Array.isArray(u.owned_frames) ? u.owned_frames : []
+  };
+}
+
+function buildAdminOverviewPayload(reqUser, requestedSection = '') {
+  const section = String(requestedSection || '').trim();
   const isOwner = reqUser.role === 'site_owner';
   const canBan = isOwner || canDo(reqUser.role, 'ban');
   const canMute = isOwner || canDo(reqUser.role, 'mute');
@@ -4593,35 +4679,46 @@ function buildAdminOverviewPayload(reqUser) {
   const myMaxAssignablePower = isOwner ? 15 : db.getMaxAssignablePower(reqUser.role);
   const fullSettings = db.getSiteSettings();
   const pubSettings = db.getPublicSiteSettings();
-  const onlineCount = buildGlobalOnlineUsers().length;
+  const onlineCount = onlinePresenceMap.size + getActiveVirtualMembersForRooms().length;
   const rawUsers = db.getAllRegisteredUsers();
-  const users = rawUsers.map((u) => {
-    const rank = db.getRankByKey(u.role);
-    const isBanned = Boolean(u.isBanned || u.is_banned === 1);
-    const isSupremeOwner = db.isSupremeOwnerEmail(u.email);
-    if (isOwner) {
-      return {
-        ...u,
-        displayName: db.getEffectiveName(u),
-        rank,
-        isBanned,
-        isSupremeOwner
-      };
+  const allRooms = db.getAllRooms();
+  const allRanks = db.getAllRanks();
+  const allBans = (isOwner || canBan) ? db.getAllBans() : [];
+  const allMutes = (isOwner || canMute) ? db.getAllActiveMutes() : [];
+  const allReports = (isOwner || canBan || canMute) ? db.getReports() : [];
+  const allNews = db.getAllNews();
+
+  const stats = {
+    onlineCount,
+    registeredCount: rawUsers.length,
+    roomsCount: allRooms.length,
+    ranksCount: allRanks.length,
+    bansCount: allBans.length,
+    mutesCount: allMutes.length,
+    reportsCount: allReports.length,
+    newsCount: allNews.length,
+    myMaxAssignablePower,
+    canAccessBank: isOwner,
+    miniPerms: {
+      ban: canBan,
+      mute: canMute,
+      manage_rooms: canRooms,
+      manage_ads: canAds,
+      manage_bot: canBot,
+      canUpgrade,
+      upgradeCeiling: Math.max(0, myMaxAssignablePower)
     }
-    return {
-      id: u.id,
-      key: `user:${u.id}`,
-      username: u.username,
-      displayName: db.getEffectiveName(u),
-      role: u.role,
-      rank,
-      avatarUrl: u.avatar_url || '',
-      isBanned,
-      isGhosted: Boolean(u.is_ghosted === 1),
-      isSupremeOwner
-    };
-  });
-  const onlineGuests = (isOwner || canBan || canMute)
+  };
+
+  const want = (s) => !section || section === s;
+  const needUsers = !section || ['protection', 'store_gifts', 'members_control', 'bans_mutes'].includes(section);
+  const needFullUsers = !section || section === 'members_control';
+  const users = needUsers
+    ? rawUsers.map((u) => compactAdminUserRow(u, isOwner && needFullUsers))
+    : [];
+
+  const needRooms = !section || ['protection', 'room_typography', 'quiz_bot', 'members_control', 'bans_mutes', 'scheduled_messages', 'owner_tools'].includes(section);
+  const onlineGuests = ((isOwner || canBan || canMute) && want('bans_mutes'))
     ? [...onlinePresenceMap.values()]
         .filter((e) => e && e.isGuest && !isStealthEntry(e))
         .map((e) => ({
@@ -4632,59 +4729,22 @@ function buildAdminOverviewPayload(reqUser) {
           isGuest: true
         }))
     : [];
-  const allBans = (isOwner || canBan) ? db.getAllBans() : [];
-  const allMutes = (isOwner || canMute) ? db.getAllActiveMutes() : [];
-  const reports = (isOwner || canBan || canMute) ? db.getReports() : [];
-  const roomBans = (isOwner || canRooms || canBan) ? db.getRoomBans() : [];
+
+  const needQuiz = (isOwner || canBot) && want('quiz_bot');
+  const needWelcome = (isOwner || canBot) && want('welcome_bot');
   const activeQuizRooms = [];
-  if (isOwner || canBot) {
+  if (needQuiz) {
     for (const [rid, bot] of roomQuizBots.entries()) {
       if (bot.active) activeQuizRooms.push(rid);
     }
   }
-  return {
-    stats: {
-      onlineCount,
-      registeredCount: users.length,
-      roomsCount: db.getAllRooms().length,
-      ranksCount: db.getAllRanks().length,
-      bansCount: allBans.length,
-      mutesCount: allMutes.length,
-      reportsCount: reports.length,
-      newsCount: db.getAllNews().length,
-      myMaxAssignablePower,
-      canAccessBank: isOwner,
-      miniPerms: {
-        ban: canBan,
-        mute: canMute,
-        manage_rooms: canRooms,
-        manage_ads: canAds,
-        manage_bot: canBot,
-        canUpgrade,
-        upgradeCeiling: Math.max(0, myMaxAssignablePower)
-      }
-    },
-    settings: isOwner ? fullSettings : pubSettings,
-    ranks: db.getAllRanks(),
-    rooms: buildRoomsPayload(),
-    users,
-    onlineGuests,
-    bans: allBans,
-    mutes: allMutes,
-    reports,
-    emojis: isOwner ? db.getAllCustomEmojis() : [],
-    news: isOwner ? db.getAllNews() : [],
-    giftsCatalog: isOwner ? db.getGiftsCatalog() : [],
-    customFrames: isOwner ? db.getAllCustomFrames() : [],
-    framesCatalog: isOwner ? getEffectiveFramesCatalog() : [],
-    adminLogs: isOwner ? db.getAdminLogs(120) : [],
-    pmLinkAlerts: isOwner ? db.getPmLinkAlerts(60) : [],
-    violationLogs: isOwner ? db.getViolationLogs(120) : [],
-    roomBans,
-    adUnits: (isOwner || canAds) && Array.isArray(fullSettings.ad_units) ? fullSettings.ad_units : [],
-    botConfig: (isOwner || canBot) ? {
-      activeQuizRooms,
-      quizSettings: {
+
+  let botConfig = null;
+  if (needQuiz || needWelcome) {
+    botConfig = {};
+    if (needQuiz) {
+      botConfig.activeQuizRooms = activeQuizRooms;
+      botConfig.quizSettings = {
         quiz_bot_enabled: fullSettings.quiz_bot_enabled === 0 ? 0 : 1,
         quiz_interval_value: Number(fullSettings.quiz_interval_value) || (fullSettings.quiz_interval_unit === 'min' ? Math.max(1, Math.round((Number(fullSettings.quiz_interval_sec) || 60) / 60)) : (Number(fullSettings.quiz_interval_sec) || 25)),
         quiz_interval_unit: fullSettings.quiz_interval_unit === 'min' ? 'min' : 'sec',
@@ -4697,8 +4757,10 @@ function buildAdminOverviewPayload(reqUser) {
         quiz_card_size: ['small', 'medium', 'large'].includes(String(fullSettings.quiz_card_size || '')) ? String(fullSettings.quiz_card_size) : 'medium',
         quiz_custom_questions: Array.isArray(fullSettings.quiz_custom_questions) ? fullSettings.quiz_custom_questions : [],
         builtinCount: QUIZ_BANK.length
-      },
-      welcomeBotSettings: {
+      };
+    }
+    if (needWelcome) {
+      botConfig.welcomeBotSettings = {
         welcome_bot_enabled: fullSettings.welcome_bot_enabled === 0 ? 0 : 1,
         welcome_bot_mode: fullSettings.welcome_bot_mode === 'virtual_members' ? 'virtual_members' : 'assistant',
         welcome_bot_name: String(fullSettings.welcome_bot_name || 'مساعد الأصيل'),
@@ -4714,17 +4776,45 @@ function buildAdminOverviewPayload(reqUser) {
         welcome_font_size: String(fullSettings.welcome_font_size || 'medium'),
         welcome_border_style: String(fullSettings.welcome_border_style || 'gold'),
         virtual_members_list: Array.isArray(fullSettings.virtual_members_list) ? fullSettings.virtual_members_list : []
-      }
-    } : null
+      };
+    }
+  }
+
+  return {
+    section: section || 'all',
+    stats,
+    settings: isOwner ? fullSettings : pubSettings,
+    ranks: (!section || ['ranks_matrix', 'protection', 'room_typography', 'store_gifts', 'members_control', 'bans_mutes', 'audit_log', 'staff_activity', 'owner_tools'].includes(section)) ? allRanks : undefined,
+    rooms: needRooms ? buildRoomsPayload(isOwner) : undefined,
+    users,
+    onlineGuests,
+    bans: want('bans_mutes') ? allBans : [],
+    mutes: want('bans_mutes') ? allMutes : [],
+    reports: want('bans_mutes') ? allReports : [],
+    emojis: isOwner
+      ? (want('members_control') ? db.getAllCustomEmojis() : (section === 'room_typography' ? db.getAllCustomEmojis().slice(0, 1) : []))
+      : [],
+    news: isOwner && want('members_control') ? allNews : [],
+    giftsCatalog: isOwner && want('store_gifts') ? db.getGiftsCatalog() : [],
+    customFrames: isOwner && want('store_gifts') ? db.getAllCustomFrames() : [],
+    framesCatalog: isOwner && (!section || ['ranks_matrix', 'store_gifts'].includes(section)) ? getEffectiveFramesCatalog() : [],
+    adminLogs: isOwner && want('audit_log') ? db.getAdminLogs(100) : [],
+    pmLinkAlerts: isOwner && want('audit_log') ? db.getPmLinkAlerts(60) : [],
+    violationLogs: isOwner && want('audit_log') ? db.getViolationLogs(120) : [],
+    roomBans: (isOwner || canRooms || canBan) && want('bans_mutes') ? db.getRoomBans() : [],
+    adUnits: (isOwner || canAds) && want('ads_manager') && Array.isArray(fullSettings.ad_units) ? fullSettings.ad_units : [],
+    botConfig
   };
 }
 
 app.get('/api/admin/overview', requirePanelAccess, (req, res) => {
-  return res.json(buildAdminOverviewPayload(req.authUser));
+  const section = String(req.query?.section || '').trim();
+  return res.json(buildAdminOverviewPayload(req.authUser, section));
 });
 
 app.get('/api/admin/bootstrap', requirePanelAccess, (req, res) => {
-  return res.json(buildAdminOverviewPayload(req.authUser));
+  const section = String(req.query?.section || '').trim();
+  return res.json(buildAdminOverviewPayload(req.authUser, section));
 });
 
 app.get('/api/admin/logs', requireOwner, (req, res) => {
@@ -6971,108 +7061,119 @@ function startVirtualMembersLoop() {
   if (typeof virtualMembersLoopTimer.unref === 'function') virtualMembersLoopTimer.unref();
 }
 
-app.get('/api/owner/suite', requireOwner, (_req, res) => {
-  const liveSockets = [];
-  const hiddenOnline = [];
-  for (const e of onlinePresenceMap.values()) {
-    const rm = e.roomId ? db.getRoomById(e.roomId) : null;
-    const item = {
-      clientId: e.key,
-      key: e.key,
-      userId: e.userId,
-      isGuest: e.isGuest,
-      name: e.name,
-      role: e.role,
-      roomId: e.roomId || '',
-      roomName: rm ? rm.name : '',
-      ipAddress: e.ipAddress || '',
-      deviceId: e.deviceId || '',
-      fingerprint: e.fingerprint || '',
-      userAgent: e.userAgent || '',
-      country: e.country || '',
-      isStealth: isStealthEntry(e),
-      isFrozen: Boolean(e.isFrozen || guestFrozenKeys.has(e.key)),
-      isShadowMuted: Boolean(e.isShadowMuted || guestShadowMutedKeys.has(e.key)),
-      isGhosted: Boolean(e.isGhosted)
-    };
-    liveSockets.push(item);
-    if (item.isStealth || item.isGhosted || item.isShadowMuted) hiddenOnline.push(item);
-  }
-
-  // Multi-account detector by IP, Device ID, or Fingerprint
-  const byIp = new Map();
-  const byDev = new Map();
-  const byFp = new Map();
-  const users = db.getAllRegisteredUsers().map((u) => {
-    const mapped = {
-      id: u.id,
-      key: `user:${u.id}`,
-      username: u.username,
-      displayName: db.getEffectiveName(u),
-      email: u.email,
-      role: u.role,
-      coins: Number(u.coins) || 0,
-      lastIp: u.last_ip || '',
-      lastDeviceId: u.last_device_id || '',
-      lastFingerprint: u.last_fingerprint || '',
-      lastUa: u.last_ua || '',
-      country: u.country || '',
-      nameHistory: Array.isArray(u.name_history) ? u.name_history : [],
-      isShadowMuted: Boolean(u.is_shadow_muted),
-      isFrozen: Boolean(u.is_frozen),
-      isGhosted: Boolean(u.is_ghosted),
-      invitesCount: Number(u.invites_count) || 0,
-      isSupremeOwner: db.isSupremeOwnerEmail(u.email)
-    };
-    if (mapped.lastIp && !['127.0.0.1', '::1', 'localhost'].includes(mapped.lastIp)) {
-      const arr = byIp.get(mapped.lastIp) || [];
-      arr.push(mapped);
-      byIp.set(mapped.lastIp, arr);
-    }
-    if (mapped.lastDeviceId) {
-      const arr = byDev.get(mapped.lastDeviceId) || [];
-      arr.push(mapped);
-      byDev.set(mapped.lastDeviceId, arr);
-    }
-    if (mapped.lastFingerprint) {
-      const arr = byFp.get(mapped.lastFingerprint) || [];
-      arr.push(mapped);
-      byFp.set(mapped.lastFingerprint, arr);
-    }
-    return mapped;
-  });
-
-  const multiAccounts = [];
-  for (const [ip, grp] of byIp.entries()) {
-    if (grp.length >= 2) multiAccounts.push({ type: 'IP', fingerprint: ip, accounts: grp });
-  }
-  for (const [dev, grp] of byDev.entries()) {
-    if (grp.length >= 2) multiAccounts.push({ type: 'Device', fingerprint: dev, accounts: grp });
-  }
-  for (const [fp, grp] of byFp.entries()) {
-    if (grp.length >= 2) multiAccounts.push({ type: 'Fingerprint', fingerprint: fp, accounts: grp });
-  }
-
+app.get('/api/owner/suite', requireOwner, (req, res) => {
+  const section = String(req.query?.section || '').trim();
+  const want = (s) => !section || section === s;
   const settings = db.getSiteSettings();
-  const activeQuizRooms = [];
-  for (const [rid, bot] of roomQuizBots.entries()) {
-    if (bot.active) activeQuizRooms.push(rid);
+  const out = { section: section || 'all' };
+
+  if (want('members_control') || want('audit_log')) {
+    const liveSockets = [];
+    const hiddenOnline = [];
+    for (const e of onlinePresenceMap.values()) {
+      const rm = e.roomId ? db.getRoomById(e.roomId) : null;
+      const item = {
+        clientId: e.key,
+        key: e.key,
+        userId: e.userId,
+        isGuest: e.isGuest,
+        name: e.name,
+        role: e.role,
+        roomId: e.roomId || '',
+        roomName: rm ? rm.name : '',
+        ipAddress: e.ipAddress || '',
+        deviceId: e.deviceId || '',
+        fingerprint: e.fingerprint || '',
+        userAgent: e.userAgent || '',
+        country: e.country || '',
+        isStealth: isStealthEntry(e),
+        isFrozen: Boolean(e.isFrozen || guestFrozenKeys.has(e.key)),
+        isShadowMuted: Boolean(e.isShadowMuted || guestShadowMutedKeys.has(e.key)),
+        isGhosted: Boolean(e.isGhosted)
+      };
+      liveSockets.push(item);
+      if (item.isStealth || item.isGhosted || item.isShadowMuted) hiddenOnline.push(item);
+    }
+    out.liveSockets = liveSockets;
+    out.hiddenOnline = hiddenOnline;
   }
 
-  return res.json({
-    hiddenOnline,
-    liveSockets,
-    multiAccounts,
-    users,
-    bans: db.getAllBans(),
-    bannedDevices: db.getAllBannedDevices(),
-    mutes: db.getAllActiveMutes(),
-    adminLogs: db.getAdminLogs(100),
-    pmLinkAlerts: db.getPmLinkAlerts(60),
-    violationLogs: db.getViolationLogs(150),
-    roomBans: db.getRoomBans(),
-    activeQuizRooms,
-    quizSettings: {
+  if (want('members_control')) {
+    const byIp = new Map();
+    const byDev = new Map();
+    const byFp = new Map();
+    const users = db.getAllRegisteredUsers().map((u) => {
+      const mapped = {
+        id: u.id,
+        key: `user:${u.id}`,
+        username: u.username,
+        displayName: db.getEffectiveName(u),
+        email: u.email,
+        role: u.role,
+        coins: Number(u.coins) || 0,
+        lastIp: u.last_ip || '',
+        lastDeviceId: u.last_device_id || '',
+        lastFingerprint: u.last_fingerprint || '',
+        lastUa: u.last_ua || '',
+        country: u.country || '',
+        nameHistory: Array.isArray(u.name_history) ? u.name_history.slice(-8) : [],
+        isShadowMuted: Boolean(u.is_shadow_muted),
+        isFrozen: Boolean(u.is_frozen),
+        isGhosted: Boolean(u.is_ghosted),
+        invitesCount: Number(u.invites_count) || 0,
+        isSupremeOwner: db.isSupremeOwnerEmail(u.email)
+      };
+      if (mapped.lastIp && !['127.0.0.1', '::1', 'localhost'].includes(mapped.lastIp)) {
+        const arr = byIp.get(mapped.lastIp) || [];
+        arr.push(mapped);
+        byIp.set(mapped.lastIp, arr);
+      }
+      if (mapped.lastDeviceId) {
+        const arr = byDev.get(mapped.lastDeviceId) || [];
+        arr.push(mapped);
+        byDev.set(mapped.lastDeviceId, arr);
+      }
+      if (mapped.lastFingerprint) {
+        const arr = byFp.get(mapped.lastFingerprint) || [];
+        arr.push(mapped);
+        byFp.set(mapped.lastFingerprint, arr);
+      }
+      return mapped;
+    });
+    const multiAccounts = [];
+    for (const [ip, grp] of byIp.entries()) {
+      if (grp.length >= 2) multiAccounts.push({ type: 'IP', fingerprint: ip, accounts: grp });
+    }
+    for (const [dev, grp] of byDev.entries()) {
+      if (grp.length >= 2) multiAccounts.push({ type: 'Device', fingerprint: dev, accounts: grp });
+    }
+    for (const [fp, grp] of byFp.entries()) {
+      if (grp.length >= 2) multiAccounts.push({ type: 'Fingerprint', fingerprint: fp, accounts: grp });
+    }
+    out.multiAccounts = multiAccounts;
+    out.users = users;
+  }
+
+  if (want('bans_mutes')) {
+    out.bans = db.getAllBans();
+    out.bannedDevices = db.getAllBannedDevices();
+    out.mutes = db.getAllActiveMutes();
+    out.roomBans = db.getRoomBans();
+  }
+
+  if (want('audit_log')) {
+    out.adminLogs = db.getAdminLogs(100);
+    out.pmLinkAlerts = db.getPmLinkAlerts(60);
+    out.violationLogs = db.getViolationLogs(120);
+  }
+
+  if (want('quiz_bot')) {
+    const activeQuizRooms = [];
+    for (const [rid, bot] of roomQuizBots.entries()) {
+      if (bot.active) activeQuizRooms.push(rid);
+    }
+    out.activeQuizRooms = activeQuizRooms;
+    out.quizSettings = {
       quiz_bot_enabled: settings.quiz_bot_enabled === 0 ? 0 : 1,
       quiz_interval_value: Number(settings.quiz_interval_value) || (settings.quiz_interval_unit === 'min' ? Math.max(1, Math.round((Number(settings.quiz_interval_sec) || 60) / 60)) : (Number(settings.quiz_interval_sec) || 25)),
       quiz_interval_unit: settings.quiz_interval_unit === 'min' ? 'min' : 'sec',
@@ -7085,8 +7186,11 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       quiz_card_size: ['small', 'medium', 'large'].includes(String(settings.quiz_card_size || '')) ? String(settings.quiz_card_size) : 'medium',
       quiz_custom_questions: Array.isArray(settings.quiz_custom_questions) ? settings.quiz_custom_questions : [],
       builtinCount: QUIZ_BANK.length
-    },
-    welcomeBotSettings: {
+    };
+  }
+
+  if (want('welcome_bot')) {
+    out.welcomeBotSettings = {
       welcome_bot_enabled: settings.welcome_bot_enabled === 0 ? 0 : 1,
       welcome_bot_mode: settings.welcome_bot_mode === 'virtual_members' ? 'virtual_members' : 'assistant',
       welcome_bot_name: String(settings.welcome_bot_name || 'مساعد الأصيل'),
@@ -7103,8 +7207,11 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       welcome_border_style: String(settings.welcome_border_style || 'gold'),
       virtual_members_list: Array.isArray(settings.virtual_members_list) ? settings.virtual_members_list : [],
       lastGeminiStatus: lastWelcomeBotGeminiStatus
-    },
-    protections: {
+    };
+  }
+
+  if (!section || ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'store_gifts'].includes(section)) {
+    out.protections = {
       allow_guests: settings.allow_guests === 0 ? 0 : 1,
       allow_register: settings.allow_register === 0 ? 0 : 1,
       global_chat_mute: Number(settings.global_chat_mute) === 1 ? 1 : 0,
@@ -7162,64 +7269,17 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
       rank_price_royal_vip: Number(settings.rank_price_royal_vip ?? 800),
       rank_price_premium: Number(settings.rank_price_premium ?? 1500),
       frame_price_overrides: settings.frame_price_overrides || {}
-    },
-    staffActivity: db.getStaffActivityReport(onlinePresenceMap),
-    scheduledMessages: db.getScheduledMessages(),
-    storageStatus: db.getStorageStatus(),
-    framesCatalog: getEffectiveFramesCatalog(),
-    ranks: db.getAllRanks(),
-    adUnits: Array.isArray(settings.ad_units) ? settings.ad_units : []
-  });
-});
-
-app.get('/api/owner/live-rooms-radar', requireOwner, (req, res) => {
-  const reqRoomId = String(req.query?.roomId || '').trim();
-  const summaryOnly = String(req.query?.summary || '') === '1';
-  const allPayloadRooms = buildRoomsPayload(true);
-  if (reqRoomId) {
-    const rm = allPayloadRooms.find((r) => r.id === reqRoomId);
-    if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-    const users = getRoomUsersList(rm.id, true);
-    const messages = db.getRoomMessages(rm.id, 30);
-    const activeMics = getPublicMicSlots(rm.id).filter((s) => Boolean(s.holderKey));
-    return res.json({
-      ok: true,
-      item: {
-        room: rm,
-        onlineCount: users.length,
-        realOnlineCount: users.length,
-        users,
-        activeMics,
-        messages
-      }
-    });
-  }
-  if (summaryOnly) {
-    const rooms = allPayloadRooms.map((r) => {
-      const users = getRoomUsersList(r.id, true);
-      const activeMics = getPublicMicSlots(r.id).filter((s) => Boolean(s.holderKey));
-      return {
-        room: r,
-        onlineCount: users.length,
-        realOnlineCount: users.length,
-        activeMicsCount: activeMics.length
-      };
-    });
-    return res.json({ ok: true, rooms });
-  }
-  const rooms = allPayloadRooms.map((r) => {
-    const users = getRoomUsersList(r.id, true);
-    const messages = db.getRoomMessages(r.id, 30);
-    const activeMics = getPublicMicSlots(r.id).filter((s) => Boolean(s.holderKey));
-    return {
-      room: r,
-      onlineCount: users.length,
-      users,
-      activeMics,
-      messages
     };
-  });
-  return res.json({ ok: true, rooms });
+  }
+
+  if (want('staff_activity')) out.staffActivity = db.getStaffActivityReport(onlinePresenceMap);
+  if (want('scheduled_messages')) out.scheduledMessages = db.getScheduledMessages();
+  if (want('owner_tools')) out.storageStatus = db.getStorageStatus();
+  if (!section || want('ranks_matrix') || want('store_gifts')) out.framesCatalog = getEffectiveFramesCatalog();
+  if (!section || want('ranks_matrix') || want('members_control') || want('store_gifts')) out.ranks = db.getAllRanks();
+  if (!section || want('ads_manager')) out.adUnits = Array.isArray(settings.ad_units) ? settings.ad_units : [];
+
+  return res.json(out);
 });
 
 app.get('/api/owner/staff-activity', requireOwner, (_req, res) => {
@@ -7831,41 +7891,6 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     }
     const msg = db.addMessage({ roomId, ...senderObj, msgType: 'text', content: clean });
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: asMode === 'user' ? 'إرسال نيابة عن عضو' : 'إرسال باسم النظام', targetKey: roomId, details: clean.slice(0, 80) });
-    await db.flushWrites();
-    return res.json({ ok: true, msg });
-  }
-
-  if (action === 'radar_send_message') {
-    const rm = db.getRoomById(roomId);
-    const clean = String(content || message || '').trim().slice(0, 1000);
-    if (!rm || !clean) return res.status(400).json({ error: 'اختر الغرفة واكتب الرسالة.' });
-    const msg = db.addMessage({
-      roomId,
-      senderKey: actor.key,
-      senderName: actor.name,
-      senderRole: 'site_owner',
-      nameColor: actor.nameColor || '#fbbf24',
-      textColor: actor.textColor || '#f8fafc',
-      nameBgColor: actor.nameBgColor || '',
-      neonColor: actor.neonColor || '',
-      fontFamily: actor.fontFamily || 'Cairo',
-      fontStyle: actor.fontStyle || 'Normal',
-      nameFontStyle: actor.nameFontStyle || actor.fontStyle || 'Normal',
-      fontSize: Number(actor.fontSize) || 14,
-      nameFontSize: Number(actor.nameFontSize) || 14,
-      nameStyleMode: actor.nameStyleMode || 'solid',
-      nameGradient: actor.nameGradient || 'gold_royal',
-      nameAnim: actor.nameAnim || 'none',
-      nameAnimSpeed: actor.nameAnimSpeed || 'normal',
-      avatarUrl: actor.avatarUrl || '',
-      avatarFrame: actor.avatarFrame || 'owner_sovereign',
-      nameplateStyle: actor.nameplateStyle || 'crimson_royal',
-      nameShine: actor.nameShine || 'none',
-      vipWings: Boolean(actor.vipWings),
-      isAdminNotice: false,
-      msgType: 'text',
-      content: clean
-    });
     await db.flushWrites();
     return res.json({ ok: true, msg });
   }
@@ -8769,6 +8794,7 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const activeMute = db.getActiveMute(entry.key, joined.room?.id || initialRoomId);
 
   const viewerIsOwner = isViewerSupremeOwner(entry);
+  const currentRoomId = joined.room?.id || initialRoomId;
   return res.json({
     user: freshUser,
     settings: db.getPublicSiteSettings(),
@@ -8777,11 +8803,14 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     rooms: buildRoomsPayload(viewerIsOwner),
     onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
     persistentMembers: buildPersistentMembersList(viewerIsOwner),
+    presenceSeq,
+    roomsSeq: roomsListSeq,
+    roomUsersSeq: getRoomUsersSeq(currentRoomId),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
     giftsCatalog: db.getGiftsCatalog(),
     framesCatalog: getEffectiveFramesCatalog(),
-    activeMute: activeMute ? buildSanitizedMutePayload(activeMute, joined.room?.id || initialRoomId) : null,
+    activeMute: activeMute ? buildSanitizedMutePayload(activeMute, currentRoomId) : null,
     roomState: joined
   });
 });
@@ -8817,15 +8846,27 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
   }
 
   const viewerIsOwner = isViewerSupremeOwner(entry);
+  const clientPresenceSeq = Number(req.body?.presenceSeq) || 0;
+  const clientRoomsSeq = Number(req.body?.roomsSeq) || 0;
+  const clientRoomUsersSeq = Number(req.body?.roomUsersSeq) || 0;
+  const curRoomUsersSeq = getRoomUsersSeq(roomId);
+  const needRooms = clientRoomsSeq !== roomsListSeq;
+  const needOnline = clientPresenceSeq !== presenceSeq;
+  const needRoomUsers = clientRoomUsersSeq !== curRoomUsersSeq;
+
   return res.json({
     ok: true,
     ts: nowMs,
     roomId,
     isRoomManager: db.isRoomManager(roomId, entry.userId, entry.role),
     canStyleRoom: db.hasRoomOwnerPermission(roomId, entry.userId, entry.role, 'style_bg'),
-    rooms: buildRoomsPayload(viewerIsOwner),
-    onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
-    roomUsers: getRoomUsersList(roomId, viewerIsOwner),
+    presenceSeq,
+    roomsSeq: roomsListSeq,
+    roomUsersSeq: curRoomUsersSeq,
+    rooms: needRooms ? buildRoomsPayload(viewerIsOwner) : undefined,
+    onlineUsers: needOnline ? buildGlobalOnlineUsers(viewerIsOwner) : undefined,
+    roomUsers: needRoomUsers ? getRoomUsersList(roomId, viewerIsOwner) : undefined,
+    roomKingKey: needRoomUsers ? computeRoomKingKey(roomId) : undefined,
     mics: getPublicMicSlots(roomId),
     messages: req.body?.includeMessages ? db.getRoomMessages(roomId, getMessageHistoryLimitForEntry(entry), entry.key) : undefined,
     deletedMsgIds,
@@ -10776,26 +10817,6 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('owner_radar_subscribe', async (payload = {}, ack) => {
-    const live = await refreshSocketLiveEntry(socket, userKey, '');
-    const isSup = live && isViewerSupremeOwner(live);
-    if (!isSup) {
-      if (typeof ack === 'function') ack({ error: 'صلاحية غير كافية.' });
-      return;
-    }
-    const enabled = Boolean(payload?.enabled !== false);
-    if (enabled) {
-      socket.data.radarSummaryOnly = Boolean(payload?.summaryOnly);
-      socket.data.radarRoomId = String(payload?.roomId || '').trim();
-      socket.join(OWNER_RADAR_ROOM);
-    } else {
-      socket.data.radarSummaryOnly = false;
-      socket.data.radarRoomId = '';
-      socket.leave(OWNER_RADAR_ROOM);
-    }
-    if (typeof ack === 'function') ack({ ok: true, enabled });
-  });
-
   socket.on('disconnect', () => {
     const set = userSocketsMap.get(userKey);
     if (set) {
@@ -10830,28 +10851,23 @@ async function start() {
       } else {
         io.to(msg.room_id).emit('new_message', msg);
       }
-      emitToOwnerRadar('radar_message', msg);
     },
     onMessageUpdated(msg) {
       if (!io || !msg || !msg.room_id) return;
       io.to(msg.room_id).emit('message_updated', msg);
-      emitToOwnerRadar('radar_message_updated', msg);
     },
     onMessageDeleted(msgId, roomId) {
       if (!io || !roomId) return;
       io.to(roomId).emit('message_deleted', { id: msgId, roomId });
-      emitToOwnerRadar('radar_message_deleted', { id: msgId, roomId });
     },
     onRoomCleared(roomId) {
       if (!io || !roomId) return;
       io.to(roomId).emit('room_cleared', { roomId });
-      emitToOwnerRadar('radar_room_cleared', { roomId });
     },
     onRoomClearedAll() {
       if (!io) return;
       for (const r of db.getAllRooms()) {
         io.to(r.id).emit('room_cleared', { roomId: r.id });
-        emitToOwnerRadar('radar_room_cleared', { roomId: r.id });
       }
     },
     onPrivateMessage(pm) {

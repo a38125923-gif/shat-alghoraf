@@ -27,13 +27,13 @@
     isSessionRestore: false,
     unsubs: [],
     roomUnsubs: [],
-    radarUnsubs: [],
-    radarActive: false,
-    radarSocketCleanup: null,
     heartbeatTimer: null,
     socialTimer: null,
     typingInRoom: '',
     lastMsgId: 0,
+    presenceSeq: 0,
+    roomsSeq: 0,
+    roomUsersSeq: 0,
     lastKnownUserState: {},
     seenWebRtcIds: new Set(),
     lastGoldRainAt: 0,
@@ -536,6 +536,9 @@
   function applyHeartbeatPayload(data) {
     if (!data || !session.active) return;
     const cb = session.callbacks || {};
+    if (Number.isFinite(Number(data.presenceSeq))) session.presenceSeq = Number(data.presenceSeq);
+    if (Number.isFinite(Number(data.roomsSeq))) session.roomsSeq = Number(data.roomsSeq);
+    if (Number.isFinite(Number(data.roomUsersSeq))) session.roomUsersSeq = Number(data.roomUsersSeq);
     if (data.user && typeof cb.onSessionPatch === 'function') cb.onSessionPatch(data.user);
     if ((typeof data.isRoomManager === 'boolean' || typeof data.canStyleRoom === 'boolean') && typeof cb.onRoomPermissions === 'function') {
       cb.onRoomPermissions({ isRoomManager: Boolean(data.isRoomManager), canStyleRoom: Boolean(data.canStyleRoom) });
@@ -543,7 +546,8 @@
     if (data.userState) handleUserStateSnapshot(data.userState);
     if (Array.isArray(data.rooms) && typeof cb.onRooms === 'function') cb.onRooms(data.rooms);
     if (Array.isArray(data.roomUsers) && typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomUsers, data.roomKingKey || null);
-    if (Array.isArray(data.globalOnlineUsers) && typeof cb.onGlobalOnlineUsers === 'function') cb.onGlobalOnlineUsers(data.globalOnlineUsers);
+    const gOnline = Array.isArray(data.globalOnlineUsers) ? data.globalOnlineUsers : (Array.isArray(data.onlineUsers) ? data.onlineUsers : null);
+    if (gOnline && typeof cb.onGlobalOnlineUsers === 'function') cb.onGlobalOnlineUsers(gOnline);
     if (Array.isArray(data.persistentMembers) && typeof cb.onPersistentMembers === 'function') cb.onPersistentMembers(data.persistentMembers);
     if (Array.isArray(data.mics) && typeof cb.onRoomMics === 'function') cb.onRoomMics(data.roomId || session.roomId, data.mics);
     if (Array.isArray(data.typingUsers) && typeof cb.onTypingUsers === 'function') cb.onTypingUsers(data.typingUsers);
@@ -596,6 +600,9 @@
     } else {
       session.lastMsgId = 0;
     }
+    if (Number.isFinite(Number(data?.presenceSeq))) session.presenceSeq = Number(data.presenceSeq);
+    if (Number.isFinite(Number(data?.roomsSeq))) session.roomsSeq = Number(data.roomsSeq);
+    if (Number.isFinite(Number(data?.roomUsersSeq))) session.roomUsersSeq = Number(data.roomUsersSeq);
     if (typeof session.callbacks.onBootstrap === 'function') {
       session.callbacks.onBootstrap(data);
     }
@@ -878,7 +885,10 @@
             roomId: session.roomId,
             includeMessages: !hasLiveSocket,
             lastMsgId: session.lastMsgId,
-            typingInRoom: session.typingInRoom
+            typingInRoom: session.typingInRoom,
+            presenceSeq: hasLiveSocket ? session.presenceSeq : 0,
+            roomsSeq: hasLiveSocket ? session.roomsSeq : 0,
+            roomUsersSeq: hasLiveSocket ? session.roomUsersSeq : 0
           }
         });
         applyHeartbeatPayload(res);
@@ -949,6 +959,7 @@
     if (res && !res.error) {
       session.roomId = res.room?.id || roomId;
       session.hasSocketJoinedOnce = true;
+      session.roomUsersSeq = 0;
       session.lastMsgId = Array.isArray(res.messages) && res.messages.length
         ? Number(res.messages[res.messages.length - 1]?.id) || 0
         : 0;
@@ -1070,184 +1081,14 @@
     session.user = nextUser || session.user;
   }
 
-  function stopMultiRoomRadar() {
-    session.radarActive = false;
-    clearUnsubs(session.radarUnsubs);
-    if (typeof session.radarSocketCleanup === 'function') {
-      try {
-        session.radarSocketCleanup();
-      } catch {
-        // ignore
-      }
-      session.radarSocketCleanup = null;
-    }
-  }
-
-  function startMultiRoomRadar(roomIds = [], callbacks = {}) {
-    stopMultiRoomRadar();
-    if (!session.active) return () => {};
-    session.radarActive = true;
-    const cleanIds = [...new Set((Array.isArray(roomIds) ? roomIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
-    const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
-    const summaryOnly = Boolean(cb.summaryOnly || cleanIds.length === 0);
-    const activeRoomId = !summaryOnly ? cleanIds[0] : '';
-
-    // 1. Firestore real-time listeners: attach ONLY for the currently open room (never all rooms at once)
-    if (!summaryOnly && session.firestoreActive && sdkState.db && sdkState.mods?.fsMod) {
-      const fsDb = sdkState.db;
-      const { collection, doc, limit, onSnapshot, orderBy, query, where } = sdkState.mods.fsMod;
-
-      const emitRadarRoomSnap = (rid, snap) => {
-        if (!session.active || !session.radarActive) return;
-        const msgs = snap.docs
-          .map((d) => d.data())
-          .filter((m) => m && m.id)
-          .sort((a, b) => Number(a.id) - Number(b.id))
-          .slice(-30);
-        if (typeof cb.onRoomMessages === 'function') cb.onRoomMessages(rid, msgs);
-      };
-
-      cleanIds.forEach((rid) => {
-        const attachUnordered = () => {
-          if (!session.active || !session.radarActive) return;
-          try {
-            session.radarUnsubs.push(
-              onSnapshot(
-                query(collection(fsDb, 'messages'), where('room_id', '==', rid), limit(30)),
-                (snap) => emitRadarRoomSnap(rid, snap),
-                () => {}
-              )
-            );
-          } catch {
-            // ignore
-          }
-        };
-
-        try {
-          session.radarUnsubs.push(
-            onSnapshot(
-              query(collection(fsDb, 'messages'), where('room_id', '==', rid), orderBy('id', 'desc'), limit(30)),
-              (snap) => emitRadarRoomSnap(rid, snap),
-              () => attachUnordered()
-            )
-          );
-          session.radarUnsubs.push(
-            onSnapshot(
-              doc(fsDb, 'room_mics', safeFirestoreDocId(rid)),
-              (snap) => {
-                if (!session.active || !session.radarActive || !snap.exists()) return;
-                const d = snap.data();
-                if (Array.isArray(d?.slots) && typeof cb.onRoomMics === 'function') {
-                  cb.onRoomMics(rid, d.slots);
-                }
-              },
-              () => {}
-            )
-          );
-          session.radarUnsubs.push(
-            onSnapshot(
-              query(collection(fsDb, 'online_presence'), where('roomId', '==', rid)),
-              (snap) => {
-                if (!session.active || !session.radarActive) return;
-                const nowMs = Date.now();
-                const list = [];
-                snap.docs.forEach((d) => {
-                  const p = d.data();
-                  if (!p || !p.roomId) return;
-                  if (p.lastSeenMs && nowMs - Number(p.lastSeenMs) > 900000) return;
-                  list.push(p);
-                });
-                if (typeof cb.onPresenceMap === 'function') cb.onPresenceMap({ [rid]: list });
-              },
-              () => {}
-            )
-          );
-        } catch {
-          // ignore
-        }
-      });
-    }
-
-    // 2. Owner-only Socket.IO radar channel scoped to summaryOnly or single open roomId
-    const sock = session.socket;
-    if (sock) {
-      const onMsg = (msg) => {
-        if (!session.active || !session.radarActive || summaryOnly || !msg || !msg.room_id) return;
-        if (activeRoomId && String(msg.room_id) !== activeRoomId) return;
-        if (typeof cb.onNewMessage === 'function') cb.onNewMessage(msg);
-      };
-      const onMsgUpd = (msg) => {
-        if (!session.active || !session.radarActive || summaryOnly || !msg || !msg.room_id) return;
-        if (activeRoomId && String(msg.room_id) !== activeRoomId) return;
-        if (typeof cb.onMessageUpdated === 'function') cb.onMessageUpdated(msg);
-      };
-      const onMsgDel = (data) => {
-        if (!session.active || !session.radarActive || summaryOnly || !data?.id) return;
-        if (activeRoomId && String(data.roomId || '') !== activeRoomId) return;
-        if (typeof cb.onMessageDeleted === 'function') cb.onMessageDeleted(data.roomId, data.id);
-      };
-      const onRoomClr = (data) => {
-        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
-        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
-        if (typeof cb.onRoomCleared === 'function') cb.onRoomCleared(data.roomId);
-      };
-      const onMics = (data) => {
-        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
-        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
-        if (typeof cb.onRoomMics === 'function') cb.onRoomMics(data.roomId, data.slots || []);
-      };
-      const onRoomUsers = (data) => {
-        if (!session.active || !session.radarActive || summaryOnly || !data?.roomId) return;
-        if (activeRoomId && String(data.roomId) !== activeRoomId) return;
-        if (typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomId, data.users || []);
-      };
-      const onRooms = (data) => {
-        if (!session.active || !session.radarActive || !Array.isArray(data?.rooms)) return;
-        if (typeof cb.onRooms === 'function') cb.onRooms(data.rooms);
-      };
-
-      sock.on('radar_message', onMsg);
-      sock.on('radar_message_updated', onMsgUpd);
-      sock.on('radar_message_deleted', onMsgDel);
-      sock.on('radar_room_cleared', onRoomClr);
-      sock.on('radar_room_mics', onMics);
-      sock.on('radar_room_users', onRoomUsers);
-      sock.on('radar_rooms', onRooms);
-      try {
-        sock.emit('owner_radar_subscribe', {
-          enabled: true,
-          summaryOnly,
-          roomId: activeRoomId
-        });
-      } catch {
-        // ignore
-      }
-
-      session.radarSocketCleanup = () => {
-        try {
-          sock.off('radar_message', onMsg);
-          sock.off('radar_message_updated', onMsgUpd);
-          sock.off('radar_message_deleted', onMsgDel);
-          sock.off('radar_room_cleared', onRoomClr);
-          sock.off('radar_room_mics', onMics);
-          sock.off('radar_room_users', onRoomUsers);
-          sock.off('radar_rooms', onRooms);
-          sock.emit('owner_radar_subscribe', { enabled: false });
-        } catch {
-          // ignore
-        }
-      };
-    }
-
-    return stopMultiRoomRadar;
-  }
-
   function stop({ keepServerPresence = false } = {}) {
-    stopMultiRoomRadar();
     if (!keepServerPresence && session.active && session.apiFetch && session.token) {
       session.apiFetch('/api/chat/logout', { method: 'POST', body: {} }).catch(() => {});
     }
     session.active = false;
+    session.presenceSeq = 0;
+    session.roomsSeq = 0;
+    session.roomUsersSeq = 0;
     if (session.socket) {
       try {
         session.socket.removeAllListeners();
@@ -1287,8 +1128,6 @@
     sendMessage,
     setTyping,
     updateUser,
-    startMultiRoomRadar,
-    stopMultiRoomRadar,
     stop,
     isSocketConnected: () => session.socketConnected,
     isFirestoreSdkActive: () => session.firestoreActive

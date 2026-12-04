@@ -1076,7 +1076,6 @@
     stopLocalMicStream();
     closeAllMicPeers();
     try {
-      window.AsilAdminPanel?.stopLiveRadar?.();
       window.AsilRealtime?.stop?.({ keepServerPresence: true });
     } catch {
       // ignore
@@ -1316,7 +1315,6 @@
   let lastMountedAdminSig = '';
   function teardownAdminUi() {
     lastMountedAdminSig = '';
-    window.AsilAdminPanel?.stopLiveRadar?.();
     const wasOpen = Boolean($('adminModal') && !$('adminModal').classList.contains('hidden'));
     if (wasOpen) {
       closeModal('adminModal');
@@ -1992,7 +1990,7 @@
     if (!frame || frame === 'none') return '';
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
-      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" decoding="auto" alt="" />`;
+      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
     }
     const svg = FRAME_ORNAMENT_SVGS[frame] || '';
     const innerOrnament = svg ? `<span class="avatar-frame-svg-overlay">${svg}</span>` : '';
@@ -2012,7 +2010,8 @@
       const img = document.createElement('img');
       img.src = frameObj.imageUrl;
       img.className = 'avatar-frame-img-overlay';
-      img.decoding = 'auto';
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.alt = '';
       wrapEl.appendChild(img);
       return;
@@ -2210,7 +2209,7 @@
         if (skipDecoratedAdjacency(fullStr, offset, match.length)) return match;
         const idx = customTokens.length;
         customTokens.push(
-          `<img src="${escapeHtml(e.image_url)}" class="${customClass}" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+          `<img src="${escapeHtml(e.image_url)}" class="${customClass}" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
         );
         return `\u0001CEMO${idx}\u0001`;
       });
@@ -2343,11 +2342,15 @@
     openModal('customSectionModal');
   }
 
+  let lastDrawerSectionsSig = '';
   function renderDynamicDrawerSections(s = state.settings) {
     const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
     if (!drawerNav) return;
-    drawerNav.querySelectorAll('.drawer-item-custom').forEach((el) => el.remove());
     const sections = Array.isArray(s?.custom_drawer_sections) ? s.custom_drawer_sections : [];
+    const sig = JSON.stringify(sections.map((x) => [x?.id, x?.title, x?.icon, x?.type, x?.content]));
+    if (sig === lastDrawerSectionsSig) return;
+    lastDrawerSectionsSig = sig;
+    drawerNav.querySelectorAll('.drawer-item-custom').forEach((el) => el.remove());
     if (!sections.length) return;
     const anchor =
       $('drawerOwnerSuiteBtn') ||
@@ -2466,13 +2469,21 @@
     if (!$('emojiPopover')?.classList.contains('hidden')) {
       renderEmojiPopoverGrid();
     }
-    if ($('dynamicCmsCss')) $('dynamicCmsCss').textContent = s.custom_css || '';
+    if ($('dynamicCmsCss') && $('dynamicCmsCss').textContent !== (s.custom_css || '')) {
+      $('dynamicCmsCss').textContent = s.custom_css || '';
+    }
     if ($('customHtmlBanner')) {
-      if (s.custom_html && s.custom_html.trim()) {
-        $('customHtmlBanner').innerHTML = s.custom_html;
-        $('customHtmlBanner').classList.remove('hidden');
-      } else {
-        $('customHtmlBanner').classList.add('hidden');
+      const bannerEl = $('customHtmlBanner');
+      const nextHtml = (s.custom_html || '').trim();
+      if (bannerEl.dataset.htmlSig !== nextHtml) {
+        bannerEl.dataset.htmlSig = nextHtml;
+        if (nextHtml) {
+          bannerEl.innerHTML = s.custom_html;
+          bannerEl.classList.remove('hidden');
+        } else {
+          bannerEl.innerHTML = '';
+          bannerEl.classList.add('hidden');
+        }
       }
     }
     mountAdSlots(s);
@@ -4107,53 +4118,62 @@
     });
   }
 
+  let lastMicsRenderSig = '';
   function renderMics() {
     const container = $('micSlotsContainer');
     if (!container) return;
     const myKey = state.user?.key;
     const wavesOn = Number(state.settings?.fx_mic_waves ?? 1) !== 0;
+    const micsArr = Array.isArray(state.mics) ? state.mics : [];
     let iHoldMic = false;
     let iAmMuted = false;
 
-    container.innerHTML = (state.mics || []).map((m) => {
-      const isOccupied = Boolean(m.holderKey);
-      const isMine = m.holderKey === myKey;
-      if (isMine) {
+    const sigParts = [wavesOn ? '1' : '0', myKey || ''];
+    for (const m of micsArr) {
+      if (m.holderKey === myKey) {
         iHoldMic = true;
         iAmMuted = Boolean(m.isSelfMuted || m.isAdminMuted);
       }
-      const isMuted = Boolean(m.isSelfMuted || m.isAdminMuted);
-      const micIconHtml = isMuted
-        ? '<i class="fa-solid fa-microphone-slash"></i>'
-        : '<i class="fa-solid fa-microphone"></i>';
-      const avatarContent = isOccupied && m.holderAvatar
-        ? `<img src="${escapeHtml(m.holderAvatar)}" loading="lazy" decoding="async" alt="${escapeHtml(m.holderName)}" />`
-        : micIconHtml;
-      const waveRingsHtml = isOccupied && !isMuted && wavesOn
-        ? '<span class="mic-wave-ring r1" aria-hidden="true"></span><span class="mic-wave-ring r2" aria-hidden="true"></span>'
-        : '';
-      const title = isOccupied
-        ? `${m.holderName}${isMuted ? ' (مكتوم)' : ' (يتحدث)'}`
-        : `صعود على المايك ${m.slot}`;
-      const underLabel = isOccupied ? `${m.slot}•${m.holderName}` : String(m.slot);
+      sigParts.push(`${m.slot}:${m.holderKey || ''}:${m.holderName || ''}:${m.holderAvatar || ''}:${m.isSelfMuted ? 1 : 0}:${m.isAdminMuted ? 1 : 0}`);
+    }
+    const nextMicSig = sigParts.join('|');
+    if (nextMicSig !== lastMicsRenderSig) {
+      lastMicsRenderSig = nextMicSig;
+      container.innerHTML = micsArr.map((m) => {
+        const isOccupied = Boolean(m.holderKey);
+        const isMuted = Boolean(m.isSelfMuted || m.isAdminMuted);
+        const micIconHtml = isMuted
+          ? '<i class="fa-solid fa-microphone-slash"></i>'
+          : '<i class="fa-solid fa-microphone"></i>';
+        const avatarContent = isOccupied && m.holderAvatar
+          ? `<img src="${escapeHtml(m.holderAvatar)}" loading="lazy" decoding="async" alt="${escapeHtml(m.holderName)}" />`
+          : micIconHtml;
+        const waveRingsHtml = isOccupied && !isMuted && wavesOn
+          ? '<span class="mic-wave-ring r1" aria-hidden="true"></span><span class="mic-wave-ring r2" aria-hidden="true"></span>'
+          : '';
+        const title = isOccupied
+          ? `${m.holderName}${isMuted ? ' (مكتوم)' : ' (يتحدث)'}`
+          : `صعود على المايك ${m.slot}`;
+        const underLabel = isOccupied ? `${m.slot}•${m.holderName}` : String(m.slot);
 
-      return `
-        <div class="mic-slot-item">
-          <button
-            type="button"
-            class="mic-slot-btn ${isOccupied ? 'occupied' : ''} ${isMuted ? 'muted-slot' : ''}"
-            data-mic-slot="${m.slot}"
-            title="${escapeHtml(title)}"
-          >
-            ${waveRingsHtml}
-            ${avatarContent}
-          </button>
-          <span class="mic-slot-num-lbl">${escapeHtml(underLabel)}</span>
-        </div>
-      `;
-    }).join('');
+        return `
+          <div class="mic-slot-item">
+            <button
+              type="button"
+              class="mic-slot-btn ${isOccupied ? 'occupied' : ''} ${isMuted ? 'muted-slot' : ''}"
+              data-mic-slot="${m.slot}"
+              title="${escapeHtml(title)}"
+            >
+              ${waveRingsHtml}
+              ${avatarContent}
+            </button>
+            <span class="mic-slot-num-lbl">${escapeHtml(underLabel)}</span>
+          </div>
+        `;
+      }).join('');
+    }
 
-    if (wavesOn && (state.mics || []).some((m) => m.holderKey && !m.isSelfMuted && !m.isAdminMuted)) {
+    if (wavesOn && micsArr.some((m) => m.holderKey && !m.isSelfMuted && !m.isAdminMuted)) {
       startMicWaveformLoop();
     }
 
@@ -5018,37 +5038,31 @@
     });
   }
 
-  function renderRoomUsers(forceRender = false) {
-    const list = $('roomUsersList');
-    if (!list) return;
+  const roomUsersDataByKey = new Map();
+  let roomUsersRafId = 0;
 
-    const mergedUsers = buildMergedMembersListForUi();
-    const onlineCount = mergedUsers.filter((u) => u.online).length;
-    const roomOnlineCount = state.roomUsers.length;
-    const boosted = Math.max(roomOnlineCount, Number(state.currentRoom?.onlineCount || 0));
-    if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
-    if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
-    if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
+  function ensureRoomUsersDelegatedClicks(list) {
+    if (!list || list.dataset.delegatedBound === '1') return;
+    list.dataset.delegatedBound = '1';
+    list.addEventListener('click', (e) => {
+      const card = e.target.closest('.user-row-card');
+      if (!card) return;
+      const u = roomUsersDataByKey.get(card.dataset.userKey);
+      if (!u) return;
+      if (e.target.closest('.user-mini-ping-btn') || e.target.closest('.user-row-name-btn')) {
+        e.stopPropagation();
+        $('usersSidePanel')?.classList.remove('open');
+        insertMention(u.name, u.key);
+        return;
+      }
+      openQuickUserModal(u);
+    });
+  }
 
-    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
-    if (!forceRender && !drawerOpen) {
-      lastRoomUsersRenderSig = '';
-      return;
-    }
-
-    const nextSig = `${boosted}|${onlineCount}|${mergedUsers.map((u) => {
-      const rk = getRank(u.role);
-      return `${u.key}:${u.online ? 1 : 0}:${u.inCurrentRoom ? 1 : 0}:${u.role}:${rk.label}:${rk.icon}:${u.name}:${u.avatarUrl}:${u.avatarFrame}:${u.activityPoints || 0}:${(u.isStealth || u.isHidden) ? 1 : 0}`;
-    }).join(',')}`;
-    if (nextSig === lastRoomUsersRenderSig && list.childElementCount === mergedUsers.length) {
-      return;
-    }
-    lastRoomUsersRenderSig = nextSig;
-
-    list.innerHTML = mergedUsers.map((u) => {
-      const meta = getRankTierMeta(u.role);
-      return `
-      <div class="user-row-card ${meta.tierClass} ${u.online ? 'is-online' : 'is-offline'}" data-user-key="${escapeHtml(u.key)}">
+  function buildUserRowCardHtml(u, rowSig) {
+    const meta = getRankTierMeta(u.role);
+    return `
+      <div class="user-row-card ${meta.tierClass} ${u.online ? 'is-online' : 'is-offline'}" data-user-key="${escapeHtml(u.key)}" data-row-sig="${escapeHtml(rowSig)}">
         <div class="user-row-avatar-btn" style="cursor:pointer" title="بطاقة العضو">
           ${formatAvatarHTML(u, 'sm')}
           <span class="member-presence-dot ${u.online ? 'online' : 'offline'}" title="${u.online ? 'متصل الآن' : 'غير متصل'}"></span>
@@ -5067,28 +5081,86 @@
         </div>
       </div>
     `;
-    }).join('');
+  }
 
-    list.querySelectorAll('.user-row-card').forEach((card) => {
-      const u = mergedUsers.find((x) => x.key === card.dataset.userKey);
-      if (!u) return;
-      card.addEventListener('click', () => {
-        openQuickUserModal(u);
-      });
-      card.querySelector('.user-row-avatar-btn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openQuickUserModal(u);
-      });
-      card.querySelector('.user-row-name-btn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        $('usersSidePanel')?.classList.remove('open');
-        insertMention(u.name, u.key);
-      });
-      card.querySelector('.user-mini-ping-btn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        $('usersSidePanel')?.classList.remove('open');
-        insertMention(u.name, u.key);
-      });
+  function renderRoomUsersNow(forceRender = false) {
+    const list = $('roomUsersList');
+    if (!list) return;
+    ensureRoomUsersDelegatedClicks(list);
+
+    const mergedUsers = buildMergedMembersListForUi();
+    const onlineCount = mergedUsers.filter((u) => u.online).length;
+    const roomOnlineCount = state.roomUsers.length;
+    const boosted = Math.max(roomOnlineCount, Number(state.currentRoom?.onlineCount || 0));
+    if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
+    if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
+    if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
+
+    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
+    if (!forceRender && !drawerOpen) {
+      lastRoomUsersRenderSig = '';
+      return;
+    }
+
+    roomUsersDataByKey.clear();
+    const rowEntries = mergedUsers.map((u) => {
+      roomUsersDataByKey.set(u.key, u);
+      const rk = getRank(u.role);
+      const rowSig = `${u.online ? 1 : 0}:${u.inCurrentRoom ? 1 : 0}:${u.role}:${rk.label}:${rk.icon}:${u.name}:${u.avatarUrl}:${u.avatarFrame}:${u.nameplateStyle || ''}:${u.nameColor || ''}:${u.nameStyleMode || ''}:${u.activityPoints || 0}:${(u.isStealth || u.isHidden) ? 1 : 0}`;
+      return { u, rowSig };
+    });
+
+    const nextSig = `${boosted}|${onlineCount}|${rowEntries.map((e) => `${e.u.key}:${e.rowSig}`).join(',')}`;
+    if (nextSig === lastRoomUsersRenderSig && list.childElementCount === rowEntries.length) {
+      return;
+    }
+    lastRoomUsersRenderSig = nextSig;
+
+    const existingNodes = new Map();
+    for (const child of Array.from(list.children)) {
+      const k = child.dataset?.userKey;
+      if (k) existingNodes.set(k, child);
+      else child.remove();
+    }
+    const nextKeys = new Set(rowEntries.map((e) => e.u.key));
+    for (const [k, node] of existingNodes.entries()) {
+      if (!nextKeys.has(k)) {
+        node.remove();
+        existingNodes.delete(k);
+      }
+    }
+
+    rowEntries.forEach(({ u, rowSig }, idx) => {
+      let node = existingNodes.get(u.key);
+      if (!node || node.dataset.rowSig !== rowSig) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = buildUserRowCardHtml(u, rowSig).trim();
+        const freshNode = tpl.content.firstElementChild;
+        if (node) {
+          node.replaceWith(freshNode);
+        }
+        node = freshNode;
+      }
+      const atIdx = list.children[idx];
+      if (atIdx !== node) {
+        list.insertBefore(node, atIdx || null);
+      }
+    });
+  }
+
+  function renderRoomUsers(forceRender = false) {
+    if (forceRender) {
+      if (roomUsersRafId) {
+        cancelAnimationFrame(roomUsersRafId);
+        roomUsersRafId = 0;
+      }
+      renderRoomUsersNow(true);
+      return;
+    }
+    if (roomUsersRafId) return;
+    roomUsersRafId = requestAnimationFrame(() => {
+      roomUsersRafId = 0;
+      renderRoomUsersNow(false);
     });
   }
 
@@ -5221,13 +5293,6 @@
 
   function closeModal(id) {
     $(id)?.classList.add('hidden');
-    if (id === 'adminModal') {
-      try {
-        window.AsilAdminPanel?.stopLiveRadar?.();
-      } catch {
-        // ignore
-      }
-    }
     if (id === 'quickUserModal' || id === 'customizeModal') {
       stopProfileMusic();
     }
@@ -9547,7 +9612,7 @@
         const isAnim = isAnimatedCustomEmojiItem(e);
         return `
           <button type="button" class="emoji-pick-btn ${isAnim ? 'sticker-gif-pick-btn' : ''}" data-ins="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}">
-            <img src="${escapeHtml(e.image_url)}" decoding="auto" alt="${escapeHtml(e.code)}" />
+            <img src="${escapeHtml(e.image_url)}" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" />
           </button>
         `;
       }
@@ -9595,7 +9660,10 @@
   // ==========================================
   // EVENT WIRING
   // ==========================================
+  let eventsBound = false;
   function bindEvents() {
+    if (eventsBound) return;
+    eventsBound = true;
     document.querySelectorAll('.auth-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         const t = btn.dataset.authTab;
