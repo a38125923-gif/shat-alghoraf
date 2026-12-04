@@ -2178,22 +2178,36 @@
   let unicodeEmojiWrapRegex = null;
   try {
     unicodeEmojiWrapRegex = new RegExp(
-      '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?)*)',
+      '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F)(?:\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?)*)',
       'gu'
     );
   } catch {
     unicodeEmojiWrapRegex = null;
   }
 
-  function renderContentWithEmojis(rawText, options = {}) {
+  function applyEmojiWrappingToHtml(escapedHtml, options = {}) {
     const scaleEmojis = options?.scaleEmojis !== false;
-    let html = escapeHtml(rawText);
+    let html = String(escapedHtml || '');
     const customTokens = [];
     const customClass = scaleEmojis ? 'inline-custom-emoji' : 'inline-custom-emoji is-fixed-size';
+    const skipDecoratedAdjacency = (str, offset, matchLen) => {
+      const prevChar = offset > 0 ? str[offset - 1] : '';
+      const nextChar = offset + matchLen < str.length ? str[offset + matchLen] : '';
+      return /[\u0640꧁꧂༺༻『』【】]/.test(prevChar) || /[\u0640꧁꧂༺༻『』【】]/.test(nextChar);
+    };
+
+    const preservedSegments = [];
+    html = html.replace(/(<[^>]+>|\u0000MTOK\d+\u0000)/g, (seg) => {
+      const idx = preservedSegments.length;
+      preservedSegments.push(seg);
+      return `\u0002PSEG${idx}\u0002`;
+    });
+
     for (const e of state.emojis) {
       if (!e.code || !e.image_url) continue;
       const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      html = html.replace(new RegExp(escapedCode, 'g'), () => {
+      html = html.replace(new RegExp(escapedCode, 'g'), (match, offset, fullStr) => {
+        if (skipDecoratedAdjacency(fullStr, offset, match.length)) return match;
         const idx = customTokens.length;
         customTokens.push(
           `<img src="${escapeHtml(e.image_url)}" class="${customClass}" decoding="auto" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
@@ -2202,16 +2216,26 @@
       });
     }
     if (scaleEmojis && unicodeEmojiWrapRegex) {
-      html = html.replace(unicodeEmojiWrapRegex, (match) => `<span class="inline-unicode-emoji">${match}</span>`);
+      html = html.replace(unicodeEmojiWrapRegex, (match, offset, fullStr) => {
+        if (skipDecoratedAdjacency(fullStr, offset, match.length)) return match;
+        return `<span class="inline-unicode-emoji">${match}</span>`;
+      });
     }
     if (customTokens.length) {
       html = html.replace(/\u0001CEMO(\d+)\u0001/g, (_m, i) => customTokens[Number(i)] || '');
     }
+    if (preservedSegments.length) {
+      html = html.replace(/\u0002PSEG(\d+)\u0002/g, (_m, i) => preservedSegments[Number(i)] || '');
+    }
     return html;
   }
 
+  function renderContentWithEmojis(rawText, options = {}) {
+    return applyEmojiWrappingToHtml(escapeHtml(rawText), options);
+  }
+
   function renderMessageTextWithMentions(rawText, msg = null, options = {}) {
-    let html = renderContentWithEmojis(rawText, options);
+    let html = escapeHtml(rawText);
     const knownNames = collectKnownUsersForMentions();
     const explicitId = msg?.mentioned_user_id ? String(msg.mentioned_user_id).trim() : '';
     const explicitName = msg?.mentioned_user_name ? String(msg.mentioned_user_name).replace(/^@+/, '').trim() : '';
@@ -2238,8 +2262,8 @@
         msg?.sender_key !== state.user.key
       );
       const re = new RegExp(`(^|\\s|>)@?${esc}(?=$|\\s|<|[،,.!?:"'()\\-])`, 'gi');
-      html = html.replace(re, (match, lead) => {
-        if (/<[^>]*$/.test(html.slice(0, html.indexOf(match)))) return match;
+      html = html.replace(re, (match, lead, offset) => {
+        if (/<[^>]*$/.test(html.slice(0, offset))) return match;
         const idx = tokens.length;
         if (isMeRecipient) {
           tokens.push(
@@ -2263,12 +2287,17 @@
           msg?.sender_key !== state.user.key &&
           normalizeCleanMentionText(tok) === normalizeCleanMentionText(state.user?.name || state.user?.username || '')
         );
-        return isMeTok
-          ? `${lead}<span class="mention-inline-badge mention-is-me" data-mention-name="${tok}">${tok}</span>`
-          : `${lead}<span class="mention-plain-name" data-mention-name="${tok}">${tok}</span>`;
+        const idx = tokens.length;
+        tokens.push(
+          isMeTok
+            ? `<span class="mention-inline-badge mention-is-me" data-mention-name="${tok}">${tok}</span>`
+            : `<span class="mention-plain-name" data-mention-name="${tok}">${tok}</span>`
+        );
+        return `${lead}\u0000MTOK${idx}\u0000`;
       }
     );
 
+    html = applyEmojiWrappingToHtml(html, options);
     html = html.replace(/\u0000MTOK(\d+)\u0000/g, (_m, i) => tokens[Number(i)] || '');
     return { html, hasMention: html.includes('mention-is-me') };
   }
@@ -4272,12 +4301,20 @@
     const row = document.createElement('div');
     const isQuizBotMsg = msg.sender_key === 'system:quizbot';
     const isVirtualSender = String(msg.sender_key || '').startsWith('virtual:');
-    const isWelcomeBotMsg = Boolean(msg.is_welcome_bot) || msg.sender_key === 'system:welcomebot' || isVirtualSender;
-    const isAdminNotice = Boolean(msg.is_admin_notice) && !isQuizBotMsg && !isWelcomeBotMsg;
+    const isJoinSystemMsg =
+      String(msg.client_msg_id || '').startsWith('join:') ||
+      String(msg.client_msg_id || '').startsWith('royal_join:');
+    const isWelcomeBotMsg =
+      Boolean(msg.is_welcome_bot || msg.welcome_bg_color || msg.welcome_text_color || msg.bot_color) ||
+      msg.sender_key === 'system:welcomebot' ||
+      isVirtualSender ||
+      isJoinSystemMsg;
+    const isAdminNotice = Boolean(msg.is_admin_notice || msg.broadcast_style) && !isQuizBotMsg && !isWelcomeBotMsg;
     const isGift = Boolean(msg.is_gift);
     const isSystemSender = String(msg.sender_key || '').startsWith('system:');
     const isOwnerSender = msg.sender_role === 'site_owner' && !isQuizBotMsg && !isWelcomeBotMsg && !isSystemSender;
-    const isMemberChatMsg = !isQuizBotMsg && !isWelcomeBotMsg && !isAdminNotice && !isGift && !isSystemSender && !isVirtualSender;
+    const isMemberChatMsg =
+      !isQuizBotMsg && !isWelcomeBotMsg && !isAdminNotice && !isGift && !isSystemSender && !isVirtualSender;
     const rawContent = String(msg.content || '');
     const myName = String(state.user?.name || '').trim();
     const myUser = String(state.user?.username || '').trim();
@@ -4405,10 +4442,11 @@
     } else if (msg.msg_type === 'sticker') {
       const rawStk = String(msg.content || '✨').trim();
       const matchedStk = ANIMATED_STICKERS.find((s) => rawStk.startsWith(s.glyph) || rawStk.includes(s.label));
+      const fixedStkCls = isMemberChatMsg ? '' : ' is-fixed-size';
       if (matchedStk?.svg) {
-        inlineTextHtml = `<span class="msg-sticker-pill msg-sticker-svg-pill"><span class="sticker-anim-float stk-svg-inline">${matchedStk.svg}</span><span>${escapeHtml(matchedStk.label)}</span></span>`;
+        inlineTextHtml = `<span class="msg-sticker-pill msg-sticker-svg-pill${fixedStkCls}"><span class="sticker-anim-float stk-svg-inline">${matchedStk.svg}</span><span>${escapeHtml(matchedStk.label)}</span></span>`;
       } else {
-        inlineTextHtml = `<span class="msg-sticker-pill">${escapeHtml(rawStk)}</span>`;
+        inlineTextHtml = `<span class="msg-sticker-pill${fixedStkCls}">${escapeHtml(rawStk)}</span>`;
       }
     } else {
       const rendered = renderMessageTextWithMentions(msg.content, msg, { scaleEmojis: isMemberChatMsg });
