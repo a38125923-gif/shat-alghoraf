@@ -1823,6 +1823,8 @@
 
       const curUnit = qs.quiz_interval_unit === 'min' ? 'min' : 'sec';
       const curIntervalVal = Number(qs.quiz_interval_value) || (curUnit === 'min' ? Math.max(1, Math.round((Number(qs.quiz_interval_sec) || 60) / 60)) : (Number(qs.quiz_interval_sec) || 25));
+      const curHintUnit = qs.quiz_hint_unit === 'min' ? 'min' : 'sec';
+      const curHintVal = Number(qs.quiz_hint_value) || (curHintUnit === 'min' ? Math.max(1, Math.round((Number(qs.quiz_hint_sec) || 60) / 60)) : (Number(qs.quiz_hint_sec) || 12));
       const curCardSize = ['small', 'medium', 'large'].includes(String(qs.quiz_card_size || '')) ? String(qs.quiz_card_size) : 'medium';
       const isSelectedRoomActive = activeQuizRooms.includes(selectedRoomId);
 
@@ -1846,7 +1848,16 @@
                 </select>
               </div>
             </div>
-            <div><label class="muted">زمن التلميح التلقائي (بالثواني: 3–1800)</label><input type="number" id="qbHintSec" min="3" max="1800" value="${Number(qs.quiz_hint_sec) || 12}" /></div>
+            <div>
+              <label class="muted">زمن التلميح التلقائي (ثواني / دقائق)</label>
+              <div class="inline-row" style="gap:6px;">
+                <input type="number" id="qbHintVal" min="${curHintUnit === 'min' ? 1 : 3}" max="${curHintUnit === 'min' ? 30 : 1800}" value="${curHintVal}" style="flex:1;" />
+                <select id="qbHintUnit" style="width:auto;min-width:88px;">
+                  <option value="sec" ${curHintUnit === 'sec' ? 'selected' : ''}>ثانية</option>
+                  <option value="min" ${curHintUnit === 'min' ? 'selected' : ''}>دقيقة</option>
+                </select>
+              </div>
+            </div>
             <div><label class="muted">جائزة الروبي الأساسية (💎)</label><input type="number" id="qbRewardCoins" min="10" max="5000" value="${Number(qs.quiz_reward_coins) || 100}" /></div>
             <div>
               <label class="muted">لون رسالة البوت (5 خيارات ألوان)</label>
@@ -1867,8 +1878,9 @@
               </select>
             </div>
           </div>
+          <div id="qbTimingSummaryHint" class="muted" style="font-size:11.5px;margin-top:6px;"></div>
           <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
-            <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتشغيل جولة جديدة الآن</button>
+            <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق التوقيت والإعدادات في الغرف</button>
           </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
@@ -1918,7 +1930,14 @@
           ? Math.max(1, Math.min(60, Math.round(rawVal)))
           : Math.max(5, Math.min(3600, Math.round(rawVal)));
         const intervalSec = unit === 'min' ? clampedVal * 60 : clampedVal;
-        const hintSec = Math.max(3, Math.min(1800, Math.round(Number($('qbHintSec')?.value) || 12)));
+
+        const hintUnit = $('qbHintUnit')?.value === 'min' ? 'min' : 'sec';
+        const rawHintVal = Number($('qbHintVal')?.value) || (hintUnit === 'min' ? 1 : 12);
+        const clampedHintVal = hintUnit === 'min'
+          ? Math.max(1, Math.min(30, Math.round(rawHintVal)))
+          : Math.max(3, Math.min(1800, Math.round(rawHintVal)));
+        const hintSec = hintUnit === 'min' ? clampedHintVal * 60 : clampedHintVal;
+
         const rewardCoins = Math.max(10, Math.min(5000, Math.round(Number($('qbRewardCoins')?.value) || 100)));
         const msgStyle = $('qbMsgStyle')?.value || 'royal_gold';
         const cardSize = $('qbCardSize')?.value || 'medium';
@@ -1929,6 +1948,8 @@
           intervalValue: clampedVal,
           intervalUnit: unit,
           intervalSec,
+          hintValue: clampedHintVal,
+          hintUnit,
           hintSec,
           rewardCoins,
           msgStyle,
@@ -1937,29 +1958,84 @@
         };
       };
 
-      const applyQuizChangeImmediately = ({
+      const renderTimingSummaryHint = () => {
+        const el = $('qbTimingSummaryHint');
+        if (!el) return;
+        const cfg = collectQuizSettingsFromForm();
+        const intLbl = cfg.intervalUnit === 'min' ? `${cfg.intervalValue} دقيقة (${cfg.intervalSec} ثانية)` : `${cfg.intervalSec} ثانية`;
+        const effHintSec = Math.min(Math.max(3, cfg.intervalSec - 2), cfg.hintSec);
+        const hintLbl = cfg.hintUnit === 'min' ? `${cfg.hintValue} دقيقة (${cfg.hintSec} ثانية)` : `${cfg.hintSec} ثانية`;
+        const warnTxt = cfg.hintSec >= cfg.intervalSec
+          ? ` — <span style="color:#fbbf24;font-weight:700;">تنبيه: زمن التلميح أكبر من وقت السؤال، وسيتم إرساله تلقائياً بعد ${effHintSec} ثانية قبل انتهاء السؤال</span>`
+          : '';
+        el.innerHTML = `⏱️ الفاصل المضبوط: <strong>${intLbl}</strong> • 💡 التلميح بعد: <strong>${hintLbl}</strong>${warnTxt}`;
+      };
+      renderTimingSummaryHint();
+
+      let quizSaveInFlight = false;
+      const applyQuizChangeImmediately = async ({
         liveVisualOnly = false,
         overrideEnabled = null,
         overrideStartNow = null,
+        skipRefresh = false,
+        btnEl = null,
         toastMsg = 'تم تنفيذ وتطبيق الإعداد فوراً ✅'
       } = {}) => {
-        const cfg = collectQuizSettingsFromForm();
-        const effEnabled = overrideEnabled !== null ? Boolean(overrideEnabled) : cfg.enabled;
-        const effStartNow = overrideStartNow !== null ? Boolean(overrideStartNow) : (effEnabled && activeQuizRooms.length > 0);
-        return runBotCmdAction({
-          action: 'quiz_save_settings',
-          enabled: effEnabled,
-          intervalValue: cfg.intervalValue,
-          intervalUnit: cfg.intervalUnit,
-          intervalSec: cfg.intervalSec,
-          hintSec: cfg.hintSec,
-          rewardCoins: cfg.rewardCoins,
-          msgStyle: cfg.msgStyle,
-          cardSize: cfg.cardSize,
-          roomId: cfg.roomId,
-          startNow: effStartNow,
-          liveVisualOnly
-        }, toastMsg, targetRefreshTab, targetRefreshSub);
+        if (quizSaveInFlight) return null;
+        quizSaveInFlight = true;
+        const prevBtnHtml = btnEl ? btnEl.innerHTML : '';
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري التطبيق...';
+        }
+        try {
+          const cfg = collectQuizSettingsFromForm();
+          const effEnabled = overrideEnabled !== null ? Boolean(overrideEnabled) : cfg.enabled;
+          const effStartNow = overrideStartNow !== null ? Boolean(overrideStartNow) : (effEnabled && activeQuizRooms.length > 0);
+          const payload = {
+            action: 'quiz_save_settings',
+            enabled: effEnabled,
+            intervalValue: cfg.intervalValue,
+            intervalUnit: cfg.intervalUnit,
+            intervalSec: cfg.intervalSec,
+            hintValue: cfg.hintValue,
+            hintUnit: cfg.hintUnit,
+            hintSec: cfg.hintSec,
+            rewardCoins: cfg.rewardCoins,
+            msgStyle: cfg.msgStyle,
+            cardSize: cfg.cardSize,
+            roomId: cfg.roomId,
+            startNow: effStartNow,
+            liveVisualOnly
+          };
+          if (skipRefresh) {
+            const endpoint = isOwner ? '/api/owner/action' : '/api/admin/bot/action';
+            const res = await api(endpoint, { method: 'POST', body: payload });
+            if (res?.settings) {
+              if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+              if (suite?.quizSettings) {
+                suite.quizSettings.quiz_msg_style = res.settings.quiz_msg_style || payload.msgStyle;
+                suite.quizSettings.quiz_card_size = res.settings.quiz_card_size || payload.cardSize;
+              }
+              if (ov?.botConfig?.quizSettings) {
+                ov.botConfig.quizSettings.quiz_msg_style = res.settings.quiz_msg_style || payload.msgStyle;
+                ov.botConfig.quizSettings.quiz_card_size = res.settings.quiz_card_size || payload.cardSize;
+              }
+            }
+            if (toastMsg) showToast(toastMsg);
+            return res;
+          }
+          return await runBotCmdAction(payload, toastMsg, targetRefreshTab, targetRefreshSub);
+        } catch (err) {
+          showToast(err.message, true);
+          return null;
+        } finally {
+          quizSaveInFlight = false;
+          if (btnEl && document.body.contains(btnEl)) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = prevBtnHtml;
+          }
+        }
       };
 
       $('ownerQuizRoomSel')?.addEventListener('change', () => {
@@ -1979,45 +2055,49 @@
         const unit = $('qbIntervalUnit').value === 'min' ? 'min' : 'sec';
         const valInput = $('qbIntervalVal');
         if (valInput) {
-          const curNum = Number(valInput.value) || 25;
+          const curNum = Math.max(1, Math.round(Number(valInput.value) || 25));
           if (unit === 'min') {
             valInput.min = '1';
             valInput.max = '60';
-            if (curNum >= 60) valInput.value = String(Math.max(1, Math.min(60, Math.round(curNum / 60))));
+            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(60, Math.round(curNum / 60))) : Math.max(1, Math.min(60, curNum)));
           } else {
             valInput.min = '5';
             valInput.max = '3600';
-            if (curNum <= 10) valInput.value = String(Math.max(5, Math.min(3600, curNum * 60)));
+            valInput.value = String(curNum <= 60 ? Math.max(5, Math.min(3600, curNum * 60)) : Math.max(5, Math.min(3600, curNum)));
           }
         }
-        applyQuizChangeImmediately({ toastMsg: 'تم تحديث وحدة الفاصل الزمني وتطبيقه فوراً ⏱️' });
+        renderTimingSummaryHint();
       });
 
-      ['qbIntervalVal', 'qbHintSec', 'qbRewardCoins'].forEach((inpId) => {
-        const inpEl = $(inpId);
-        if (!inpEl) return;
-        inpEl.addEventListener('change', () => {
-          const msgMap = {
-            qbIntervalVal: 'تم تحديث الفاصل الزمني وتطبيقه فوراً ⏱️',
-            qbHintSec: 'تم تحديث زمن التلميح وتطبيقه فوراً 💡',
-            qbRewardCoins: 'تم تحديث جائزة الروبي وتطبيقها فوراً 💎'
-          };
-          applyQuizChangeImmediately({ toastMsg: msgMap[inpId] });
-        });
-        inpEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            inpEl.blur();
+      $('qbHintUnit')?.addEventListener('change', () => {
+        const unit = $('qbHintUnit').value === 'min' ? 'min' : 'sec';
+        const valInput = $('qbHintVal');
+        if (valInput) {
+          const curNum = Math.max(1, Math.round(Number(valInput.value) || 12));
+          if (unit === 'min') {
+            valInput.min = '1';
+            valInput.max = '30';
+            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(30, Math.round(curNum / 60))) : Math.max(1, Math.min(30, curNum)));
+          } else {
+            valInput.min = '3';
+            valInput.max = '1800';
+            valInput.value = String(curNum <= 30 ? Math.max(3, Math.min(1800, curNum * 60)) : Math.max(3, Math.min(1800, curNum)));
           }
-        });
+        }
+        renderTimingSummaryHint();
+      });
+
+      ['qbIntervalVal', 'qbHintVal'].forEach((inpId) => {
+        $(inpId)?.addEventListener('input', renderTimingSummaryHint);
+        $(inpId)?.addEventListener('change', renderTimingSummaryHint);
       });
 
       $('qbMsgStyle')?.addEventListener('change', () => {
-        applyQuizChangeImmediately({ liveVisualOnly: true, toastMsg: 'تم تغيير لون رسالة البوت وتطبيقه فوراً 🎨' });
+        applyQuizChangeImmediately({ liveVisualOnly: true, skipRefresh: true, toastMsg: 'تم تغيير لون رسالة البوت وتطبيقه فوراً 🎨' });
       });
 
       $('qbCardSize')?.addEventListener('change', () => {
-        applyQuizChangeImmediately({ liveVisualOnly: true, toastMsg: 'تم تغيير حجم بطاقة السؤال وتطبيقه فوراً 📐' });
+        applyQuizChangeImmediately({ liveVisualOnly: true, skipRefresh: true, toastMsg: 'تم تغيير حجم بطاقة السؤال وتطبيقه فوراً 📐' });
       });
 
       $('qbSaveSettingsBtn')?.addEventListener('click', () => {
@@ -2025,35 +2105,58 @@
         applyQuizChangeImmediately({
           overrideEnabled: cfg.enabled,
           overrideStartNow: cfg.enabled,
-          toastMsg: cfg.enabled ? 'تم حفظ الإعدادات وتشغيل جولة جديدة فوراً!' : 'تم حفظ إعدادات البوت وإيقافه.'
+          btnEl: $('qbSaveSettingsBtn'),
+          toastMsg: cfg.enabled
+            ? 'تم حفظ الإعدادات وتطبيق التوقيت الجديد في الغرف فوراً!'
+            : 'تم حفظ إعدادات البوت وإيقافه.'
         });
       });
 
-      $('ownerQuizStartBtn')?.addEventListener('click', () => {
-        const cfg = collectQuizSettingsFromForm();
-        state.selectedQuizRoomId = cfg.roomId;
-        runBotCmdAction({
-          action: 'quiz_bot',
-          roomId: cfg.roomId,
-          enabled: true,
-          intervalValue: cfg.intervalValue,
-          intervalUnit: cfg.intervalUnit,
-          intervalSec: cfg.intervalSec,
-          hintSec: cfg.hintSec,
-          rewardCoins: cfg.rewardCoins,
-          msgStyle: cfg.msgStyle,
-          cardSize: cfg.cardSize
-        }, 'تم تشغيل بوت المسابقات في الغرفة فوراً بالإعدادات الحالية!', targetRefreshTab, targetRefreshSub);
+      $('ownerQuizStartBtn')?.addEventListener('click', async () => {
+        if (quizSaveInFlight) return;
+        quizSaveInFlight = true;
+        const btn = $('ownerQuizStartBtn');
+        if (btn) btn.disabled = true;
+        try {
+          const cfg = collectQuizSettingsFromForm();
+          state.selectedQuizRoomId = cfg.roomId;
+          await runBotCmdAction({
+            action: 'quiz_bot',
+            roomId: cfg.roomId,
+            enabled: true,
+            intervalValue: cfg.intervalValue,
+            intervalUnit: cfg.intervalUnit,
+            intervalSec: cfg.intervalSec,
+            hintValue: cfg.hintValue,
+            hintUnit: cfg.hintUnit,
+            hintSec: cfg.hintSec,
+            rewardCoins: cfg.rewardCoins,
+            msgStyle: cfg.msgStyle,
+            cardSize: cfg.cardSize
+          }, 'تم تشغيل بوت المسابقات في الغرفة فوراً بالإعدادات الحالية!', targetRefreshTab, targetRefreshSub);
+        } finally {
+          quizSaveInFlight = false;
+          if (btn && document.body.contains(btn)) btn.disabled = false;
+        }
       });
 
-      $('ownerQuizStopBtn')?.addEventListener('click', () => {
-        const rid = $('ownerQuizRoomSel')?.value || 'competitions';
-        state.selectedQuizRoomId = rid;
-        runBotCmdAction({
-          action: 'quiz_bot',
-          roomId: rid,
-          enabled: false
-        }, 'تم إيقاف بوت المسابقات في الغرفة فوراً.', targetRefreshTab, targetRefreshSub);
+      $('ownerQuizStopBtn')?.addEventListener('click', async () => {
+        if (quizSaveInFlight) return;
+        quizSaveInFlight = true;
+        const btn = $('ownerQuizStopBtn');
+        if (btn) btn.disabled = true;
+        try {
+          const rid = $('ownerQuizRoomSel')?.value || 'competitions';
+          state.selectedQuizRoomId = rid;
+          await runBotCmdAction({
+            action: 'quiz_bot',
+            roomId: rid,
+            enabled: false
+          }, 'تم إيقاف بوت المسابقات في الغرفة فوراً.', targetRefreshTab, targetRefreshSub);
+        } finally {
+          quizSaveInFlight = false;
+          if (btn && document.body.contains(btn)) btn.disabled = false;
+        }
       });
 
       $('qbCancelEditBtn')?.addEventListener('click', () => {

@@ -45,6 +45,25 @@ function isSupremeOwnerEmail(email) {
   return String(email || '').trim().toLowerCase() === SUPREME_OWNER_EMAIL;
 }
 
+const USER_REFRESH_TTL_MS = 15000;
+const userRefreshStampById = new Map();
+
+function withTimeout(promise, ms = 2500, fallbackValue = undefined) {
+  let timer = null;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (fallbackValue !== undefined) resolve(fallbackValue);
+        else reject(new Error(`TIMEOUT_${ms}MS`));
+      }, ms);
+      if (typeof timer.unref === 'function') timer.unref();
+    })
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 function sanitizePlainText(input, maxLen = 4000) {
   let s = String(input ?? '');
   s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
@@ -627,6 +646,8 @@ const DEFAULT_SITE_SETTINGS = {
   quiz_interval_value: 25,
   quiz_interval_unit: 'sec',
   quiz_interval_sec: 25,
+  quiz_hint_value: 12,
+  quiz_hint_unit: 'sec',
   quiz_hint_sec: 12,
   quiz_reward_coins: 100,
   quiz_msg_style: 'royal_gold',
@@ -921,11 +942,11 @@ async function writeAllOrganizedJsonFiles() {
         for (const [fname, payload] of Object.entries(buckets)) {
           const target = path.join(JSON_DATA_DIR, fname);
           const tmp = `${target}.${process.pid}.tmp`;
-          await fs.promises.writeFile(tmp, JSON.stringify(payload, null, 2), 'utf8');
+          await fs.promises.writeFile(tmp, JSON.stringify(payload), 'utf8');
           await fs.promises.rename(tmp, target);
         }
         lastJsonSavedAt = nowIso();
-      } while (jsonSnapshotDirty && pass < 5);
+      } while (jsonSnapshotDirty && pass < 2);
     } catch (err) {
       console.error('JSON persistence snapshot failed:', err.message);
     } finally {
@@ -946,7 +967,8 @@ function scheduleJsonSnapshot() {
     if (jsonSnapshotDirty && initialized) {
       writeAllOrganizedJsonFiles().catch(() => {});
     }
-  }, 400);
+  }, 3000);
+  if (typeof jsonSnapshotTimer.unref === 'function') jsonSnapshotTimer.unref();
 }
 
 function hydrateMissingStoreFromOrganizedJson({ hasSiteSettings = false } = {}) {
@@ -1172,16 +1194,24 @@ function trackWrite(promise) {
   return promise;
 }
 
-async function flushWrites() {
+async function flushWrites({ waitJson = false, maxWaitMs = 1500 } = {}) {
+  const deadline = Date.now() + Math.max(200, Number(maxWaitMs) || 1500);
   while (pendingWrites.size > 0) {
-    await Promise.allSettled([...pendingWrites]);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await withTimeout(Promise.allSettled([...pendingWrites]), remaining, null);
+    if (Date.now() >= deadline) break;
   }
-  if (jsonSnapshotTimer) {
-    clearTimeout(jsonSnapshotTimer);
-    jsonSnapshotTimer = null;
-  }
-  if (jsonSnapshotDirty || !lastJsonSavedAt) {
-    await writeAllOrganizedJsonFiles();
+  if (waitJson) {
+    if (jsonSnapshotTimer) {
+      clearTimeout(jsonSnapshotTimer);
+      jsonSnapshotTimer = null;
+    }
+    if (jsonSnapshotDirty || !lastJsonSavedAt) {
+      await writeAllOrganizedJsonFiles();
+    }
+  } else if (jsonSnapshotDirty && initialized && !jsonSnapshotTimer) {
+    scheduleJsonSnapshot();
   }
 }
 
@@ -3794,7 +3824,11 @@ function updateSiteSettings(patch = {}) {
         const sec = Math.max(5, Math.min(3600, Math.round(Number(patch.quiz_interval_sec) || 25)));
         return unit === 'min' ? Math.max(1, Math.min(60, Math.round(sec / 60))) : sec;
       }
-      return Number(cur.quiz_interval_value) || (unit === 'min' ? Math.max(1, Math.round((Number(cur.quiz_interval_sec) || 60) / 60)) : Math.max(5, Number(cur.quiz_interval_sec) || 25));
+      const curVal = Number(cur.quiz_interval_value);
+      if (Number.isFinite(curVal) && curVal > 0) {
+        return unit === 'min' ? Math.max(1, Math.min(60, Math.round(curVal))) : Math.max(5, Math.min(3600, Math.round(curVal)));
+      }
+      return unit === 'min' ? Math.max(1, Math.min(60, Math.round((Number(cur.quiz_interval_sec) || 60) / 60))) : Math.max(5, Math.min(3600, Number(cur.quiz_interval_sec) || 25));
     })(),
     quiz_interval_sec: (() => {
       const unit = patch.quiz_interval_unit !== undefined
@@ -3802,18 +3836,73 @@ function updateSiteSettings(patch = {}) {
         : (String(cur.quiz_interval_unit || 'sec') === 'min' ? 'min' : 'sec');
       if (patch.quiz_interval_value !== undefined) {
         const v = Number(patch.quiz_interval_value);
-        const sec = unit === 'min' ? (Math.max(1, Math.min(60, Math.round(v) || 1)) * 60) : Math.max(5, Math.min(3600, Math.round(v) || 25));
-        return Math.max(5, Math.min(3600, sec));
+        const clampedVal = unit === 'min'
+          ? Math.max(1, Math.min(60, Math.round(v) || 1))
+          : Math.max(5, Math.min(3600, Math.round(v) || 25));
+        return Math.max(5, Math.min(3600, unit === 'min' ? clampedVal * 60 : clampedVal));
       }
       if (patch.quiz_interval_sec !== undefined) {
-        return Math.max(5, Math.min(3600, Math.round(Number(patch.quiz_interval_sec) || 25)));
+        const sec = Math.max(5, Math.min(3600, Math.round(Number(patch.quiz_interval_sec) || 25)));
+        return unit === 'min' ? Math.max(60, Math.min(3600, sec)) : sec;
       }
-      return Math.max(5, Math.min(3600, Math.round(Number(cur.quiz_interval_sec) || 25)));
+      if (patch.quiz_interval_unit !== undefined) {
+        const baseVal = Number(cur.quiz_interval_value) || (unit === 'min' ? 1 : 25);
+        const clampedVal = unit === 'min'
+          ? Math.max(1, Math.min(60, Math.round(baseVal)))
+          : Math.max(5, Math.min(3600, Math.round(baseVal)));
+        return Math.max(5, Math.min(3600, unit === 'min' ? clampedVal * 60 : clampedVal));
+      }
+      const existingSec = Math.max(5, Math.min(3600, Math.round(Number(cur.quiz_interval_sec) || 25)));
+      return unit === 'min' ? Math.max(60, existingSec) : existingSec;
     })(),
-    quiz_hint_sec:
-      patch.quiz_hint_sec !== undefined
-        ? Math.max(3, Math.min(1800, Number(patch.quiz_hint_sec) || 12))
-        : Math.max(3, Math.min(1800, Number(cur.quiz_hint_sec) || 12)),
+    quiz_hint_unit: (() => {
+      const u = patch.quiz_hint_unit !== undefined ? String(patch.quiz_hint_unit) : String(cur.quiz_hint_unit || 'sec');
+      return u === 'min' ? 'min' : 'sec';
+    })(),
+    quiz_hint_value: (() => {
+      const unit = patch.quiz_hint_unit !== undefined
+        ? (String(patch.quiz_hint_unit) === 'min' ? 'min' : 'sec')
+        : (String(cur.quiz_hint_unit || 'sec') === 'min' ? 'min' : 'sec');
+      if (patch.quiz_hint_value !== undefined) {
+        const rawV = Number(patch.quiz_hint_value);
+        if (unit === 'min') return Math.max(1, Math.min(30, Math.round(rawV) || 1));
+        return Math.max(3, Math.min(1800, Math.round(rawV) || 12));
+      }
+      if (patch.quiz_hint_sec !== undefined) {
+        const sec = Math.max(3, Math.min(1800, Math.round(Number(patch.quiz_hint_sec) || 12)));
+        return unit === 'min' ? Math.max(1, Math.min(30, Math.round(sec / 60))) : sec;
+      }
+      const curVal = Number(cur.quiz_hint_value);
+      if (Number.isFinite(curVal) && curVal > 0) {
+        return unit === 'min' ? Math.max(1, Math.min(30, Math.round(curVal))) : Math.max(3, Math.min(1800, Math.round(curVal)));
+      }
+      return unit === 'min' ? Math.max(1, Math.min(30, Math.round((Number(cur.quiz_hint_sec) || 60) / 60))) : Math.max(3, Math.min(1800, Number(cur.quiz_hint_sec) || 12));
+    })(),
+    quiz_hint_sec: (() => {
+      const unit = patch.quiz_hint_unit !== undefined
+        ? (String(patch.quiz_hint_unit) === 'min' ? 'min' : 'sec')
+        : (String(cur.quiz_hint_unit || 'sec') === 'min' ? 'min' : 'sec');
+      if (patch.quiz_hint_value !== undefined) {
+        const v = Number(patch.quiz_hint_value);
+        const clampedVal = unit === 'min'
+          ? Math.max(1, Math.min(30, Math.round(v) || 1))
+          : Math.max(3, Math.min(1800, Math.round(v) || 12));
+        return Math.max(3, Math.min(1800, unit === 'min' ? clampedVal * 60 : clampedVal));
+      }
+      if (patch.quiz_hint_sec !== undefined) {
+        const sec = Math.max(3, Math.min(1800, Math.round(Number(patch.quiz_hint_sec) || 12)));
+        return unit === 'min' ? Math.max(60, Math.min(1800, sec)) : sec;
+      }
+      if (patch.quiz_hint_unit !== undefined) {
+        const baseVal = Number(cur.quiz_hint_value) || (unit === 'min' ? 1 : 12);
+        const clampedVal = unit === 'min'
+          ? Math.max(1, Math.min(30, Math.round(baseVal)))
+          : Math.max(3, Math.min(1800, Math.round(baseVal)));
+        return Math.max(3, Math.min(1800, unit === 'min' ? clampedVal * 60 : clampedVal));
+      }
+      const existingSec = Math.max(3, Math.min(1800, Math.round(Number(cur.quiz_hint_sec) || 12)));
+      return unit === 'min' ? Math.max(60, existingSec) : existingSec;
+    })(),
     quiz_reward_coins:
       patch.quiz_reward_coins !== undefined
         ? Math.max(10, Math.min(5000, Number(patch.quiz_reward_coins) || 100))
@@ -4260,7 +4349,7 @@ async function ensureUserLoadedById(id) {
   const cached = findUserById(num);
   if (cached) return cached;
   try {
-    const directDoc = await fsGetDoc('users', String(num), { fromServer: true });
+    const directDoc = await withTimeout(fsGetDoc('users', String(num), { fromServer: true }), 2500, null);
     if (directDoc) {
       const norm = normalizeUserDoc(String(num), directDoc);
       if (norm.id) {
@@ -4270,7 +4359,7 @@ async function ensureUserLoadedById(id) {
         return { ...norm };
       }
     }
-    const allUsers = await fsGetAll('users', { fromServer: true });
+    const allUsers = await withTimeout(fsGetAll('users', { fromServer: true }), 3500, []);
     for (const d of allUsers || []) {
       const norm = normalizeUserDoc(d.id, d.data || {});
       if (norm.id && !store.usersById.has(norm.id)) {
@@ -4290,7 +4379,7 @@ async function ensureUserLoadedByEmail(email) {
   const cached = findUserByIdentifier(cleanEmail);
   if (cached) return cached;
   try {
-    const allUsers = await fsGetAll('users', { fromServer: true });
+    const allUsers = await withTimeout(fsGetAll('users', { fromServer: true }), 3500, []);
     for (const d of allUsers || []) {
       const norm = normalizeUserDoc(d.id, d.data || {});
       if (norm.id && !store.usersById.has(norm.id)) {
@@ -4304,28 +4393,35 @@ async function ensureUserLoadedByEmail(email) {
   return findUserByIdentifier(cleanEmail);
 }
 
-async function refreshUserFromDb(id) {
+async function refreshUserFromDb(id, { force = false } = {}) {
   const num = Number(id);
   if (!num || Number.isNaN(num)) return null;
+  const now = Date.now();
+  const prevStamp = userRefreshStampById.get(num) || 0;
+  const existing = findUserById(num);
+  if (!force && existing && now - prevStamp < USER_REFRESH_TTL_MS) {
+    return existing;
+  }
   try {
-    await flushWrites();
     if (fsMode === 'admin' || fsMode === 'client') {
-      const directDoc = await fsGetDoc('users', String(num), { fromServer: true });
+      const directDoc = await withTimeout(fsGetDoc('users', String(num), { fromServer: true }), 2000, null);
       if (directDoc) {
         const norm = normalizeUserDoc(String(num), directDoc);
         if (norm.id) {
           if (isSupremeOwnerEmail(norm.email)) enforceSupremeOwnerUser(norm);
           store.usersById.set(norm.id, norm);
           store.counters.users = Math.max(store.counters.users, norm.id);
+          userRefreshStampById.set(norm.id, now);
           return { ...norm };
         }
-      } else {
-        store.usersById.delete(num);
-        return null;
       }
     }
   } catch {
     // Fallback gracefully to live reactive store
+  }
+  if (existing) {
+    userRefreshStampById.set(num, now);
+    return existing;
   }
   return findUserById(num);
 }
@@ -4336,7 +4432,7 @@ async function ensureSessionLoadedById(sessionId) {
   const cached = getUserSession(sid);
   if (cached) return cached;
   try {
-    const docData = await fsGetDoc('user_sessions', sid, { fromServer: true });
+    const docData = await withTimeout(fsGetDoc('user_sessions', sid, { fromServer: true }), 2000, null);
     if (docData) {
       const sess = normalizeSessionDoc(sid, docData);
       if (sess.id) {
@@ -6036,6 +6132,15 @@ function addMessage({
   }
 
   store.messagesById.set(String(id), msg);
+  if (store.messagesById.size > 1800) {
+    const entries = Array.from(store.messagesById.entries()).sort(
+      (a, b) => (Number(a[1]?.created_at_ms) || 0) - (Number(b[1]?.created_at_ms) || 0)
+    );
+    const excess = entries.length - 1200;
+    for (let i = 0; i < excess; i += 1) {
+      store.messagesById.delete(entries[i][0]);
+    }
+  }
   enqueueSet('messages', String(id), msg);
   try {
     hooks.onMessageAdded?.({ ...msg });

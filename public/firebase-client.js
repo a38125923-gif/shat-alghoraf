@@ -397,6 +397,7 @@
                 snap.docs.forEach((d) => {
                   const data = d.data();
                   if (!data || session.seenWebRtcIds.has(d.id)) return;
+                  if (session.seenWebRtcIds.size > 500) session.seenWebRtcIds.clear();
                   session.seenWebRtcIds.add(d.id);
                   if (typeof cb.onWebRtcSignal === 'function') cb.onWebRtcSignal(data);
                 });
@@ -563,6 +564,7 @@
       const ackIds = [];
       for (const sig of data.webrtcSignals) {
         if (!sig || !sig.id || session.seenWebRtcIds.has(sig.id)) continue;
+        if (session.seenWebRtcIds.size > 500) session.seenWebRtcIds.clear();
         session.seenWebRtcIds.add(sig.id);
         ackIds.push(sig.id);
         cb.onWebRtcSignal(sig);
@@ -843,6 +845,7 @@
 
     sock.on('webrtc_signal', (sig) => {
       if (!session.active || !sig || !sig.id || session.seenWebRtcIds.has(sig.id)) return;
+      if (session.seenWebRtcIds.size > 500) session.seenWebRtcIds.clear();
       session.seenWebRtcIds.add(sig.id);
       session.callbacks?.onWebRtcSignal?.(sig);
     });

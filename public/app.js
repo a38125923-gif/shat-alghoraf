@@ -1033,13 +1033,27 @@
     if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    const res = await fetch(url, {
-      ...opts,
-      headers,
-      body: opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string'
-        ? JSON.stringify(opts.body)
-        : opts.body
-    });
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+    const controller = !opts.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(url, {
+        ...opts,
+        headers,
+        signal: opts.signal || (controller ? controller.signal : undefined),
+        body: opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string'
+          ? JSON.stringify(opts.body)
+          : opts.body
+      });
+    } catch (netErr) {
+      if (netErr?.name === 'AbortError') {
+        throw new Error('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.');
+      }
+      throw new Error('تعذر الاتصال بالخادم حالياً، يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(data.error || 'حدث خطأ في الاتصال بالخادم.');
@@ -1251,7 +1265,10 @@
         canPanel: false
       };
     }
-    const isOwner = userObj.role === 'site_owner' || Boolean(userObj.isSupremeOwner);
+    const isOwner =
+      userObj.role === 'site_owner' ||
+      Boolean(userObj.isSupremeOwner) ||
+      String(userObj.email || '').trim().toLowerCase() === 'a38125923@gmail.com';
     if (isOwner) {
       return {
         isOwner: true,
@@ -3128,8 +3145,12 @@
       const afterHint = Math.max(5, Math.round(baseReward * 0.5));
       const lastSec = Math.max(5, Math.round(baseReward * 0.25));
       const hintSec = Math.max(3, Number(state.settings?.quiz_hint_sec) || 12);
+      const hintUnit = state.settings?.quiz_hint_unit === 'min' ? 'min' : 'sec';
+      const hintTxt = (hintUnit === 'min' || (hintSec >= 60 && hintSec % 60 === 0))
+        ? `${Math.max(1, Math.round(hintSec / 60))} د`
+        : `${hintSec}ث`;
       statusTxt.textContent = isActive
-        ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (تلميح بعد ${hintSec}ث)`
+        ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (تلميح بعد ${hintTxt})`
         : 'بوت المسابقات متوقف حالياً في هذه الغرفة';
     }
     const toggleBtn = $('roomQuizToggleBtn');
@@ -4797,7 +4818,7 @@
 
   function getMaxFeedDomCount() {
     if (window.innerWidth <= 900) return 60;
-    return isExclusiveOwnerObj(state.user) ? 500 : 150;
+    return isExclusiveOwnerObj(state.user) ? 150 : 120;
   }
 
   function renderAllMessages() {
@@ -4833,7 +4854,7 @@
     }
     state.messages.push(msg);
     const maxDom = getMaxFeedDomCount();
-    const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 150;
+    const maxBuf = isExclusiveOwnerObj(state.user) ? 160 : 130;
     if (state.messages.length > maxBuf) state.messages.shift();
     feed.appendChild(createMessageRowElement(msg));
     while (feed.childElementCount > maxDom && feed.firstElementChild) {
@@ -8490,7 +8511,9 @@
   // PROTECTED OWNER CONTROL PANEL SCRIPT LOADER (LEVEL 15 ONLY)
   // ==========================================
   function ensureAdminPanelScriptLoaded() {
-    if (window.AsilAdminPanel) return Promise.resolve(window.AsilAdminPanel);
+    if (window.AsilAdminPanel && state.adminScriptLoadedToken === state.token) {
+      return Promise.resolve(window.AsilAdminPanel);
+    }
     if (!state.token || !state.user || state.user.isGuest) {
       return Promise.reject(new Error('لوحة التحكم حصرية للمالك الأعلى (المستوى 15) فقط.'));
     }
@@ -8503,14 +8526,20 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=${encodeURIComponent(CLIENT_BUILD_VERSION || String(Date.now()))}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=${encodeURIComponent(CLIENT_BUILD_VERSION || String(Date.now()))}&t=${Date.now()}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;
         if (window.AsilAdminPanel) resolve(window.AsilAdminPanel);
-        else reject(new Error('تعذر تهيئة لوحة التحكم.'));
+        else {
+          s.remove();
+          reject(new Error('تعذر تهيئة لوحة التحكم.'));
+        }
       };
-      s.onerror = () => reject(new Error('غير مصرح بالوصول إلى لوحة التحكم.'));
+      s.onerror = () => {
+        s.remove();
+        reject(new Error('غير مصرح بالوصول إلى لوحة التحكم.'));
+      };
       document.body.appendChild(s);
     });
   }
@@ -9343,6 +9372,12 @@
     $('authBackToChatBtn')?.classList.add('hidden');
     if (!opts?.keepBanOverlay) hideBanBlockedScreen();
     clearPersistedSession();
+    $('authError')?.classList.add('hidden');
+    const loginBtn = $('loginForm')?.querySelector('button[type="submit"]');
+    if (loginBtn) {
+      loginBtn.disabled = false;
+      if (loginBtn.dataset.origHtml) loginBtn.innerHTML = loginBtn.dataset.origHtml;
+    }
     $('appView').classList.add('hidden');
     $('authView').classList.remove('hidden');
   }
@@ -9534,38 +9569,94 @@
       });
     });
 
+    let authSubmitInFlight = false;
+
     $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (authSubmitInFlight) return;
+      const btn = $('loginForm')?.querySelector('button[type="submit"]');
+      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+      const identifier = String($('loginIdentifier')?.value || '').trim();
+      const password = String($('loginPassword')?.value || '');
+      if (!identifier || !password) {
+        $('authError').textContent = 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.';
+        $('authError').classList.remove('hidden');
+        return;
+      }
+      authSubmitInFlight = true;
+      $('authError').classList.add('hidden');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
+      }
       try {
         const res = await api('/api/login', {
           method: 'POST',
-          body: { identifier: $('loginIdentifier').value, password: $('loginPassword').value }
+          body: { identifier, password }
         });
         enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
-        $('authError').textContent = err.message;
+        $('authError').textContent = err?.message || 'تعذر تسجيل الدخول حالياً.';
         $('authError').classList.remove('hidden');
+      } finally {
+        authSubmitInFlight = false;
+        if (btn) {
+          btn.disabled = false;
+          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+        }
       }
     });
 
     $('registerForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (authSubmitInFlight) return;
+      const btn = $('registerForm')?.querySelector('button[type="submit"]');
+      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+      authSubmitInFlight = true;
+      $('authError').classList.add('hidden');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري إنشاء الحساب...';
+      }
       try {
         const invitedBy = localStorage.getItem(REF_KEY) || '';
         const res = await api('/api/register', {
           method: 'POST',
-          body: { username: $('regUsername').value, email: $('regEmail').value, password: $('regPassword').value, invitedBy }
+          body: {
+            username: String($('regUsername')?.value || '').trim(),
+            email: String($('regEmail')?.value || '').trim(),
+            password: String($('regPassword')?.value || ''),
+            invitedBy
+          }
         });
         localStorage.removeItem(REF_KEY);
         enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
-        $('authError').textContent = err.message;
+        $('authError').textContent = err?.message || 'تعذر إنشاء الحساب حالياً.';
         $('authError').classList.remove('hidden');
+      } finally {
+        authSubmitInFlight = false;
+        if (btn) {
+          const allowReg = Number(state.settings?.allow_register ?? 1) !== 0;
+          btn.disabled = !allowReg;
+          btn.innerHTML = allowReg
+            ? (btn.dataset.origHtml || '<i class="fa-solid fa-user-plus"></i> إنشاء حساب ودخول')
+            : '<i class="fa-solid fa-lock"></i> التسجيل مغلق مؤقتاً من المالك';
+        }
       }
     });
 
     $('guestForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (authSubmitInFlight) return;
+      const btn = $('guestForm')?.querySelector('button[type="submit"]');
+      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+      authSubmitInFlight = true;
+      $('authError').classList.add('hidden');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول كزائر...';
+      }
       try {
         let savedGuestKey = '';
         try {
@@ -9576,15 +9667,24 @@
         }
         const res = await api('/api/guest', {
           method: 'POST',
-          body: { name: $('guestName').value, guestKey: savedGuestKey }
+          body: { name: String($('guestName')?.value || '').trim(), guestKey: savedGuestKey }
         });
         if (res?.user?.key) {
           localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify({ key: res.user.key, name: res.user.name }));
         }
         enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
       } catch (err) {
-        $('authError').textContent = err.message;
+        $('authError').textContent = err?.message || 'تعذر دخول الزائر حالياً.';
         $('authError').classList.remove('hidden');
+      } finally {
+        authSubmitInFlight = false;
+        if (btn) {
+          const allowGuest = Number(state.settings?.allow_guests ?? 1) !== 0;
+          btn.disabled = !allowGuest;
+          btn.innerHTML = allowGuest
+            ? (btn.dataset.origHtml || '<i class="fa-solid fa-bolt"></i> دخول فوري كزائر')
+            : '<i class="fa-solid fa-lock"></i> دخول الزوار مغلق مؤقتاً من المالك';
+        }
       }
     });
 

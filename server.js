@@ -959,6 +959,7 @@ function mapUserRow(u) {
     name: effectiveName,
     email: u.email,
     role: u.role,
+    isSupremeOwner: db.isSupremeOwnerEmail(u.email),
     rank,
     level: Number(rank?.power || 2),
     nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
@@ -1233,10 +1234,19 @@ async function requireRegistered(req, res, next) {
   }
 }
 
+function hasSiteOwnerAccess(u) {
+  return Boolean(
+    u &&
+      !u.isGuest &&
+      !u.banned &&
+      (u.role === 'site_owner' || db.isSupremeOwnerEmail(u.email))
+  );
+}
+
 async function requirePanelAccess(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).json({ error: 'لوحة التحكم الشاملة مخصصة لصاحب الموقع (المستوى 15) فقط.' });
     }
     req.authUser = u;
@@ -1249,8 +1259,8 @@ async function requirePanelAccess(req, res, next) {
 async function requirePanelAccessForScript(req, res, next) {
   try {
     const qToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
-    const u = await resolveAuthFromRequestAsync(req, qToken, { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, qToken, { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).type('application/javascript; charset=utf-8').send('/* 403 Forbidden: Site Owner Access Required */\n');
     }
     req.authUser = u;
@@ -1262,8 +1272,8 @@ async function requirePanelAccessForScript(req, res, next) {
 
 async function requireAdsAccess(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).json({ error: 'إدارة الإعلانات مخصصة لصاحب الموقع فقط.' });
     }
     req.authUser = u;
@@ -1275,8 +1285,8 @@ async function requireAdsAccess(req, res, next) {
 
 async function requireBotAccess(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).json({ error: 'إدارة البوت مخصصة لصاحب الموقع فقط.' });
     }
     req.authUser = u;
@@ -1299,8 +1309,8 @@ app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
 
 async function requireOwner(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).json({ error: 'هذه الصلاحية مخصصة لصاحب الموقع فقط.' });
     }
     req.authUser = u;
@@ -1312,8 +1322,8 @@ async function requireOwner(req, res, next) {
 
 async function requireBankAccess(req, res, next) {
   try {
-    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: true });
-    if (!u || u.isGuest || u.banned || u.role !== 'site_owner') {
+    const u = await resolveAuthFromRequestAsync(req, '', { forceFreshDb: false });
+    if (!hasSiteOwnerAccess(u)) {
       return res.status(403).json({ error: 'بنك المالك مخصص لصاحب الموقع فقط.' });
     }
     req.authUser = u;
@@ -2401,6 +2411,7 @@ function startMuteExpiryMonitor() {
       console.error('[MuteExpiryMonitor Error]', err?.message || err);
     }
   }, 8000);
+  if (typeof muteExpiryTimer.unref === 'function') muteExpiryTimer.unref();
 }
 
 function notifyOwnersModerationEvent({
@@ -2591,7 +2602,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites();
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
@@ -2680,7 +2691,7 @@ app.post('/api/register', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites();
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
@@ -2699,11 +2710,12 @@ app.post('/api/login', async (req, res) => {
       return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.' });
     }
 
+    const isSupAttempt = db.isSupremeOwnerEmail(cleanId);
     const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
     const failIpKey = `login_fail_ip:${ip}:${deviceId || 'nodev'}`;
     const failIdKey = `login_fail_id:${cleanId.toLowerCase()}`;
-    const ipFailCheck = peekRateLimit(failIpKey, 5, 180000);
-    const idFailCheck = peekRateLimit(failIdKey, 5, 180000);
+    const ipFailCheck = isSupAttempt ? { allowed: true } : peekRateLimit(failIpKey, 12, 180000);
+    const idFailCheck = peekRateLimit(failIdKey, isSupAttempt ? 15 : 8, 120000);
     if (!ipFailCheck.allowed || !idFailCheck.allowed) {
       const waitSec = Math.max(ipFailCheck.retryAfterSec || 0, idFailCheck.retryAfterSec || 0, 1);
       return res.status(429).json({
@@ -2711,17 +2723,20 @@ app.post('/api/login', async (req, res) => {
       });
     }
 
-    const row = db.findUserByIdentifier(cleanId);
+    let row = db.findUserByIdentifier(cleanId);
+    if (!row && cleanId.includes('@')) {
+      row = await db.ensureUserLoadedByEmail(cleanId);
+    }
     if (!row) {
-      recordRateLimitHit(failIpKey, 180000);
-      recordRateLimitHit(failIdKey, 180000);
+      if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
+      recordRateLimitHit(failIdKey, 120000);
       return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
 
     const ok = await bcrypt.compare(cleanPass, row.password_hash);
     if (!ok) {
-      recordRateLimitHit(failIpKey, 180000);
-      recordRateLimitHit(failIdKey, 180000);
+      if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
+      recordRateLimitHit(failIdKey, 120000);
       return res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
     }
 
@@ -2762,7 +2777,6 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites();
     return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
   } catch (err) {
     console.error('Login error:', err);
@@ -2771,102 +2785,118 @@ app.post('/api/login', async (req, res) => {
 });
 
 app.post('/api/guest', async (req, res) => {
-  const settings = db.getSiteSettings();
-  if (Number(settings.allow_guests ?? 1) === 0) {
-    return res.status(403).json({ error: 'دخول الزوار مقفل حالياً من قبل صاحب الموقع.', locked: true });
-  }
-  const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
-  const rl = checkRateLimit(`guest:${ip}:${deviceId || 'nodev'}`, 10, 180000);
-  if (!rl.allowed) {
-    return res.status(429).json({ error: `تم تجاوز الحد المسموح لدخول الزوار. حاول بعد ${rl.retryAfterSec} ثانية.` });
-  }
-  const rawName = db.sanitizePlainText(String(req.body?.name || ''), 22);
-  const name = rawName.length >= 2 ? rawName : `زائر_${Math.floor(100 + Math.random() * 900)}`;
-  const requestedGuestKey = String(req.body?.guestKey || '').trim();
-  const cleanFuid = String(req.body?.firebaseUid || req.headers['x-firebase-uid'] || '').trim().slice(0, 128);
-  const isValidExistingGuestKey = /^guest:[a-f0-9]{8,32}$/i.test(requestedGuestKey);
-  const key = isValidExistingGuestKey ? requestedGuestKey : `guest:${crypto.randomBytes(6).toString('hex')}`;
-  const ban = db.isTargetBanned({ targetKey: key, ipAddress: ip, deviceId, fingerprint });
-  if (ban) {
-    return res.status(403).json({
-      error: 'تم حظرك من الشات',
-      banned: true
-    });
-  }
+  try {
+    const settings = db.getSiteSettings();
+    if (Number(settings.allow_guests ?? 1) === 0) {
+      return res.status(403).json({ error: 'دخول الزوار مقفل حالياً من قبل صاحب الموقع.', locked: true });
+    }
+    const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
+    const devToken = String(deviceId || fingerprint || '').trim();
+    const rl = devToken
+      ? checkRateLimit(`guest_dev:${devToken}`, 40, 60000)
+      : checkRateLimit(`guest_ip:${ip}`, 150, 60000);
+    const ipCeiling = checkRateLimit(`guest_ip_ceil:${ip}`, 180, 60000);
+    if (!rl.allowed || !ipCeiling.allowed) {
+      const waitSec = Math.max(rl.retryAfterSec || 0, ipCeiling.retryAfterSec || 0, 1);
+      return res.status(429).json({ error: `تم تجاوز الحد المسموح لدخول الزوار. حاول بعد ${waitSec} ثانية.` });
+    }
+    const rawName = db.sanitizePlainText(String(req.body?.name || ''), 22);
+    const name = rawName.length >= 2 ? rawName : `زائر_${Math.floor(100 + Math.random() * 900)}`;
+    const requestedGuestKey = String(req.body?.guestKey || '').trim();
+    const cleanFuid = String(req.body?.firebaseUid || req.headers['x-firebase-uid'] || '').trim().slice(0, 128);
+    const isValidExistingGuestKey = /^guest:[a-f0-9]{8,32}$/i.test(requestedGuestKey);
+    const key = isValidExistingGuestKey ? requestedGuestKey : `guest:${crypto.randomBytes(6).toString('hex')}`;
+    const ban = db.isTargetBanned({ targetKey: key, ipAddress: ip, deviceId, fingerprint });
+    if (ban) {
+      return res.status(403).json({
+        error: 'تم حظرك من الشات',
+        banned: true
+      });
+    }
 
-  const guestRow = db.upsertGuest({ key, name, ipAddress: ip, deviceId, fingerprint, userAgent, country, firebaseUid: cleanFuid });
-  const user = mapGuestRow(guestRow, key, name);
-  recentRoomPresence.delete(key);
-  const prevGuestGrace = pendingGrace.get(key);
-  if (prevGuestGrace) {
-    clearTimeout(prevGuestGrace.timeout);
-    pendingGrace.delete(key);
+    const guestRow = db.upsertGuest({ key, name, ipAddress: ip, deviceId, fingerprint, userAgent, country, firebaseUid: cleanFuid });
+    const user = mapGuestRow(guestRow, key, name);
+    recentRoomPresence.delete(key);
+    const prevGuestGrace = pendingGrace.get(key);
+    if (prevGuestGrace) {
+      clearTimeout(prevGuestGrace.timeout);
+      pendingGrace.delete(key);
+    }
+    const token = issuePersistentSessionToken({
+      isGuest: true,
+      guestKey: key,
+      guestName: user.name,
+      telemetry: { ip, deviceId, fingerprint, userAgent }
+    });
+    return res.json({ token, sessionId: extractSessionIdFromToken(token), user });
+  } catch (err) {
+    console.error('Guest login error:', err);
+    return res.status(500).json({ error: 'تعذر دخول الزائر حالياً.' });
   }
-  const token = issuePersistentSessionToken({
-    isGuest: true,
-    guestKey: key,
-    guestName: user.name,
-    telemetry: { ip, deviceId, fingerprint, userAgent }
-  });
-  await db.flushWrites();
-  return res.json({ token, sessionId: extractSessionIdFromToken(token), user });
 });
 
 app.get('/api/me', async (req, res) => {
-  const u = await resolveAuthFromRequestAsync(req);
-  if (!u) return res.status(401).json({ error: 'جلسة غير صالحة.' });
-  if (u.banned) {
-    return res.status(403).json({
-      error: 'تم حظرك من الشات',
-      banned: true
-    });
-  }
-  const cleanFuid = String(req.headers['x-firebase-uid'] || req.query?.firebaseUid || '').trim().slice(0, 128);
-  if (cleanFuid && !u.isGuest && u.userId) {
-    db.linkUserFirebaseUid(u.userId, cleanFuid);
-  }
-  let nextToken = req._authRawToken || '';
-  const payload = req._authTokenPayload;
-  const shouldRefreshToken =
-    !payload ||
-    !payload.sid ||
-    !payload.exp ||
-    Date.now() - Number(payload.iat || 0) > 7 * 24 * 60 * 60 * 1000;
-  if (shouldRefreshToken) {
-    const telemetry = getClientTelemetry(req);
-    if (u.isGuest) {
-      nextToken = issuePersistentSessionToken({
-        isGuest: true,
-        guestKey: u.key,
-        guestName: u.name,
-        telemetry
-      });
-    } else {
-      nextToken = issuePersistentSessionToken({
-        user: u,
-        isGuest: false,
-        telemetry
+  try {
+    const u = await resolveAuthFromRequestAsync(req);
+    if (!u) return res.status(401).json({ error: 'جلسة غير صالحة.' });
+    if (u.banned) {
+      return res.status(403).json({
+        error: 'تم حظرك من الشات',
+        banned: true
       });
     }
-    await db.flushWrites();
+    const cleanFuid = String(req.headers['x-firebase-uid'] || req.query?.firebaseUid || '').trim().slice(0, 128);
+    if (cleanFuid && !u.isGuest && u.userId) {
+      db.linkUserFirebaseUid(u.userId, cleanFuid);
+    }
+    let nextToken = req._authRawToken || '';
+    const payload = req._authTokenPayload;
+    const shouldRefreshToken =
+      !payload ||
+      !payload.sid ||
+      !payload.exp ||
+      Date.now() - Number(payload.iat || 0) > 7 * 24 * 60 * 60 * 1000;
+    if (shouldRefreshToken) {
+      const telemetry = getClientTelemetry(req);
+      if (u.isGuest) {
+        nextToken = issuePersistentSessionToken({
+          isGuest: true,
+          guestKey: u.key,
+          guestName: u.name,
+          telemetry
+        });
+      } else {
+        nextToken = issuePersistentSessionToken({
+          user: u,
+          isGuest: false,
+          telemetry
+        });
+      }
+    }
+    const effToken = nextToken || req._authRawToken || '';
+    return res.json({ user: u, token: nextToken || undefined, sessionId: extractSessionIdFromToken(effToken) || payload?.sid || '' });
+  } catch (err) {
+    console.error('GET /api/me error:', err);
+    return res.status(500).json({ error: 'تعذر التحقق من الجلسة.' });
   }
-  const effToken = nextToken || req._authRawToken || '';
-  return res.json({ user: u, token: nextToken || undefined, sessionId: extractSessionIdFromToken(effToken) || payload?.sid || '' });
 });
 
 app.post('/api/logout', async (req, res) => {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const payload = verifyToken(token);
-  if (payload?.sid) {
-    db.revokeUserSession(payload.sid);
+  try {
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const payload = verifyToken(token);
+    if (payload?.sid) {
+      db.revokeUserSession(payload.sid);
+    }
+    const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
+    if (uKey) {
+      removeOnlinePresence(uKey);
+    }
+    return res.json({ ok: true });
+  } catch {
+    return res.json({ ok: true });
   }
-  const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
-  if (uKey) {
-    removeOnlinePresence(uKey);
-  }
-  await db.flushWrites();
-  res.json({ ok: true });
 });
 
 // ==========================================
@@ -4656,10 +4686,15 @@ function buildAdminOverviewPayload(reqUser) {
       activeQuizRooms,
       quizSettings: {
         quiz_bot_enabled: fullSettings.quiz_bot_enabled === 0 ? 0 : 1,
+        quiz_interval_value: Number(fullSettings.quiz_interval_value) || (fullSettings.quiz_interval_unit === 'min' ? Math.max(1, Math.round((Number(fullSettings.quiz_interval_sec) || 60) / 60)) : (Number(fullSettings.quiz_interval_sec) || 25)),
+        quiz_interval_unit: fullSettings.quiz_interval_unit === 'min' ? 'min' : 'sec',
         quiz_interval_sec: Number(fullSettings.quiz_interval_sec) || 25,
+        quiz_hint_value: Number(fullSettings.quiz_hint_value) || (fullSettings.quiz_hint_unit === 'min' ? Math.max(1, Math.round((Number(fullSettings.quiz_hint_sec) || 60) / 60)) : (Number(fullSettings.quiz_hint_sec) || 12)),
+        quiz_hint_unit: fullSettings.quiz_hint_unit === 'min' ? 'min' : 'sec',
         quiz_hint_sec: Number(fullSettings.quiz_hint_sec) || 12,
         quiz_reward_coins: Number(fullSettings.quiz_reward_coins) || 100,
         quiz_msg_style: fullSettings.quiz_msg_style || 'royal_gold',
+        quiz_card_size: ['small', 'medium', 'large'].includes(String(fullSettings.quiz_card_size || '')) ? String(fullSettings.quiz_card_size) : 'medium',
         quiz_custom_questions: Array.isArray(fullSettings.quiz_custom_questions) ? fullSettings.quiz_custom_questions : [],
         builtinCount: QUIZ_BANK.length
       },
@@ -5807,53 +5842,64 @@ function emitQuizBotState(roomId) {
   }
 }
 
-function startRoomQuizRound(roomId) {
-  try {
-    const bot = roomQuizBots.get(roomId);
-    if (!bot || !bot.active) return;
-    clearQuizBotTimers(bot);
+function resolveQuizTimingFromSettings(settings = db.getSiteSettings()) {
+  const intervalUnit = settings?.quiz_interval_unit === 'min' ? 'min' : 'sec';
+  const rawIntVal = Number(settings?.quiz_interval_value);
+  let intervalSec = Math.round(Number(settings?.quiz_interval_sec) || 25);
+  if (intervalUnit === 'min') {
+    const mins = Number.isFinite(rawIntVal) && rawIntVal > 0
+      ? Math.max(1, Math.min(60, Math.round(rawIntVal)))
+      : Math.max(1, Math.min(60, Math.round(intervalSec / 60) || 1));
+    intervalSec = Math.max(60, Math.min(3600, mins * 60));
+  } else {
+    const secs = Number.isFinite(intervalSec) && intervalSec >= 5
+      ? intervalSec
+      : (Number.isFinite(rawIntVal) && rawIntVal >= 5 ? Math.round(rawIntVal) : 25);
+    intervalSec = Math.max(5, Math.min(3600, secs));
+  }
 
-    if (getRoomHumanCount(roomId) === 0) {
-      bot.currentQ = null;
-      bot.hintSent = false;
-      bot.pausedEmpty = true;
-      return;
-    }
+  const hintUnit = settings?.quiz_hint_unit === 'min' ? 'min' : 'sec';
+  const rawHintVal = Number(settings?.quiz_hint_value);
+  let rawHintSec = Math.round(Number(settings?.quiz_hint_sec) || 12);
+  if (hintUnit === 'min') {
+    const mins = Number.isFinite(rawHintVal) && rawHintVal > 0
+      ? Math.max(1, Math.min(30, Math.round(rawHintVal)))
+      : Math.max(1, Math.min(30, Math.round(rawHintSec / 60) || 1));
+    rawHintSec = Math.max(60, Math.min(1800, mins * 60));
+  } else {
+    const secs = Number.isFinite(rawHintSec) && rawHintSec >= 3
+      ? rawHintSec
+      : (Number.isFinite(rawHintVal) && rawHintVal >= 3 ? Math.round(rawHintVal) : 12);
+    rawHintSec = Math.max(3, Math.min(1800, secs));
+  }
 
-    const bank = getEffectiveQuizBank();
-    if (!bank.length) return;
-    const settings = db.getSiteSettings();
-    const intervalSec = Math.max(5, Math.min(3600, Number(settings.quiz_interval_sec) || 25));
-    const maxHintSec = Math.max(3, intervalSec - 2);
-    const hintSec = Math.max(3, Math.min(maxHintSec, Number(settings.quiz_hint_sec) || Math.floor(intervalSec * 0.48)));
-    const baseReward = Math.max(10, Math.min(5000, Number(bot.rewardCoins || settings.quiz_reward_coins) || 100));
-    const afterHintReward = Math.max(5, Math.round(baseReward * 0.5));
-    const lastSecReward = Math.max(5, Math.round(baseReward * 0.25));
+  const maxHintSec = Math.max(3, intervalSec - 2);
+  const hintSec = Math.max(3, Math.min(maxHintSec, rawHintSec));
+  return {
+    intervalUnit,
+    intervalSec,
+    hintUnit,
+    hintSec
+  };
+}
 
-    bot.pausedEmpty = false;
-    bot.roundSeq = (Number(bot.roundSeq) || 0) + 1;
-    const roundSeq = bot.roundSeq;
-    const qObj = pickNextNonRepeatingQuizQuestion(bot, bank);
-    if (!qObj) return;
-    bot.currentQ = qObj;
-    bot.roundStartedAt = Date.now();
-    bot.roundIntervalSec = intervalSec;
-    bot.roundHintSec = hintSec;
-    bot.roundRewardCoins = baseReward;
-    bot.hintSent = false;
+function scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseReward, { elapsedMs = 0 } = {}) {
+  clearQuizBotTimers(bot);
+  if (!bot || !bot.active || bot.roundSeq !== roundSeq || bot.currentQ !== qObj) return;
 
-    const durationLabel = formatQuizDurationLabel(intervalSec, settings.quiz_interval_unit);
-    emitQuizBotMessage(
-      roomId,
-      `🎯 [${qObj.category}] ${qObj.q} (⏱️ ${durationLabel} | ${baseReward} روبي قبل التلميح)`
-    );
-    emitQuizBotState(roomId);
+  const afterHintReward = Math.max(5, Math.round(baseReward * 0.5));
+  const lastSecReward = Math.max(5, Math.round(baseReward * 0.25));
+  const totalIntervalMs = Math.max(5000, timing.intervalSec * 1000);
+  const hintAtMs = Math.max(3000, timing.hintSec * 1000);
 
-    // Auto-send first letter + letter count hint
+  if (!bot.hintSent && hintAtMs < totalIntervalMs - 1000) {
+    const remainingHintMs = Math.max(250, hintAtMs - elapsedMs);
     bot.hintTimer = setTimeout(() => {
       try {
         const curBot = roomQuizBots.get(roomId);
-        if (!curBot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
+        if (!curBot || curBot !== bot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
+        curBot.hintTimer = null;
+        if (curBot.hintSent) return;
         curBot.hintSent = true;
         const hintDesc = buildQuizHintText(qObj.displayAnswer || qObj.a[0]);
         emitQuizBotMessage(
@@ -5866,34 +5912,106 @@ function startRoomQuizRound(roomId) {
       } catch (err) {
         console.error('[QuizBot Hint Error]', err?.message || err);
       }
-    }, hintSec * 1000);
+    }, remainingHintMs);
+  }
 
-    // End round -> reveal answer and advance to next question
-    bot.endTimer = setTimeout(() => {
-      try {
-        const curBot = roomQuizBots.get(roomId);
-        if (!curBot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
-        clearQuizBotTimers(curBot);
-        curBot.currentQ = null;
-        curBot.hintSent = false;
-        const answerLabel = qObj.displayAnswer || qObj.a[0];
-        emitQuizBotMessage(
-          roomId,
-          `⏰ انتهى الوقت! الإجابة الصحيحة هي: "${answerLabel}" — جاري الانتقال للسؤال التالي...`,
-          '#fecaca',
-          '#7f1d1d'
-        );
-        emitQuizBotState(roomId);
-        curBot.nextTimer = setTimeout(() => {
-          const latestBot = roomQuizBots.get(roomId);
-          if (latestBot && latestBot.active && latestBot.roundSeq === roundSeq) {
-            startRoomQuizRound(roomId);
-          }
-        }, 3500);
-      } catch (err) {
-        console.error('[QuizBot EndRound Error]', err?.message || err);
-      }
-    }, intervalSec * 1000);
+  const remainingEndMs = Math.max(1000, totalIntervalMs - elapsedMs);
+  bot.endTimer = setTimeout(() => {
+    try {
+      const curBot = roomQuizBots.get(roomId);
+      if (!curBot || curBot !== bot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
+      clearQuizBotTimers(curBot);
+      curBot.currentQ = null;
+      curBot.hintSent = false;
+      const answerLabel = qObj.displayAnswer || qObj.a[0];
+      emitQuizBotMessage(
+        roomId,
+        `⏰ انتهى الوقت! الإجابة الصحيحة هي: "${answerLabel}" — جاري الانتقال للسؤال التالي...`,
+        '#fecaca',
+        '#7f1d1d'
+      );
+      emitQuizBotState(roomId);
+      curBot.nextTimer = setTimeout(() => {
+        const latestBot = roomQuizBots.get(roomId);
+        if (latestBot && latestBot === curBot && latestBot.active && latestBot.roundSeq === roundSeq && !latestBot.currentQ && !latestBot.endTimer) {
+          latestBot.nextTimer = null;
+          startRoomQuizRound(roomId);
+        }
+      }, 3500);
+    } catch (err) {
+      console.error('[QuizBot EndRound Error]', err?.message || err);
+    }
+  }, remainingEndMs);
+}
+
+function reapplyQuizTimingToActiveRoom(roomId) {
+  const bot = roomQuizBots.get(roomId);
+  if (!bot || !bot.active) return false;
+  const settings = db.getSiteSettings();
+  const timing = resolveQuizTimingFromSettings(settings);
+  const baseReward = Math.max(10, Math.min(5000, Number(settings.quiz_reward_coins) || 100));
+  bot.rewardCoins = baseReward;
+
+  if (bot.currentQ) {
+    bot.roundIntervalSec = timing.intervalSec;
+    bot.roundHintSec = timing.hintSec;
+    bot.roundRewardCoins = baseReward;
+    const elapsedMs = Math.max(0, Date.now() - (bot.roundStartedAt || Date.now()));
+    scheduleQuizBotRoundTimers(roomId, bot, bot.roundSeq, bot.currentQ, timing, baseReward, { elapsedMs });
+    emitQuizBotState(roomId);
+    return true;
+  }
+
+  if (!bot.nextTimer && getRoomHumanCount(roomId) > 0) {
+    startRoomQuizRound(roomId);
+    return true;
+  }
+  emitQuizBotState(roomId);
+  return false;
+}
+
+function startRoomQuizRound(roomId, { forceReset = false } = {}) {
+  try {
+    const bot = roomQuizBots.get(roomId);
+    if (!bot || !bot.active) return;
+    if (!forceReset && (bot.currentQ || bot.endTimer)) {
+      return;
+    }
+    clearQuizBotTimers(bot);
+
+    if (getRoomHumanCount(roomId) === 0) {
+      bot.currentQ = null;
+      bot.hintSent = false;
+      bot.pausedEmpty = true;
+      return;
+    }
+
+    const bank = getEffectiveQuizBank();
+    if (!bank.length) return;
+    const settings = db.getSiteSettings();
+    const timing = resolveQuizTimingFromSettings(settings);
+    const baseReward = Math.max(10, Math.min(5000, Number(bot.rewardCoins || settings.quiz_reward_coins) || 100));
+
+    bot.pausedEmpty = false;
+    bot.roundSeq = (Number(bot.roundSeq) || 0) + 1;
+    const roundSeq = bot.roundSeq;
+    const qObj = pickNextNonRepeatingQuizQuestion(bot, bank);
+    if (!qObj) return;
+    bot.currentQ = qObj;
+    bot.roundStartedAt = Date.now();
+    bot.roundIntervalSec = timing.intervalSec;
+    bot.roundHintSec = timing.hintSec;
+    bot.roundRewardCoins = baseReward;
+    bot.hintSent = false;
+
+    const durationLabel = formatQuizDurationLabel(timing.intervalSec, timing.intervalUnit);
+    emitQuizBotMessage(
+      roomId,
+      `🎯 [${qObj.category}] ${qObj.q} (⏱️ ${durationLabel} | ${baseReward} روبي قبل التلميح)`
+    );
+    emitQuizBotState(roomId);
+
+    scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseReward, { elapsedMs: 0 });
   } catch (err) {
     console.error('[QuizBot startRoomQuizRound Error]', err?.message || err);
   }
@@ -5901,8 +6019,13 @@ function startRoomQuizRound(roomId) {
 
 function startQuizBotInRoom(roomId, rewardCoins = null) {
   const prev = roomQuizBots.get(roomId);
-  clearQuizBotTimers(prev);
   const defaultReward = Math.max(10, Math.min(5000, Number(rewardCoins ?? db.getSiteSettings().quiz_reward_coins) || 100));
+  if (prev && prev.active && prev.currentQ && prev.endTimer) {
+    prev.rewardCoins = defaultReward;
+    reapplyQuizTimingToActiveRoom(roomId);
+    return;
+  }
+  clearQuizBotTimers(prev);
   const bot = {
     active: true,
     roundSeq: Number(prev?.roundSeq || 0) + 1,
@@ -5923,7 +6046,7 @@ function startQuizBotInRoom(roomId, rewardCoins = null) {
     db.updateSiteSettings({ quiz_bot_enabled: 1 });
     if (io) io.emit('settings', db.getPublicSiteSettings());
   }
-  startRoomQuizRound(roomId);
+  startRoomQuizRound(roomId, { forceReset: true });
   emitQuizBotState(roomId);
 }
 
@@ -5947,36 +6070,50 @@ function stopQuizBotInRoom(roomId, silent = false) {
 }
 
 function ensureCompetitionsQuizBotRunning(roomId) {
+  if (!roomId) return;
+  const existing = roomQuizBots.get(roomId);
+  if (existing) {
+    if (existing.active && existing.pausedEmpty && !existing.currentQ && !existing.endTimer && !existing.nextTimer && getRoomHumanCount(roomId) > 0) {
+      existing.pausedEmpty = false;
+      const seq = Number(existing.roundSeq) || 0;
+      existing.nextTimer = setTimeout(() => {
+        const latest = roomQuizBots.get(roomId);
+        if (latest === existing && latest.active && !latest.currentQ && !latest.endTimer && latest.roundSeq === seq) {
+          latest.nextTimer = null;
+          startRoomQuizRound(roomId);
+        }
+      }, 1500);
+    }
+    return;
+  }
   if (roomId !== 'competitions') return;
   const settings = db.getSiteSettings();
   if (Number(settings.quiz_bot_enabled) === 0) return;
   if (getRoomHumanCount('competitions') === 0) return;
 
-  const existing = roomQuizBots.get('competitions');
-  if (!existing) {
-    const bot = {
-      active: true,
-      roundSeq: 1,
-      usedQuestionKeys: new Set(),
-      lastQuestionKey: '',
-      currentQ: null,
-      roundStartedAt: 0,
-      hintSent: false,
-      pausedEmpty: false,
-      hintTimer: null,
-      endTimer: null,
-      nextTimer: null,
-      timer: null,
-      rewardCoins: Number(settings.quiz_reward_coins) || 100
-    };
-    roomQuizBots.set('competitions', bot);
-    bot.nextTimer = setTimeout(() => startRoomQuizRound('competitions'), 1500);
-    return;
-  }
-  if (existing.active && existing.pausedEmpty && !existing.currentQ && !existing.nextTimer) {
-    existing.pausedEmpty = false;
-    existing.nextTimer = setTimeout(() => startRoomQuizRound('competitions'), 1500);
-  }
+  const bot = {
+    active: true,
+    roundSeq: 1,
+    usedQuestionKeys: new Set(),
+    lastQuestionKey: '',
+    currentQ: null,
+    roundStartedAt: 0,
+    hintSent: false,
+    pausedEmpty: false,
+    hintTimer: null,
+    endTimer: null,
+    nextTimer: null,
+    timer: null,
+    rewardCoins: Number(settings.quiz_reward_coins) || 100
+  };
+  roomQuizBots.set('competitions', bot);
+  bot.nextTimer = setTimeout(() => {
+    const latest = roomQuizBots.get('competitions');
+    if (latest === bot && latest.active && !latest.currentQ && !latest.endTimer && latest.roundSeq === 1) {
+      latest.nextTimer = null;
+      startRoomQuizRound('competitions');
+    }
+  }, 1500);
 }
 
 function pauseQuizBotIfRoomEmpty(roomId) {
@@ -6831,6 +6968,7 @@ function runVirtualMembersTick() {
 function startVirtualMembersLoop() {
   if (virtualMembersLoopTimer) clearInterval(virtualMembersLoopTimer);
   virtualMembersLoopTimer = setInterval(runVirtualMembersTick, 65000);
+  if (typeof virtualMembersLoopTimer.unref === 'function') virtualMembersLoopTimer.unref();
 }
 
 app.get('/api/owner/suite', requireOwner, (_req, res) => {
@@ -6936,9 +7074,11 @@ app.get('/api/owner/suite', requireOwner, (_req, res) => {
     activeQuizRooms,
     quizSettings: {
       quiz_bot_enabled: settings.quiz_bot_enabled === 0 ? 0 : 1,
-      quiz_interval_value: Number(settings.quiz_interval_value) || Number(settings.quiz_interval_sec) || 25,
+      quiz_interval_value: Number(settings.quiz_interval_value) || (settings.quiz_interval_unit === 'min' ? Math.max(1, Math.round((Number(settings.quiz_interval_sec) || 60) / 60)) : (Number(settings.quiz_interval_sec) || 25)),
       quiz_interval_unit: settings.quiz_interval_unit === 'min' ? 'min' : 'sec',
       quiz_interval_sec: Number(settings.quiz_interval_sec) || 25,
+      quiz_hint_value: Number(settings.quiz_hint_value) || (settings.quiz_hint_unit === 'min' ? Math.max(1, Math.round((Number(settings.quiz_hint_sec) || 60) / 60)) : (Number(settings.quiz_hint_sec) || 12)),
+      quiz_hint_unit: settings.quiz_hint_unit === 'min' ? 'min' : 'sec',
       quiz_hint_sec: Number(settings.quiz_hint_sec) || 12,
       quiz_reward_coins: Number(settings.quiz_reward_coins) || 100,
       quiz_msg_style: settings.quiz_msg_style || 'royal_gold',
@@ -7204,6 +7344,8 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     intervalValue,
     intervalUnit,
     intervalSec,
+    hintValue,
+    hintUnit,
     hintSec,
     msgStyle,
     cardSize,
@@ -7215,28 +7357,46 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     questionId
   } = body || {};
 
-  if (action === 'quiz_bot') {
-    const targetRoomId = roomId || 'competitions';
-    if (!db.getRoomById(targetRoomId)) return { status: 404, error: 'الغرفة غير موجودة.' };
-    const patch = {};
+  const applyQuizTimingPatch = (patch) => {
+    const curS = db.getSiteSettings();
     const resolvedUnit = intervalUnit === 'min' ? 'min' : (intervalUnit === 'sec' ? 'sec' : undefined);
     if (resolvedUnit !== undefined) patch.quiz_interval_unit = resolvedUnit;
+    const effUnit = resolvedUnit || (curS.quiz_interval_unit === 'min' ? 'min' : 'sec');
     if (intervalValue !== undefined) {
-      const unitToUse = resolvedUnit || (db.getSiteSettings().quiz_interval_unit === 'min' ? 'min' : 'sec');
-      const v = Math.max(unitToUse === 'min' ? 1 : 5, Math.min(unitToUse === 'min' ? 60 : 3600, Math.round(Number(intervalValue) || (unitToUse === 'min' ? 1 : 25))));
+      const v = Math.max(effUnit === 'min' ? 1 : 5, Math.min(effUnit === 'min' ? 60 : 3600, Math.round(Number(intervalValue) || (effUnit === 'min' ? 1 : 25))));
       patch.quiz_interval_value = v;
-      patch.quiz_interval_sec = unitToUse === 'min' ? v * 60 : v;
+      patch.quiz_interval_sec = effUnit === 'min' ? v * 60 : v;
     } else if (intervalSec !== undefined) {
       const sec = Math.max(5, Math.min(3600, Math.round(Number(intervalSec) || 25)));
       patch.quiz_interval_sec = sec;
-      patch.quiz_interval_value = resolvedUnit === 'min' ? Math.max(1, Math.min(60, Math.round(sec / 60))) : sec;
+      patch.quiz_interval_value = effUnit === 'min' ? Math.max(1, Math.min(60, Math.round(sec / 60))) : sec;
     }
-    if (hintSec !== undefined) patch.quiz_hint_sec = Math.max(3, Math.min(1800, Number(hintSec) || 12));
+
+    const resolvedHintUnit = hintUnit === 'min' ? 'min' : (hintUnit === 'sec' ? 'sec' : undefined);
+    if (resolvedHintUnit !== undefined) patch.quiz_hint_unit = resolvedHintUnit;
+    const effHintUnit = resolvedHintUnit || (curS.quiz_hint_unit === 'min' ? 'min' : 'sec');
+    if (hintValue !== undefined) {
+      const hv = Math.max(effHintUnit === 'min' ? 1 : 3, Math.min(effHintUnit === 'min' ? 30 : 1800, Math.round(Number(hintValue) || (effHintUnit === 'min' ? 1 : 12))));
+      patch.quiz_hint_value = hv;
+      patch.quiz_hint_sec = effHintUnit === 'min' ? hv * 60 : hv;
+    } else if (hintSec !== undefined) {
+      const hSec = Math.max(3, Math.min(1800, Math.round(Number(hintSec) || 12)));
+      patch.quiz_hint_sec = hSec;
+      patch.quiz_hint_value = effHintUnit === 'min' ? Math.max(1, Math.min(30, Math.round(hSec / 60))) : hSec;
+    }
+
     if (rewardCoins !== undefined) patch.quiz_reward_coins = Math.max(10, Math.min(5000, Number(rewardCoins) || 100));
     if (msgStyle !== undefined) patch.quiz_msg_style = msgStyle;
     if (cardSize !== undefined && ['small', 'medium', 'large'].includes(String(cardSize))) {
       patch.quiz_card_size = String(cardSize);
     }
+  };
+
+  if (action === 'quiz_bot') {
+    const targetRoomId = roomId || 'competitions';
+    if (!db.getRoomById(targetRoomId)) return { status: 404, error: 'الغرفة غير موجودة.' };
+    const patch = {};
+    applyQuizTimingPatch(patch);
     if (Object.keys(patch).length > 0) {
       db.updateSiteSettings(patch);
       if (io) io.emit('settings', db.getPublicSiteSettings());
@@ -7275,28 +7435,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
 
   if (action === 'quiz_save_settings') {
     const patch = {};
-    const resolvedUnit = intervalUnit === 'min' ? 'min' : (intervalUnit === 'sec' ? 'sec' : undefined);
-    if (resolvedUnit !== undefined) patch.quiz_interval_unit = resolvedUnit;
-    if (intervalValue !== undefined) {
-      const unitToUse = resolvedUnit || (db.getSiteSettings().quiz_interval_unit === 'min' ? 'min' : 'sec');
-      const v = Math.max(unitToUse === 'min' ? 1 : 5, Math.min(unitToUse === 'min' ? 60 : 3600, Math.round(Number(intervalValue) || (unitToUse === 'min' ? 1 : 25))));
-      patch.quiz_interval_value = v;
-      patch.quiz_interval_sec = unitToUse === 'min' ? v * 60 : v;
-    } else if (intervalSec !== undefined) {
-      const sec = Math.max(5, Math.min(3600, Math.round(Number(intervalSec) || 25)));
-      patch.quiz_interval_sec = sec;
-      if (resolvedUnit === 'min') {
-        patch.quiz_interval_value = Math.max(1, Math.min(60, Math.round(sec / 60)));
-      } else if (resolvedUnit === 'sec') {
-        patch.quiz_interval_value = sec;
-      }
-    }
-    if (hintSec !== undefined) patch.quiz_hint_sec = Math.max(3, Math.min(1800, Number(hintSec) || 12));
-    if (rewardCoins !== undefined) patch.quiz_reward_coins = Math.max(10, Math.min(5000, Number(rewardCoins) || 100));
-    if (msgStyle !== undefined) patch.quiz_msg_style = msgStyle;
-    if (cardSize !== undefined && ['small', 'medium', 'large'].includes(String(cardSize))) {
-      patch.quiz_card_size = String(cardSize);
-    }
+    applyQuizTimingPatch(patch);
     if (enabled !== undefined) patch.quiz_bot_enabled = enabled ? 1 : 0;
 
     const updated = db.updateSiteSettings(patch);
@@ -7318,16 +7457,12 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       }
     } else {
       for (const rid of activeRooms) {
-        const bot = roomQuizBots.get(rid);
-        if (bot) clearQuizBotTimers(bot);
+        reapplyQuizTimingToActiveRoom(rid);
       }
-      const targetRooms = new Set(activeRooms);
-      if (startNow || (enabled === true && targetRooms.size === 0)) {
-        targetRooms.add(roomId || 'competitions');
-      }
-      for (const rid of targetRooms) {
-        if (db.getRoomById(rid)) {
-          startQuizBotInRoom(rid, Number(updated.quiz_reward_coins) || 100);
+      if ((startNow || enabled === true) && activeRooms.length === 0) {
+        const startRid = roomId || 'competitions';
+        if (db.getRoomById(startRid)) {
+          startQuizBotInRoom(startRid, Number(updated.quiz_reward_coins) || 100);
         }
       }
     }
@@ -7339,7 +7474,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       actorKey: actor.key,
       actorName: actor.name,
       actorRole: actor.role,
-      action: startNow ? 'حفظ وتشغيل بوت المسابقات' : 'تحديث إعدادات بوت المسابقات',
+      action: startNow ? 'حفظ وتطبيق توقيت بوت المسابقات' : 'تحديث إعدادات بوت المسابقات',
       details: `${durLabel} / ${updated.quiz_reward_coins} روبي (${updated.quiz_card_size || 'medium'})`
     });
     await db.flushWrites();
@@ -8500,10 +8635,40 @@ function startPresenceSweeper() {
           flushEntryStaffPresence(entry, now);
         }
       }
+      // Periodic cleanup of bounded rate-limit & spam/reward Maps
+      for (const [k, arr] of rateLimitBuckets.entries()) {
+        const fresh = arr.filter((t) => now - t <= 300000);
+        if (!fresh.length) rateLimitBuckets.delete(k);
+        else if (fresh.length !== arr.length) rateLimitBuckets.set(k, fresh);
+      }
+      for (const [k, v] of roomActivitySpam.entries()) {
+        if (!v || now > Number(v.resetAt || 0) + 60000) roomActivitySpam.delete(k);
+      }
+      for (const [k, arr] of floodTimestampsByKey.entries()) {
+        const fresh = (arr || []).filter((t) => now - t <= 60000);
+        if (!fresh.length) floodTimestampsByKey.delete(k);
+        else if (fresh.length !== arr.length) floodTimestampsByKey.set(k, fresh);
+      }
+      for (const [k, v] of lastMessageRewardByUser.entries()) {
+        if (!v || now - Number(v.at || 0) > 600000) lastMessageRewardByUser.delete(k);
+      }
+      for (const [k, v] of recentRoomPresence.entries()) {
+        if (!v || now - Number(v.at || 0) > 600000) recentRoomPresence.delete(k);
+      }
+      for (const [k, ts] of recentDeletedMsgLog.entries()) {
+        if (now - ts > 65000) recentDeletedMsgLog.delete(k);
+      }
+      for (const [k, ts] of recentUpdatedMsgLog.entries()) {
+        if (now - ts > 65000) recentUpdatedMsgLog.delete(k);
+      }
+      for (const [k, v] of welcomeBotLastRoomWelcome.entries()) {
+        if (!v || now - Number(v.at || 0) > 3600000) welcomeBotLastRoomWelcome.delete(k);
+      }
     } catch (err) {
       console.error('[PresenceSweeper Error]', err?.message || err);
     }
   }, 30000);
+  if (typeof presenceSweepTimer.unref === 'function') presenceSweepTimer.unref();
 }
 
 let scheduledMessagesTimer = null;
@@ -8562,7 +8727,7 @@ async function runScheduledMessagesTick() {
           });
         }
       }
-      await db.flushWrites();
+      await db.flushWrites({ waitJson: false, maxWaitMs: 800 });
     }
   } catch (err) {
     console.error('[ScheduledMessages Error]', err?.message || err);
@@ -8574,6 +8739,7 @@ async function runScheduledMessagesTick() {
 function startScheduledMessagesLoop() {
   if (scheduledMessagesTimer) clearInterval(scheduledMessagesTimer);
   scheduledMessagesTimer = setInterval(runScheduledMessagesTick, 15000);
+  if (typeof scheduledMessagesTimer.unref === 'function') scheduledMessagesTimer.unref();
 }
 
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
@@ -8679,7 +8845,6 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
   }
-  await db.flushWrites();
   return res.json({ ok: true });
 });
 
@@ -8713,7 +8878,6 @@ app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
   }
   const sameRoomSilent = Boolean(req.body?.silent) || (hadPresence && entry.roomId === roomId);
   const roomState = movePresenceToRoom(entry, roomId, telemetry, sameRoomSilent);
-  await db.flushWrites();
   const viewerIsOwner = isViewerSupremeOwner(entry);
   return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(viewerIsOwner), onlineUsers: buildGlobalOnlineUsers(viewerIsOwner) });
 });
@@ -9040,7 +9204,6 @@ async function processIncomingChatMessage(entry, payload = {}) {
   });
 
   if (isGhostOnly) {
-    await db.flushWrites();
     return { status: 200, data: { ok: true, id: msg.id, message: msg } };
   }
 
@@ -9085,7 +9248,6 @@ async function processIncomingChatMessage(entry, payload = {}) {
       roomId: targetRoomId,
       violatingWord: matchedBannedWord
     });
-    await db.flushWrites();
     return { status: 200, data: { ok: true, id: msg.id, message: msg, autoMuted: true, muteMins: banWordMuteMins } };
   }
 
@@ -9136,7 +9298,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
     maybeHandleWelcomeBotMention(entry, targetRoomId, content, { mentionedUserId, messageId: msg?.id }).catch(() => {});
   }
 
-  if (msgType === 'text' && content) {
+  if (msgType === 'text' && content && content.length >= 2) {
     const mentionedKeys = new Set();
     if (
       mentionedUserId &&
@@ -9145,7 +9307,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
       !mentionedUserId.startsWith('virtual:')
     ) {
       mentionedKeys.add(mentionedUserId);
-    } else if (!mentionedUserId) {
+    } else if (!mentionedUserId && onlinePresenceMap.size > 1) {
       for (const other of onlinePresenceMap.values()) {
         if (other.key === entry.key || isStealthEntry(other)) continue;
         const n1 = String(other.name || '').trim();
@@ -9172,7 +9334,6 @@ async function processIncomingChatMessage(entry, payload = {}) {
     }
   }
 
-  await db.flushWrites();
   return {
     status: 200,
     data: {
@@ -10418,7 +10579,7 @@ io.use(async (socket, next) => {
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
     const telemetry = getClientTelemetry(socket);
     const meta = {};
-    const user = await resolveAuthUserFromTokenAsync(token, telemetry, meta, { forceFreshDb: true });
+    const user = await resolveAuthUserFromTokenAsync(token, telemetry, meta, { forceFreshDb: false });
     if (!user) return next(new Error('AUTH_REQUIRED'));
     if (user.banned) return next(new Error('BANNED'));
     socket.authUser = user;
@@ -10438,13 +10599,13 @@ async function refreshSocketLiveEntry(socket, userKey, fallbackRoomId = '') {
       authToken,
       socket.clientTelemetry || {},
       null,
-      { forceFreshDb: Boolean(curAuth && !curAuth.isGuest) }
+      { forceFreshDb: false }
     );
     if (!verified || verified.banned) return null;
     curAuth = verified;
     socket.authUser = verified;
   } else if (curAuth && !curAuth.isGuest && curAuth.userId) {
-    const row = await db.refreshUserFromDb(curAuth.userId);
+    const row = db.findUserById(curAuth.userId) || (await db.ensureUserLoadedById(curAuth.userId));
     if (!row) return null;
     if (!db.isSupremeOwnerEmail(row.email) && row.role !== 'site_owner') {
       const tel = socket.clientTelemetry || {};
@@ -10542,7 +10703,6 @@ io.on('connection', (socket) => {
       }
       const hadSameRoom = Boolean(live.roomId && live.roomId === roomId);
       const roomState = movePresenceToRoom(live, roomId, socket.clientTelemetry || {}, Boolean(payload.silent) || hadSameRoom);
-      await db.flushWrites();
       if (typeof ack === 'function') {
         const viewerIsOwnerAck = isViewerSupremeOwner(live);
         ack({
@@ -10749,7 +10909,7 @@ async function gracefulShutdown(signal) {
   isShuttingDown = true;
   console.log(`Received ${signal}, flushing pending Firestore writes...`);
   try {
-    await db.flushWrites();
+    await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
   } catch {
     // ignore
   }
