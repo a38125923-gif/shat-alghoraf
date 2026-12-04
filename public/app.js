@@ -2101,7 +2101,7 @@
 
     let resolvedId = userId ? String(userId).trim() : '';
     if (!resolvedId) {
-      const botName = String(state.settings?.welcome_bot_name || 'مساعد الأصيل').trim();
+      const botName = String(state.settings?.welcome_bot_name || 'النظام').trim();
       if (botName && normalizeCleanMentionText(clean) === normalizeCleanMentionText(botName)) {
         resolvedId = 'system:welcomebot';
       } else {
@@ -2162,7 +2162,7 @@
         }
       }
     }
-    const mainBotName = String(state.settings?.welcome_bot_name || 'مساعد الأصيل').trim();
+    const mainBotName = String(state.settings?.welcome_bot_name || 'النظام').trim();
     if (mainBotName.length >= 2 && !seen.has(mainBotName.toLowerCase())) {
       seen.add(mainBotName.toLowerCase());
       knownNames.push({
@@ -2579,7 +2579,18 @@
       s.welcome_font_size,
       s.welcome_border_style,
       s.welcome_bot_enabled,
+      s.welcome_bot_name,
+      s.welcome_bot_color,
+      s.welcome_bot_avatar,
       s.welcome_bot_greeting,
+      s.quiz_bot_enabled,
+      s.quiz_bot_room_id,
+      s.quiz_interval_sec,
+      s.quiz_interval_value,
+      s.quiz_interval_unit,
+      s.quiz_hint_sec,
+      s.quiz_hint_value,
+      s.quiz_hint_unit,
       s.default_msg_font_family,
       s.default_msg_font_size,
       s.default_msg_font_style,
@@ -3174,7 +3185,8 @@
     const bar = $('quizBotRoomBar');
     if (!bar) return;
     const r = state.currentRoom;
-    const isQuizRoom = Boolean(r && (r.id === 'competitions' || state.quizBotState?.active));
+    const configuredQuizRoomId = String(state.settings?.quiz_bot_room_id || 'competitions').trim() || 'competitions';
+    const isQuizRoom = Boolean(r && (state.quizBotState?.active || r.id === configuredQuizRoomId || (r.id === 'competitions' && state.user?.role === 'site_owner')));
     bar.classList.toggle('hidden', !isQuizRoom);
     if (!isQuizRoom) return;
 
@@ -3184,13 +3196,25 @@
       const baseReward = Math.max(10, Number(state.settings?.quiz_reward_coins) || 100);
       const afterHint = Math.max(5, Math.round(baseReward * 0.5));
       const lastSec = Math.max(5, Math.round(baseReward * 0.25));
-      const hintSec = Math.max(3, Number(state.settings?.quiz_hint_sec) || 12);
+      const intUnit = state.settings?.quiz_interval_unit === 'min' ? 'min' : 'sec';
+      const intVal = Number(state.settings?.quiz_interval_value);
+      const intSec = intUnit === 'min'
+        ? Math.max(60, (intVal >= 1 ? Math.round(intVal) : Math.max(1, Math.round((Number(state.settings?.quiz_interval_sec) || 60) / 60))) * 60)
+        : Math.max(5, Number(state.settings?.quiz_interval_sec) || (intVal >= 5 ? Math.round(intVal) : 25));
+      const intTxt = (intUnit === 'min' || (intSec >= 60 && intSec % 60 === 0))
+        ? `${Math.max(1, Math.round(intSec / 60))} د`
+        : `${intSec}ث`;
       const hintUnit = state.settings?.quiz_hint_unit === 'min' ? 'min' : 'sec';
+      const hintVal = Number(state.settings?.quiz_hint_value);
+      const rawHintSec = hintUnit === 'min'
+        ? Math.max(60, (hintVal >= 1 ? Math.round(hintVal) : Math.max(1, Math.round((Number(state.settings?.quiz_hint_sec) || 60) / 60))) * 60)
+        : Math.max(3, Number(state.settings?.quiz_hint_sec) || (hintVal >= 3 ? Math.round(hintVal) : 12));
+      const hintSec = Math.max(3, Math.min(Math.max(3, intSec - 2), rawHintSec));
       const hintTxt = (hintUnit === 'min' || (hintSec >= 60 && hintSec % 60 === 0))
         ? `${Math.max(1, Math.round(hintSec / 60))} د`
         : `${hintSec}ث`;
       statusTxt.textContent = isActive
-        ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (تلميح بعد ${hintTxt})`
+        ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (سؤال كل ${intTxt} • تلميح بعد ${hintTxt})`
         : 'بوت المسابقات متوقف حالياً في هذه الغرفة';
     }
     const toggleBtn = $('roomQuizToggleBtn');
@@ -4469,12 +4493,13 @@
         inlineTextHtml = `<span class="msg-sticker-pill${fixedStkCls}">${escapeHtml(rawStk)}</span>`;
       }
     } else {
+      const unifiedBotName = String(siteSet.welcome_bot_name || 'النظام').trim() || 'النظام';
       const rendered = renderMessageTextWithMentions(msg.content, msg, { scaleEmojis: isMemberChatMsg });
       hasMention = rendered.hasMention;
       const prefix = isQuizBotMsg
         ? '<span class="quiz-bot-badge">مسابقة</span>'
         : isWelcomeBotMsg
-          ? `<span class="welcome-bot-badge">${isVirtualSender ? 'تفاعل ذكي' : 'مساعد ذكي'}</span>`
+          ? `<span class="welcome-bot-badge">${escapeHtml(unifiedBotName)}</span>`
           : isAdminNotice
             ? '<span class="admin-notice-prefix">إشعار الإدارة</span>'
             : '';
@@ -4518,9 +4543,15 @@
     const isMe = state.user && msg.sender_key === state.user.key;
     const isOwner = state.user?.role === 'site_owner';
     const isSupremeOwner = Boolean(isOwner || String(state.user?.email || '').toLowerCase() === 'a38125923@gmail.com');
+    const liveSenderName = msg.sender_key === 'system:welcomebot'
+      ? (String(siteSet.welcome_bot_name || 'النظام').trim() || 'النظام')
+      : msg.sender_name;
+    const displayMsgForIdentity = msg.sender_key === 'system:welcomebot'
+      ? { ...msg, sender_name: liveSenderName }
+      : msg;
     const targetObj = {
       key: msg.sender_key,
-      name: msg.sender_name,
+      name: liveSenderName,
       role: msg.sender_role,
       isVirtual: isVirtualSender,
       avatarUrl: msg.avatar_url,
@@ -4570,7 +4601,7 @@
         <div class="msg-head-line">
           <div class="msg-inline-main">
             ${roleBadgeHTML(msg.sender_role, true)}
-            <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(msg, { surface: rowIsDarkSurface ? 'dark' : 'light' })}</span>
+            <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(displayMsgForIdentity, { surface: rowIsDarkSurface ? 'dark' : 'light' })}</span>
             ${inlineTextHtml}
           </div>
           <div class="msg-time-actions">
@@ -4580,7 +4611,7 @@
               <button type="button" class="msg-dots-btn" title="خيارات الرسالة والعضو"><i class="fa-solid fa-ellipsis-vertical"></i></button>
               <div class="msg-dots-menu hidden">
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:800;font-size:12.5px;">
-                  <span>خيارات: ${escapeHtml(msg.sender_name || 'العضو')}</span>
+                  <span>خيارات: ${escapeHtml(liveSenderName || 'العضو')}</span>
                   <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
                 </div>
                 <button type="button" data-msg-act="mention"><i class="fa-solid fa-bullhorn"></i> نداء العضو</button>
@@ -4612,7 +4643,7 @@
     });
     row.querySelector('.msg-name-trigger').addEventListener('click', (e) => {
       e.stopPropagation();
-      insertMention(msg.sender_name, msg.sender_key);
+      insertMention(liveSenderName, msg.sender_key);
     });
     row.querySelector('.msg-dismiss-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();

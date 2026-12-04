@@ -643,6 +643,7 @@ const DEFAULT_SITE_SETTINGS = {
   lucky_box_max: 500,
   referral_bonus: 200,
   quiz_bot_enabled: 1,
+  quiz_bot_room_id: 'competitions',
   quiz_interval_value: 25,
   quiz_interval_unit: 'sec',
   quiz_interval_sec: 25,
@@ -655,7 +656,8 @@ const DEFAULT_SITE_SETTINGS = {
   quiz_custom_questions: [],
   welcome_bot_enabled: 1,
   welcome_bot_mode: 'assistant',
-  welcome_bot_name: 'مساعد الأصيل',
+  welcome_bot_name: 'النظام',
+  welcome_bot_name_unified_v1: true,
   welcome_bot_avatar: '',
   welcome_bot_greeting: 'أهلاً وسهلاً بك يا [الاسم] في [الغرفة]! نورتنا ويسعدنا تواجدك معنا 🌹',
   welcome_bot_gemini_key: '',
@@ -2568,6 +2570,18 @@ async function init(eventHooks = {}) {
       if (d.id === 'site') {
         hasSiteSettingsDoc = true;
         store.siteSettings = { ...DEFAULT_SITE_SETTINGS, ...d.data, id: 1 };
+        if (!d.data?.welcome_bot_name_unified_v1) {
+          const curBotName = String(store.siteSettings.welcome_bot_name || '').trim();
+          if (!curBotName || curBotName === 'مساعد الأصيل' || curBotName === 'مساعد الأصيل الذكي' || curBotName === 'المساعد الذكي') {
+            store.siteSettings.welcome_bot_name = 'النظام';
+          }
+          store.siteSettings.welcome_bot_name_unified_v1 = true;
+          enqueueSet('settings', 'site', {
+            welcome_bot_name: store.siteSettings.welcome_bot_name,
+            welcome_bot_name_unified_v1: true,
+            isPublic: true
+          }, true);
+        }
         if (d.data && String(d.data.welcome_bot_gemini_key || '').trim()) {
           shouldStripKeyFromPublicSiteDoc = true;
         }
@@ -3807,6 +3821,10 @@ function updateSiteSettings(patch = {}) {
         : Number(cur.referral_bonus ?? 200),
     quiz_bot_enabled:
       patch.quiz_bot_enabled !== undefined ? (patch.quiz_bot_enabled ? 1 : 0) : cur.quiz_bot_enabled !== 0 ? 1 : 0,
+    quiz_bot_room_id:
+      patch.quiz_bot_room_id !== undefined
+        ? (sanitizePlainText(patch.quiz_bot_room_id, 64) || String(cur.quiz_bot_room_id || 'competitions'))
+        : (String(cur.quiz_bot_room_id || 'competitions') || 'competitions'),
     quiz_interval_unit: (() => {
       const u = patch.quiz_interval_unit !== undefined ? String(patch.quiz_interval_unit) : String(cur.quiz_interval_unit || 'sec');
       return u === 'min' ? 'min' : 'sec';
@@ -3952,8 +3970,9 @@ function updateSiteSettings(patch = {}) {
           : 'assistant',
     welcome_bot_name:
       patch.welcome_bot_name !== undefined
-        ? sanitizePlainText(patch.welcome_bot_name, 36) || 'مساعد الأصيل'
-        : String(cur.welcome_bot_name || 'مساعد الأصيل'),
+        ? sanitizePlainText(patch.welcome_bot_name, 36) || 'النظام'
+        : String(cur.welcome_bot_name || 'النظام'),
+    welcome_bot_name_unified_v1: true,
     welcome_bot_avatar:
       patch.welcome_bot_avatar !== undefined
         ? sanitizeSafeUrl(patch.welcome_bot_avatar, { maxLen: 400 })

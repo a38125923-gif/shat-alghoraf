@@ -120,7 +120,7 @@
       icon: 'fa-solid fa-robot',
       items: [
         { tab: 'quiz_bot', label: 'بوت المسابقات', icon: 'fa-solid fa-robot', keywords: 'مسابقات أسئلة بوت جوائز روبي' },
-        { tab: 'welcome_bot', label: 'البوت الترحيبي', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
+        { tab: 'welcome_bot', label: 'بوت النظام', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'النظام ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
         { tab: 'owner_tools', label: 'النسخ والأدوات', icon: 'fa-solid fa-database', keywords: 'نسخ احتياطي استعادة قائمة جانبية بروفايل حقول' }
       ]
     }
@@ -1913,9 +1913,10 @@
       const customQuestions = Array.isArray(qs.quiz_custom_questions) ? qs.quiz_custom_questions : [];
       const editQ = state.editingQuizQuestionId ? customQuestions.find((x) => x.id === state.editingQuizQuestionId) : null;
       const roomsList = ov.rooms || state.rooms || [];
+      const preferredRoomId = activeQuizRooms[0] || qs.quiz_bot_room_id || 'competitions';
       const selectedRoomId = state.selectedQuizRoomId && roomsList.some((r) => r.id === state.selectedQuizRoomId)
         ? state.selectedQuizRoomId
-        : (roomsList.some((r) => r.id === 'competitions') ? 'competitions' : (roomsList[0]?.id || 'competitions'));
+        : (roomsList.some((r) => r.id === preferredRoomId) ? preferredRoomId : (roomsList[0]?.id || 'competitions'));
       state.selectedQuizRoomId = selectedRoomId;
       const roomOpts = roomsList.map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === selectedRoomId ? 'selected' : ''}>${escapeHtml(r.name)}${activeQuizRooms.includes(r.id) ? ' (نشط 🟢)' : ''}</option>`).join('');
       const targetRefreshTab = refreshTabOverride || (isOwner ? 'quiz_bot' : 'bot_manager');
@@ -1927,6 +1928,9 @@
       const curHintVal = Number(qs.quiz_hint_value) || (curHintUnit === 'min' ? Math.max(1, Math.round((Number(qs.quiz_hint_sec) || 60) / 60)) : (Number(qs.quiz_hint_sec) || 12));
       const curCardSize = ['small', 'medium', 'large'].includes(String(qs.quiz_card_size || '')) ? String(qs.quiz_card_size) : 'medium';
       const isSelectedRoomActive = activeQuizRooms.includes(selectedRoomId);
+      const activeRoomName = activeQuizRooms.length
+        ? (roomsList.find((r) => r.id === activeQuizRooms[0])?.name || activeQuizRooms[0])
+        : '';
 
       body.innerHTML = `
         <div class="owner-suite-section">
@@ -1934,7 +1938,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <label class="switch-label" style="margin:0;"><input type="checkbox" id="qbEnabledChk" ${qs.quiz_bot_enabled !== 0 ? 'checked' : ''} /><span>تفعيل بوت المسابقات (ينفذ فوراً عند التغيير)</span></label>
             <span id="qbLiveStatusPill" style="font-size:11.5px;font-weight:800;padding:3px 10px;border-radius:999px;background:${activeQuizRooms.length ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.14)'};color:${activeQuizRooms.length ? '#34d399' : '#fca5a5'};border:1px solid ${activeQuizRooms.length ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.35)'};">
-              ${activeQuizRooms.length ? `🟢 نشط الآن (${activeQuizRooms.length} غرفة)` : '🔴 متوقف حالياً'}
+              ${activeQuizRooms.length ? `🟢 نشط الآن في: ${escapeHtml(activeRoomName)}` : '🔴 متوقف حالياً'}
             </span>
           </div>
           <div class="form-grid-2">
@@ -1984,11 +1988,11 @@
           </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
-          <h4><i class="fa-solid fa-power-off"></i> تشغيل / إيقاف البوت في الغرف ${isSelectedRoomActive ? '<span style="color:#34d399;font-size:11.5px;">(الغرفة المختارة نشطة)</span>' : ''}</h4>
+          <h4><i class="fa-solid fa-power-off"></i> تشغيل / نقل / إيقاف البوت في الغرف ${isSelectedRoomActive ? '<span style="color:#34d399;font-size:11.5px;">(الغرفة المختارة نشطة)</span>' : ''}</h4>
           <div class="inline-row" style="flex-wrap:wrap;">
             <select id="ownerQuizRoomSel" style="flex:1">${roomOpts}</select>
-            <button type="button" id="ownerQuizStartBtn" class="btn-primary btn-xs"><i class="fa-solid fa-play"></i> تشغيل في الغرفة</button>
-            <button type="button" id="ownerQuizStopBtn" class="btn-danger btn-xs"><i class="fa-solid fa-stop"></i> إيقاف</button>
+            <button type="button" id="ownerQuizStartBtn" class="btn-primary btn-xs"><i class="fa-solid fa-play"></i> تشغيل / نقل للغرفة</button>
+            <button type="button" id="ownerQuizStopBtn" class="btn-danger btn-xs"><i class="fa-solid fa-stop"></i> إيقاف البوت</button>
           </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
@@ -2159,7 +2163,7 @@
           if (unit === 'min') {
             valInput.min = '1';
             valInput.max = '60';
-            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(60, Math.round(curNum / 60))) : Math.max(1, Math.min(60, curNum)));
+            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(60, Math.round(curNum / 60))) : 1);
           } else {
             valInput.min = '5';
             valInput.max = '3600';
@@ -2177,7 +2181,7 @@
           if (unit === 'min') {
             valInput.min = '1';
             valInput.max = '30';
-            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(30, Math.round(curNum / 60))) : Math.max(1, Math.min(30, curNum)));
+            valInput.value = String(curNum >= 60 ? Math.max(1, Math.min(30, Math.round(curNum / 60))) : 1);
           } else {
             valInput.min = '3';
             valInput.max = '1800';
@@ -2293,7 +2297,7 @@
     function renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride = null) {
       const canBot = isOwner || hasPerm('manage_bot');
       if (!canBot) {
-        body.innerHTML = '<div class="form-error">إدارة البوت الترحيبي الذكي والأعضاء الافتراضيين غير متاحة لرتبتك.</div>';
+        body.innerHTML = '<div class="form-error">إدارة بوت النظام (الترحيب والرد الذكي والأعضاء الافتراضيين) غير متاحة لرتبتك.</div>';
         return;
       }
       const wb = suite?.welcomeBotSettings || ov?.botConfig?.welcomeBotSettings || ov?.settings || {};
@@ -2306,7 +2310,7 @@
             _hydrated: true,
             enabled: wb.welcome_bot_enabled !== 0,
             mode: wb.welcome_bot_mode === 'virtual_members' ? 'virtual_members' : 'assistant',
-            name: String(wb.welcome_bot_name || 'مساعد الأصيل'),
+            name: String(wb.welcome_bot_name || 'النظام'),
             avatar: String(wb.welcome_bot_avatar || ''),
             greeting: String(wb.welcome_bot_greeting || 'أهلاً وسهلاً بك يا [الاسم] في [الغرفة]! نورتنا ويسعدنا تواجدك معنا 🌹'),
             geminiKey: isOwner ? String(wb.welcome_bot_gemini_key || '') : '',
@@ -2347,19 +2351,19 @@
 
       body.innerHTML = `
         <div class="owner-suite-section">
-          <h4><i class="fa-solid fa-wand-magic-sparkles" style="color:#F59E0B;"></i> إعدادات البوت الترحيبي الذكي</h4>
-          <label class="switch-label"><input type="checkbox" id="wbEnabledChk" ${draft.enabled ? 'checked' : ''} /><span>تفعيل البوت الترحيبي والرد الذكي في الغرف</span></label>
+          <h4><i class="fa-solid fa-wand-magic-sparkles" style="color:#F59E0B;"></i> إعدادات بوت النظام (الترحيب والتفاعل والرد الذكي)</h4>
+          <label class="switch-label"><input type="checkbox" id="wbEnabledChk" ${draft.enabled ? 'checked' : ''} /><span>تفعيل بوت النظام (الترحيب والرد الذكي في الغرف)</span></label>
           <div class="form-grid-2" style="margin-top:8px;">
             <div>
               <label class="muted">وضع التشغيل</label>
               <select id="wbModeSelect">
-                <option value="assistant" ${draft.mode === 'assistant' ? 'selected' : ''}>بوت مساعد ذكي (يرحب ويجيب عند المنشن)</option>
+                <option value="assistant" ${draft.mode === 'assistant' ? 'selected' : ''}>بوت النظام (يرحب ويجيب عند المنشن)</option>
                 <option value="virtual_members" ${draft.mode === 'virtual_members' ? 'selected' : ''}>أعضاء افتراضيين متفاعلين (في قائمة المتواجدين)</option>
               </select>
             </div>
             <div>
-              <label class="muted">اسم البوت الرئيسي</label>
-              <input type="text" id="wbNameInput" value="${escapeHtml(draft.name)}" placeholder="مساعد الأصيل" maxlength="40" />
+              <label class="muted">اسم البوت الموحّد (الترحيب والتفاعل والرد الذكي)</label>
+              <input type="text" id="wbNameInput" value="${escapeHtml(draft.name)}" placeholder="النظام" maxlength="40" />
             </div>
           </div>
           <div style="margin-top:10px;">
@@ -2441,7 +2445,7 @@
             `;
           })() : ''}
           <div style="margin-top:12px;">
-            <label class="muted">لون بطاقة البوت الذكي:</label>
+            <label class="muted">لون بطاقة بوت النظام:</label>
             <div class="wbot-color-grid" id="wbColorGrid">
               ${colorOptions.map((c) => `
                 <button type="button" class="wbot-color-pill ${draft.color === c.key ? 'active' : ''}" data-wb-color="${c.key}">
@@ -2476,7 +2480,7 @@
           </div>
         </div>
         <div style="margin-top:14px;display:flex;justify-content:flex-end;">
-          <button type="button" id="wbSaveAllBtn" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق إعدادات البوت الترحيبي</button>
+          <button type="button" id="wbSaveAllBtn" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق إعدادات بوت النظام</button>
         </div>
       `;
 
@@ -2630,7 +2634,7 @@
           action: 'welcome_bot_save',
           welcome_bot_enabled: draft.enabled,
           welcome_bot_mode: draft.mode,
-          welcome_bot_name: draft.name || 'مساعد الأصيل',
+          welcome_bot_name: draft.name || 'النظام',
           welcome_bot_avatar: draft.avatar,
           welcome_bot_greeting: draft.greeting,
           welcome_bot_color: draft.color,
@@ -2652,7 +2656,7 @@
           savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
         }
         state.lastGeminiTestResult = null;
-        runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات البوت الترحيبي بنجاح!', targetRefreshTab, targetRefreshSub);
+        runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات بوت النظام بنجاح!', targetRefreshTab, targetRefreshSub);
       });
     }
 
