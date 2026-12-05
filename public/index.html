@@ -46,7 +46,7 @@
         "url": "https://shat-alghoraf.onrender.com/"
       }
     </script>
-    <link rel="manifest" href="/manifest.json" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -68,7 +68,7 @@
     <div id="authView" class="auth-view">
       <div class="auth-card">
         <div class="auth-brand">
-          <img id="authSiteLogo" src="/assets/icon-192.png" class="auth-logo" loading="lazy" decoding="async" alt="شعار شات العرب الاصيل" />
+          <img id="authSiteLogo" src="" class="auth-logo hidden" alt="شعار الموقع" />
           <div class="auth-badge"><i class="fa-solid fa-comments"></i> منصة الشات العربي المباشر</div>
           <h1 id="authSiteName">شات العرب الاصيل</h1>
           <p id="authSiteDesc">دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية</p>
@@ -110,49 +110,1155 @@
         <button type="button" id="authBackToChatBtn" class="btn-secondary btn-full hidden" style="margin-top:8px;">
           <i class="fa-solid fa-arrow-right"></i> العودة إلى الدردشة كزائر
         </button>
-
-        <button type="button" id="authInstallPwaBtn" class="auth-install-pwa-btn hidden">
-          <i class="fa-solid fa-mobile-screen-button"></i> تثبيت تطبيق شات العرب الاصيل
-        </button>
-
-        <div class="auth-privacy-row">
-          <button type="button" id="openPrivacyModalBtn" class="auth-privacy-link">
-            <i class="fa-solid fa-shield-halved"></i> سياسة الخصوصية وشروط الاستخدام
-          </button>
-        </div>
       </div>
       <div id="authAdsSlot" class="ads-slot-container auth-ads-slot hidden"></div>
     </div>
 
-    <div id="privacyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="privacyModalTitle">
-      <div class="modal-card modal-card-md privacy-policy-card">
-        <div class="modal-header">
-          <h3 id="privacyModalTitle"><i class="fa-solid fa-shield-halved"></i> سياسة الخصوصية وشروط الاستخدام</h3>
-          <button type="button" id="closePrivacyModalBtn" class="modal-close rtl-back-btn" aria-label="إغلاق">
-            <i class="fa-solid fa-xmark"></i> <span>إغلاق</span>
+    <div id="appView" class="app-view hidden">
+      <header id="topBar" class="cody-topbar">
+        <div class="topbar-right">
+          <div class="profile-trigger-wrap">
+            <button id="profileMenuBtn" type="button" class="avatar-btn" title="ملفي الشخصي وخياراتي">
+              <span id="topAvatarWrap" class="avatar-wrap frame-none">
+                <img id="topAvatarImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="صورتي" loading="lazy" decoding="async" class="hidden" />
+                <span id="topAvatarLetter" class="avatar-letter">ع</span>
+              </span>
+              <span class="online-dot"></span>
+            </button>
+
+            <div id="profileDropdown" class="profile-dropdown hidden">
+              <div class="dropdown-header">
+                <div id="dropUserName" class="drop-name">-</div>
+                <div id="dropUserRole" class="drop-role">-</div>
+                <div id="dropUserCoins" class="drop-coins"><i class="fa-solid fa-gem"></i> 0 روبي</div>
+              </div>
+              <button type="button" id="dropProfileBtn" class="drop-item"><i class="fa-solid fa-id-card"></i> ملفي الشخصي (6 تبويبات)</button>
+              <button type="button" id="dropCustomizeBtn" class="drop-item"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص الألوان والإضافات</button>
+              <button type="button" id="dropGiftsTabBtn" class="drop-item"><i class="fa-solid fa-gift"></i> هداياي ومحفظتي</button>
+              <button type="button" id="dropLuckyBoxBtn" class="drop-item"><i class="fa-solid fa-box-open" style="color:#d97706"></i> صندوق الحظ اليومي</button>
+              <button type="button" id="dropGuestRegisterBtn" class="drop-item guest-reg-drop-item hidden"><i class="fa-solid fa-user-plus"></i> تسجيل عضوية</button>
+              <button type="button" id="dropLogoutBtn" class="drop-item danger"><i class="fa-solid fa-arrow-right-from-bracket"></i> تسجيل الخروج</button>
+            </div>
+          </div>
+          <button type="button" id="goldRichBtn" class="top-icon-btn gold-tint" title="الأثرياء">
+            <span class="ti-ico"><i class="fa-solid fa-crown"></i></span>
+            <span class="ti-lbl">الأثرياء</span>
+          </button>
+          <button type="button" id="goldVipsBtn" class="top-icon-btn diamond-tint" title="الكبار والتفاعل">
+            <span class="ti-ico"><i class="fa-solid fa-gem"></i></span>
+            <span class="ti-lbl">الكبار</span>
+          </button>
+          <button type="button" id="topPmBtn" class="top-icon-btn" title="الرسائل الخاصة">
+            <span class="ti-ico"><i class="fa-solid fa-envelope"></i></span>
+            <span id="pmBadge" class="badge-count hidden">0</span>
+            <span class="ti-lbl">رسالة</span>
+          </button>
+          <button type="button" id="topFriendsBtn" class="top-icon-btn" title="الأصدقاء والطلبات">
+            <span class="ti-ico"><i class="fa-solid fa-user-group"></i></span>
+            <span id="friendBadge" class="badge-count hidden">0</span>
+            <span class="ti-lbl">الأصدقاء</span>
+          </button>
+          <button type="button" id="topNotifBtn" class="top-icon-btn" title="الإشعارات">
+            <span class="ti-ico"><i class="fa-solid fa-bell"></i></span>
+            <span id="notifBadge" class="badge-count hidden">0</span>
+            <span class="ti-lbl">اشعار</span>
           </button>
         </div>
-        <div class="modal-body privacy-policy-body">
-          <p class="privacy-intro">
-            نرحب بكم في منصة <strong>شات العرب الاصيل</strong>. استخدامك للموقع أو التطبيق يعني موافقتك الكاملة على البنود التالية لحماية خصوصيتك وضمان بيئة تواصل آمنة ومحترمة:
-          </p>
-          <ul class="privacy-policy-list">
-            <li>
-              <strong>حماية البيانات والخصوصية:</strong> يتم التعامل مع بيانات الحسابات والرسائل بأعلى درجات الأمان والسرية، ولا نقوم ببيع أو مشاركة أي بيانات شخصية أو معلومات دخول مع أي أطراف ثالثة.
-            </li>
-            <li>
-              <strong>المحتوى المنشور وإخلاء المسؤولية القانونية:</strong> كافة الرسائل الكتابية والصوتية والصور والملفات المتداولة داخل الغرف تعبّر عن رأي أصحابها فقط، ويتحمل العضو وحده المسؤولية القانونية الكاملة عن أي محتوى ينشره، دون أدنى مسؤولية على إدارة المنصة.
-            </li>
-            <li>
-              <strong>قواعد السلوك والحظر والرقابة:</strong> يُمنع منعاً باتاً نشر أي إساءات، أو روابط ضارة، أو محتوى مخالف للأنظمة والآداب العامة، وتملك الإدارة صلاحية حذف المحتوى المخالف وحظر الحسابات والأجهزة المخالفة فور الإبلاغ أو الرصد.
-            </li>
-            <li>
-              <strong>التواصل والإبلاغ الفوري:</strong> في حال وجود أي مخالفة أو رغبة في حذف محتوى أو طلب مساعدة، يرجى استخدام أداة «إبلاغ الإدارة» داخل الغرف ليتم التعامل الفوري مع البلاغ.
-            </li>
-          </ul>
-          <button type="button" id="closePrivacyModalFooterBtn" class="btn-primary btn-full" style="margin-top:12px;">
-            <i class="fa-solid fa-check"></i> فهمت وأوافق
+
+        <div class="topbar-spacer"></div>
+
+        <div class="topbar-left">
+          <button type="button" id="menuDrawerBtn" class="top-icon-btn menu-icon-btn" title="القائمة">
+            <span class="ti-ico"><i class="fa-solid fa-bars"></i></span>
+            <span id="drawerMenuRedDot" class="topbar-red-dot hidden" aria-hidden="true"></span>
+            <span class="ti-lbl">القائمة</span>
           </button>
+        </div>
+      </header>
+      <div id="urgentBroadcastBar" class="urgent-broadcast-bar hidden"></div>
+
+      <div id="topicBannerBar" class="topic-banner-bar">
+        <div id="topRoomChip" class="top-room-chip">
+          <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل أو استعراض الغرف">
+            <i class="fa-solid fa-door-open"></i>
+            <span id="topRoomNameLabel">الغرفة العامة</span>
+          </button>
+          <button type="button" id="topRoomGearBtn" class="top-room-gear-btn hidden" title="إعدادات الغرفة وإدارتها" aria-label="إعدادات الغرفة">
+            <i class="fa-solid fa-gear"></i>
+          </button>
+        </div>
+        <div class="topic-banner-content">
+          <span class="topic-warn-ico"><i class="fa-solid fa-bullhorn"></i></span>
+          <strong class="topic-title-lbl">الموضوع:</strong>
+          <span id="topicBannerText" class="topic-text-val">أهلاً بكم في شات العرب الاصيل، نتمنى لكم أطيب الأوقات!</span>
+        </div>
+        <button type="button" id="closeTopicBannerBtn" class="topic-close-btn" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <section class="mics-and-room-strip">
+        <div id="micMiniYoutubeBar" class="mic-mini-yt-bar hidden">
+          <div class="mini-yt-eq" aria-hidden="true"><span></span><span></span><span></span></div>
+          <span id="micMiniYtTitle" class="mini-yt-title">مشغل الصوت</span>
+          <div class="mini-yt-actions">
+            <button type="button" id="micMiniYtPlayPauseBtn" class="mini-yt-btn" title="تشغيل / إيقاف مؤقت"><i class="fa-solid fa-pause"></i></button>
+            <button type="button" id="micMiniYtStopBtn" class="mini-yt-btn danger hidden" title="إيقاف"><i class="fa-solid fa-stop"></i></button>
+          </div>
+        </div>
+
+        <div id="micsCollapsibleWrap" class="mics-bar-row">
+          <div id="micSlotsContainer" class="mic-slots-row"></div>
+          <div class="mic-self-floating hidden" id="micSelfFloating">
+            <button type="button" id="toggleSelfMicMuteBtn" class="mini-ctrl-btn hidden" title="كتم/فتح المايك الخاص بك">
+              <i class="fa-solid fa-microphone"></i>
+            </button>
+            <button type="button" id="leaveMicBtn" class="mini-ctrl-btn danger hidden" title="نزول من المايك">
+              <i class="fa-solid fa-microphone-slash"></i>
+            </button>
+          </div>
+        </div>
+
+        <div id="listenerAudioCtrlBar" class="listener-audio-ctrl-bar">
+          <button type="button" id="listenerMuteMicsBtn" class="listener-audio-btn" title="قفل / فتح صوت المتحدثين على المايكات على جهازك فقط">
+            <i class="fa-solid fa-headphones"></i>
+            <span>صوت المايكات: مفتوح</span>
+          </button>
+          <button type="button" id="listenerMuteYtBtn" class="listener-audio-btn" title="قفل / فتح صوت أغنية اليوتيوب المشغلة على جهازك فقط">
+            <i class="fa-brands fa-youtube"></i>
+            <span>صوت اليوتيوب: مفتوح</span>
+          </button>
+        </div>
+
+        <div class="mics-blue-divider">
+          <span class="blue-divider-line"></span>
+          <div class="blue-divider-btns">
+            <button type="button" id="toggleMicsCollapseBtn" class="divider-circle-btn" title="تبديل / تصغير المايكات">
+              <i class="fa-solid fa-up-down"></i>
+            </button>
+            <button type="button" id="micsAndYtSettingsBtn" class="divider-circle-btn" title="معلومات الغرفة">
+              <i class="fa-solid fa-circle-info"></i>
+            </button>
+            <button type="button" id="toggleYoutubeBarBtn" class="divider-circle-btn yt-dot-btn hidden" title="تشغيل أغنية يوتيوب (لحامل المايك فقط)">
+              <i class="fa-brands fa-youtube"></i>
+            </button>
+          </div>
+          <span class="blue-divider-line"></span>
+        </div>
+
+        <div id="quizBotRoomBar" class="quiz-bot-room-bar hidden">
+          <span class="quiz-bot-pill"><i class="fa-solid fa-robot"></i> <span id="quizBotStatusText">بوت المسابقات التلقائي نشط • 100 / 50 / 25 نقطة</span></span>
+          <button type="button" id="roomQuizToggleBtn" class="quiz-bot-toggle-btn hidden" title="تشغيل/إيقاف بوت المسابقات">
+            <i class="fa-solid fa-power-off"></i> <span id="roomQuizToggleLbl">إيقاف البوت</span>
+          </button>
+        </div>
+
+        <div id="roomBannerCard" class="room-banner-card hidden">
+          <img id="roomBannerImg" src="/assets/rooms/general.svg" alt="صورة الغرفة" loading="lazy" decoding="async" class="room-banner-thumb" />
+          <div class="room-banner-info">
+            <div class="room-banner-title-row">
+              <span id="roomBannerName">الغرفة العامة</span>
+              <span id="roomActivityBadge" class="room-activity-pill"><i class="fa-solid fa-fire"></i> 0 تفاعل</span>
+            </div>
+            <div id="roomBannerDesc" class="room-banner-desc">الغرفة الرئيسية للتعارف والدردشة</div>
+          </div>
+          <button type="button" id="toggleNightAtmosBtn" class="mini-ctrl-btn" title="أجواء السهرة الليلية">
+            <i class="fa-solid fa-moon"></i>
+          </button>
+          <button type="button" id="roomSettingsBtn" class="mini-ctrl-btn hidden" title="إعدادات الغرفة">
+            <i class="fa-solid fa-gear"></i>
+          </button>
+        </div>
+
+        <div id="roomYoutubeBar" class="room-yt-bar hidden">
+          <div class="yt-bar-head">
+            <span id="ytNowPlayingLabel"><i class="fa-brands fa-youtube" style="color:#ef4444"></i> بحث وتشغيل يوتيوب</span>
+            <div class="yt-bar-controls">
+              <button type="button" id="ytMuteLocalBtn" class="yt-mini-btn"><i class="fa-solid fa-volume-high"></i> صوت</button>
+              <button type="button" id="ytStopBtn" class="yt-mini-btn danger hidden"><i class="fa-solid fa-stop"></i> إيقاف</button>
+              <button type="button" id="ytCloseViewBtn" class="yt-mini-btn"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+          </div>
+          <div id="ytManagerForm" class="yt-manager-wrap">
+            <div class="yt-manager-form">
+              <input type="text" id="ytSearchInput" placeholder="اكتب اسم الأغنية أو المقطع للبحث التلقائي..." autocomplete="off" />
+              <button type="button" id="ytSearchBtn" class="btn-primary btn-xs"><i class="fa-solid fa-magnifying-glass"></i> بحث</button>
+            </div>
+            <div id="ytSearchResults" class="yt-search-results hidden"></div>
+          </div>
+        </div>
+        <div id="ytPlayerContainer" class="yt-player-wrap hidden">
+          <button type="button" id="ytCompactCloseBtn" class="yt-compact-close-btn hidden" title="إغلاق المشغل"><i class="fa-solid fa-xmark"></i></button>
+          <iframe
+            id="ytIframe"
+            src="about:blank"
+            title="مشغل يوتيوب الغرفة"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowfullscreen
+          ></iframe>
+        </div>
+      </section>
+
+      <div class="chat-workspace-body">
+        <main id="chatStage" class="chat-stage">
+          <div id="nightStarsLayer" class="night-stars-backdrop hidden" aria-hidden="true"></div>
+          <div id="ownerModAlertBanner" class="owner-mod-alert-banner hidden"></div>
+          <div id="pinnedRoyalBanner" class="pinned-royal-banner hidden"></div>
+          <div id="roomWelcomeBarTop" class="room-welcome-bar hidden"></div>
+          <div id="chatFeed" class="chat-feed"></div>
+          <div id="typingIndicator" class="typing-indicator hidden"></div>
+        </main>
+
+        <aside id="usersSidePanel" class="users-side-panel">
+          <div class="users-panel-head">
+            <span><i class="fa-solid fa-users"></i> المتواجدون (<span id="sideOnlineCount">0</span>/<span id="sideTotalCount">0</span>)</span>
+            <button type="button" id="closeUsersSideBtn" class="close-side-btn"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div id="roomUsersList" class="users-list"></div>
+        </aside>
+
+        <aside id="slideSheetDrawer" class="slide-sheet-drawer">
+          <div class="slide-sheet-head">
+            <span id="slideSheetTitle"><i class="fa-solid fa-layer-group"></i> القائمة</span>
+            <button type="button" id="closeSlideSheetBtn" class="close-side-btn"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div id="slideSheetBody" class="slide-sheet-body"></div>
+        </aside>
+      </div>
+
+      <div id="frozenUserBanner" class="frozen-user-banner hidden"></div>
+      <div id="mutedAlertBanner" class="muted-alert-banner hidden"></div>
+      <div id="inlineMsgStyleBar" class="inline-msg-style-bar hidden">
+        <div class="inline-msg-style-head">
+          <span><i class="fa-solid fa-palette" style="color:#38bdf8;"></i> تنسيق لون وحجم خط الرسائل</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="inlineMsgNameCustBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص الاسم</button>
+            <button type="button" id="inlineMsgCloseBtn" class="yt-mini-btn" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        </div>
+        <div id="inlineMsgLockNote" class="lock-notice hidden" style="margin:0;padding:5px 8px;font-size:11px;"></div>
+        <div class="inline-msg-style-controls">
+          <div id="inlineMsgColorSwatches" class="inline-msg-swatches"></div>
+          <input type="color" id="inlineMsgColorPicker" value="#e2e8f0" title="اختر لوناً مخصصاً للرسالة" class="inline-msg-color-picker" />
+          <div class="inline-msg-sizes">
+            <button type="button" class="inline-msg-pill" data-msg-size="13">13</button>
+            <button type="button" class="inline-msg-pill active" data-msg-size="14">14</button>
+            <button type="button" class="inline-msg-pill" data-msg-size="15">15</button>
+            <button type="button" class="inline-msg-pill" data-msg-size="16">16</button>
+            <button type="button" class="inline-msg-pill" data-msg-size="17">17</button>
+          </div>
+          <div class="inline-msg-styles">
+            <button type="button" class="inline-msg-pill active" data-msg-style="Normal">عادي</button>
+            <button type="button" class="inline-msg-pill" data-msg-style="Bold">عريض</button>
+            <button type="button" class="inline-msg-pill" data-msg-style="Italic">مائل</button>
+            <button type="button" class="inline-msg-pill" data-msg-style="BoldItalic">عريض ومائل</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="roomWelcomeBarBottom" class="room-welcome-bar is-bottom hidden"></div>
+
+      <div id="chatReplyBar" class="chat-reply-bar hidden">
+        <div class="chat-reply-bar-main">
+          <i class="fa-solid fa-reply"></i>
+          <div class="chat-reply-bar-text">
+            <strong id="chatReplySender"></strong>
+            <span id="chatReplySnippet"></span>
+          </div>
+        </div>
+        <button type="button" id="cancelReplyBtn" class="chat-reply-cancel-btn" title="إلغاء الرد"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <section id="bottomBar" class="cody-input-bar">
+        <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال">
+          <i class="fa-solid fa-paper-plane"></i>
+        </button>
+
+        <div class="input-pill-wrap">
+          <span id="adminNoticeModePill" class="admin-mode-pill hidden" title="إلغاء وضع إشعار الإدارة">
+            <i class="fa-solid fa-bullhorn"></i> إشعار <i class="fa-solid fa-xmark"></i>
+          </span>
+          <button type="button" id="emojiPickerBtn" class="inside-emoji-btn" title="إيموجي وملصقات">
+            <i class="fa-regular fa-face-smile"></i>
+          </button>
+          <input
+            type="text"
+            id="messageInput"
+            placeholder="اكتب رسالتك هنا..."
+            maxlength="1000"
+            autocomplete="off"
+          />
+          <button type="button" id="quickTextStyleBtn" class="inside-emoji-btn" title="لون وحجم الخط">
+            <i class="fa-solid fa-palette"></i>
+          </button>
+        </div>
+
+        <div class="input-left-tools">
+          <div class="plus-menu-wrap" id="chatPlusWrap">
+            <button type="button" id="chatPlusMenuBtn" class="input-tool-btn chat-plus-btn" title="المزيد (يوتيوب وصور)" aria-haspopup="true" aria-expanded="false">
+              <i class="fa-solid fa-plus"></i>
+            </button>
+          </div>
+          <button type="button" id="quickImageUploadBtn" class="input-tool-btn" title="رفع صورة أو GIF">
+            <i class="fa-regular fa-image"></i>
+          </button>
+          <button type="button" id="voiceRecordBtn" class="input-tool-btn" title="المايك الصوتي (تسجيل)">
+            <i class="fa-solid fa-microphone"></i>
+          </button>
+        </div>
+
+        <input type="file" id="chatImageFileInput" accept="image/gif,image/webp,image/png,image/jpeg,image/*" class="hidden" />
+      </section>
+
+      <footer id="codyFooterBar" class="cody-footerbar">
+        <button type="button" id="toggleUsersDrawerBtn" class="footer-nav-btn" title="المتواجدين">
+          <span class="fn-ico"><i class="fa-solid fa-users"></i> <span id="roomOnlineCounter" class="footer-count-pill">0</span></span>
+          <span class="fn-lbl">المتواجدين</span>
+        </button>
+        <button type="button" id="switchRoomsBtn" class="footer-nav-btn" title="الغرف">
+          <span class="fn-ico"><i class="fa-solid fa-door-open"></i></span>
+          <span class="fn-lbl">الغرف</span>
+        </button>
+        <button type="button" id="footerWallBtn" class="footer-nav-btn" title="الحائط">
+          <span class="fn-ico"><i class="fa-solid fa-signs-post"></i></span>
+          <span id="wallRedDot" class="footer-red-dot hidden" aria-hidden="true"></span>
+          <span class="fn-lbl">الحائط</span>
+        </button>
+        <button type="button" id="footerRefreshBtn" class="footer-nav-btn" title="تحديث">
+          <span class="fn-ico"><i class="fa-solid fa-arrows-rotate"></i></span>
+          <span class="fn-lbl">تحديث</span>
+        </button>
+        <div class="radio-ctrl-wrap">
+          <button type="button" id="footerRadioBtn" class="footer-nav-btn radio-nav-btn" title="تشغيل/إيقاف الراديو">
+            <span class="fn-ico"><i class="fa-solid fa-radio"></i></span>
+            <span id="footerRadioStationName" class="fn-lbl">الراديو</span>
+          </button>
+          <button type="button" id="footerRadioSwitchBtn" class="radio-switch-mini" title="تغيير محطة الراديو">
+            <i class="fa-solid fa-chevron-up"></i>
+          </button>
+        </div>
+      </footer>
+
+      <div id="radioPopover" class="radio-popover hidden">
+        <div class="radio-pop-head">
+          <span><i class="fa-solid fa-tower-broadcast"></i> محطات الراديو المباشرة</span>
+          <button type="button" id="closeRadioPopoverBtn" class="yt-mini-btn"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="radioStationsList" class="radio-stations-list"></div>
+      </div>
+
+      <div id="emojiPopover" class="emoji-popover hidden">
+        <div class="emoji-pop-tabs">
+          <button type="button" class="ep-tab active" data-ep-tab="faces" title="وجوه تعبيرية"><i class="fa-regular fa-face-laugh"></i> وجوه</button>
+          <button type="button" class="ep-tab" data-ep-tab="hearts" title="قلوب وورود"><i class="fa-solid fa-heart"></i> قلوب وورود</button>
+          <button type="button" class="ep-tab" data-ep-tab="arabic_stickers" title="ملصقات ترحيب وتفاعل"><i class="fa-solid fa-hand-sparkles"></i> ملصقات عربية</button>
+          <button type="button" class="ep-tab" data-ep-tab="animated" title="متحركة"><i class="fa-solid fa-wand-sparkles"></i> متحركة</button>
+          <button type="button" class="ep-tab" data-ep-tab="custom" title="مخصصة"><i class="fa-solid fa-icons"></i> مخصصة</button>
+        </div>
+        <div id="emojiPopoverGrid" class="emoji-pop-grid"></div>
+      </div>
+
+      <div id="chatPlusPopover" class="cody-plus-popover hidden" role="menu">
+        <button type="button" id="plusYoutubeBtn" class="cody-plus-item" role="menuitem">
+          <span class="cpi-ico cpi-yt"><i class="fa-brands fa-youtube"></i></span>
+          <span class="cpi-text">
+            <strong>يوتيوب 📺</strong>
+            <small>ابحث وأرسل فيديو للدردشة</small>
+          </span>
+        </button>
+        <button type="button" id="plusImageBtn" class="cody-plus-item" role="menuitem">
+          <span class="cpi-ico cpi-img"><i class="fa-regular fa-image"></i></span>
+          <span class="cpi-text">
+            <strong>صورة / GIF 🖼️</strong>
+            <small>مشاركة صورة من الاستوديو</small>
+          </span>
+        </button>
+      </div>
+
+      <div id="chatYtSearchPopover" class="chat-yt-popover hidden" role="dialog" aria-label="يوتيوب الدردشة">
+        <div class="chat-yt-pop-head">
+          <span><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> يوتيوب الدردشة 📺</span>
+          <button type="button" id="chatYtSearchCloseBtn" class="yt-mini-btn" title="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="chat-yt-search-row">
+          <input type="text" id="chatYtSearchInput" placeholder="اكتب اسم الأغنية أو الفيديو للبحث..." maxlength="100" autocomplete="off" />
+          <button type="button" id="chatYtSearchGoBtn" class="btn-primary btn-xs">بحث</button>
+        </div>
+        <div id="chatYtSearchResults" class="chat-yt-results">
+          <div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>
+        </div>
+      </div>
+
+      <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+      <aside id="mainDrawer" class="main-drawer hidden">
+        <div class="drawer-header">
+          <span id="drawerSiteTitle">القائمة الرئيسية</span>
+          <button type="button" id="closeMainDrawerBtn" class="close-side-btn"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <nav class="drawer-nav">
+          <button type="button" class="drawer-item" data-drawer="online"><i class="fa-solid fa-users"></i> الأعضاء المتواجدون</button>
+          <button type="button" class="drawer-item" data-drawer="rooms"><i class="fa-solid fa-door-open"></i> قائمة الغرف</button>
+          <button type="button" class="drawer-item" data-drawer="room_activity"><i class="fa-solid fa-fire"></i> تفاعل الغرف</button>
+          <button type="button" class="drawer-item" data-drawer="member_activity"><i class="fa-solid fa-chart-line"></i> تفاعل الأعضاء بنقاطهم</button>
+          <button type="button" class="drawer-item" data-drawer="news"><i class="fa-solid fa-newspaper"></i> الأخبار <span id="newsRedDot" class="menu-red-dot hidden" aria-hidden="true"></span></button>
+          <button type="button" class="drawer-item" data-drawer="wall"><i class="fa-solid fa-signs-post"></i> جدار المنشورات <span id="drawerWallRedDot" class="menu-red-dot hidden" aria-hidden="true"></span></button>
+          <button type="button" class="drawer-item" data-drawer="leaderboards"><i class="fa-solid fa-trophy"></i> الكبار والأثرياء</button>
+          <button type="button" class="drawer-item" data-drawer="admin_activity"><i class="fa-solid fa-shield-halved"></i> تفاعل الإدارة</button>
+          <button type="button" class="drawer-item" data-drawer="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ الإدارة</button>
+          <button type="button" class="drawer-item" data-drawer="quiz_points"><i class="fa-solid fa-award"></i> نقاط المسابقات</button>
+          <button type="button" class="drawer-item" data-drawer="store"><i class="fa-solid fa-store"></i> المتجر</button>
+          <button type="button" class="drawer-item" data-drawer="download_app"><i class="fa-solid fa-mobile-screen-button"></i> حمل التطبيق</button>
+          <button type="button" class="drawer-item danger" data-drawer="logout"><i class="fa-solid fa-arrow-right-from-bracket"></i> تسجيل الخروج</button>
+        </nav>
+        <div id="drawerBodyContent" class="drawer-body-content"></div>
+        <div id="drawerAdsSlot" class="ads-slot-container drawer-ads-slot hidden"></div>
+      </aside>
+    </div>
+
+    <div id="webrtcAudioContainer" class="webrtc-audio-host" aria-hidden="true"></div>
+
+    <div id="micSlotActionMenu" class="mic-slot-action-menu hidden" role="menu"></div>
+
+    <div id="giftOverlay" class="gift-overlay hidden">
+      <div class="gift-overlay-card">
+        <div id="giftOverlayEmoji" class="gift-overlay-emoji"><i class="fa-solid fa-gift"></i></div>
+        <div id="giftOverlayTitle" class="gift-overlay-title">هدية ملكية!</div>
+        <div id="giftOverlaySubtitle" class="gift-overlay-sub"></div>
+      </div>
+    </div>
+
+    <div id="cinematicEntranceHost" class="cinematic-entrance-host" aria-live="polite"></div>
+
+    <div id="customizeModal" class="modal-backdrop modal-floating-profile hidden">
+      <div class="modal-card modal-card-md profile-luxury-card">
+        <div id="custBgEffectLayer" class="profile-bg-effect-layer"></div>
+
+        <div class="profile-cover-hero" id="custCoverHero">
+          <img id="custCoverImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="" loading="lazy" decoding="async" class="profile-cover-img hidden" />
+          <div class="profile-cover-overlay"></div>
+          <div class="profile-cover-top-actions cover-actions-left">
+            <button type="button" class="hero-circle-glass-btn cover-close-x-btn" data-close-modal="customizeModal" title="إغلاق">
+              ✕
+            </button>
+            <button type="button" id="custCoverPreviewToggleBtn" class="hero-circle-glass-btn" title="معاينة ملفي كما يراه الزوار">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+          <div class="profile-cover-top-right">
+            <label for="custCoverFile" id="custUploadCoverBtn" class="hero-circle-glass-btn cover-cam-icon-btn" role="button" tabindex="0" title="تغيير صورة الغلاف">
+              <i class="fa-solid fa-camera"></i>
+            </label>
+            <button type="button" id="custDeleteCoverBtn" class="hero-circle-glass-btn cover-del-x-btn hidden" title="حذف صورة الغلاف">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+
+          <div class="profile-cover-bottom-bar">
+            <div class="profile-avatar-stage profile-avatar-85-stage">
+              <span id="custPreviewAvatarWrap" class="avatar-wrap profile-avatar-85 frame-none">
+                <span class="avatar-core-circle">
+                  <img id="custPreviewAvatarImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="" loading="lazy" decoding="async" class="hidden" />
+                  <span id="custPreviewAvatarLetter" class="avatar-letter">ع</span>
+                </span>
+              </span>
+              <div class="avatar-inner-actions">
+                <label for="custAvatarFile" id="custUploadAvatarBtn" class="avatar-cam-pill-btn" role="button" tabindex="0" title="تغيير الصورة الشخصية">
+                  <i class="fa-solid fa-camera"></i>
+                </label>
+                <button type="button" id="custDeleteAvatarBtn" class="avatar-inner-circle-btn danger" title="حذف الصورة الشخصية">
+                  <i class="fa-solid fa-trash-can"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="profile-cover-identity-meta">
+              <div id="custPreviewNameRow" class="cust-preview-name-row">معاينة الاسم</div>
+              <div id="custPreviewRoleLine" class="profile-role-subtitle">عضو</div>
+              <div class="profile-cover-stats-bar">
+                <span class="hero-stat-pill" id="custVisitorsStatPill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="custVisitorsCountVal">0</strong> <small>الزوار</small></span>
+                <span class="hero-stat-pill" id="custRatingStatPill" title="تقييم النجوم"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> <strong id="custRatingAvgVal">5.0</strong> <small>التقييم</small></span>
+                <span class="hero-stat-pill" id="custLikesStatPill" title="عدد الإعجابات"><i class="fa-solid fa-heart" style="color:#fb7185;"></i> <strong id="custLikesCountVal">0</strong> <small>الإعجابات</small></span>
+              </div>
+            </div>
+          </div>
+
+          <input type="file" id="custCoverFile" accept="image/*" class="sr-file-input" />
+          <input type="file" id="custAvatarFile" accept="image/*" class="sr-file-input" />
+        </div>
+
+        <div class="profile-below-cover-bar" id="custBelowCoverActionsBar">
+          <button type="button" id="custSwitchToMoreBtn" class="below-cover-pill-btn" title="تخصيص المظهر والألوان والخطوط">
+            <i class="fa-solid fa-palette"></i> <span>المظهر والألوان</span>
+          </button>
+          <button type="button" id="custQuickBgEffectsBtn" class="below-cover-pill-btn" title="الإطارات والخلفيات المتحركة">
+            <i class="fa-solid fa-sparkles"></i> <span>الإطارات والخلفيات</span>
+          </button>
+        </div>
+
+        <div class="profile-centered-identity">
+          <div id="custPreviewStatus" class="cust-preview-status hidden"></div>
+          <div id="custPreviewBio" class="cust-preview-bio"></div>
+          <div id="custMiniMusicPlayer" class="profile-mini-music-bar">
+            <button type="button" id="custMiniMusicPlayBtn" class="mini-music-play-btn" title="تشغيل/إيقاف موسيقى الملف">
+              <i class="fa-solid fa-play"></i>
+            </button>
+            <span class="mini-music-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="custMiniMusicLabel" class="mini-music-label">أغنية البروفايل: بدون أغنية</span>
+            <button type="button" id="custMiniMusicEditBtn" class="mini-music-edit-btn" title="تغيير أغنية الملف"><i class="fa-solid fa-music"></i></button>
+          </div>
+        </div>
+
+        <div class="profile-lower-dark-stage">
+          <div class="cust-tabs-nav six-tabs" id="custTabsNav">
+            <button type="button" class="cust-tab active" data-cust-tab="info"><i class="fa-solid fa-circle-info"></i><span>المعلومات</span></button>
+            <button type="button" class="cust-tab" data-cust-tab="appearance"><i class="fa-solid fa-palette"></i><span>المظهر</span></button>
+            <button type="button" class="cust-tab" data-cust-tab="frames_bg"><i class="fa-solid fa-crown"></i><span>الإطارات والخلفيات</span></button>
+            <button type="button" class="cust-tab" data-cust-tab="friends_gifts"><i class="fa-solid fa-gift"></i><span>الأصدقاء والهدايا</span></button>
+            <button type="button" class="cust-tab" data-cust-tab="posts"><i class="fa-solid fa-signs-post"></i><span>المنشورات</span></button>
+            <button type="button" class="cust-tab" data-cust-tab="account_privacy"><i class="fa-solid fa-shield-halved"></i><span>الحساب والخصوصية</span></button>
+          </div>
+
+          <div class="modal-body profile-modal-body">
+            <div id="custPane_info" class="cust-pane">
+              <div class="rank-duo-grid">
+                <div class="rank-duo-card rich rich-green">
+                  <span class="rd-label"><i class="fa-solid fa-gem"></i> ترتيب الأثرياء</span>
+                  <strong id="custRichRankNum">-</strong>
+                </div>
+                <div class="rank-duo-card interaction interaction-blue">
+                  <span class="rd-label"><i class="fa-solid fa-fire"></i> ترتيب التفاعل</span>
+                  <strong id="custInteractionRankNum">-</strong>
+                </div>
+              </div>
+
+              <div id="custGuestUpgradeCard" class="guest-upgrade-card hidden">
+                <div>
+                  <strong><i class="fa-solid fa-user-plus"></i> أنت تتصفح كزائر حالياً</strong>
+                  <p>سجّل عضوية دائمة لحفظ رصيدك، أصدقائك، ورتبتك داخل الشات.</p>
+                </div>
+                <button type="button" id="custGuestRegisterBtn" class="btn-primary btn-sm">
+                  <i class="fa-solid fa-user-plus"></i> تسجيل عضوية
+                </button>
+              </div>
+
+              <div class="profile-link-box" id="custProfileLinkWrap">
+                <input type="text" id="custProfileLinkInput" readonly />
+                <button type="button" id="custCopyLinkBtn" class="btn-primary btn-xs"><i class="fa-solid fa-copy"></i> نسخ الرابط</button>
+              </div>
+              <div id="custReferralBox" class="referral-invite-box hidden"></div>
+
+              <div class="form-grid-2" id="custInfoIdentityGrid">
+                <div id="custDisplayNameWrap">
+                  <label>الاسم المستعار</label>
+                  <input type="text" id="custDisplayName" maxlength="28" />
+                </div>
+                <div id="custVipFamilyWrap">
+                  <label>عائلة VIP</label>
+                  <input type="text" id="custVipFamily" maxlength="24" placeholder="مثال: ملوك العرب" />
+                </div>
+                <div id="custAgeWrap">
+                  <label>العمر</label>
+                  <input type="text" id="custAgeInput" maxlength="10" placeholder="مثال: 24" />
+                </div>
+                <div id="custGenderWrap">
+                  <label>الجنس</label>
+                  <select id="custGenderSelect">
+                    <option value="">غير محدد</option>
+                    <option value="ذكر">ذكر</option>
+                    <option value="أنثى">أنثى</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-grid-2" id="custInfoLocationGrid">
+                <div id="custCountryWrap">
+                  <label>البلد / الإقامة</label>
+                  <input type="text" id="custCountryInput" maxlength="40" placeholder="مثال: السعودية، مصر، العراق..." />
+                </div>
+                <div id="custLanguageWrap">
+                  <label>اللغة</label>
+                  <select id="custLanguageSelect">
+                    <option value="العربية">العربية</option>
+                    <option value="English">English</option>
+                    <option value="الفرنسية">الفرنسية</option>
+                    <option value="التركية">التركية</option>
+                    <option value="الألمانية">الألمانية</option>
+                    <option value="أخرى">أخرى</option>
+                  </select>
+                </div>
+              </div>
+              <div id="custStatusWrap" style="margin-top:8px;">
+                <label>الحالة الآن</label>
+                <input type="text" id="custStatusInput" maxlength="80" placeholder="اكتب حالتك الحالية بحرية..." />
+              </div>
+
+              <div id="custBioWrap" style="margin-top:8px;">
+                <label>النبذة (رسالة معلوماتي)</label>
+                <textarea id="custBioInput" rows="2" maxlength="160" placeholder="اكتب نبذة مختصرة عنك لتظهر للجميع في بطاقتك..."></textarea>
+              </div>
+              <div id="custDynamicProfileFieldsWrap" class="form-grid-2 hidden" style="margin-top:8px;"></div>
+            </div>
+
+            <div id="custPane_appearance" class="cust-pane hidden">
+              <div id="custNameStyleLivePreview" class="namestyle-live-preview namestyle-sticky-preview"></div>
+
+              <div class="addon-block" id="custNameStyleSection">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-palette"></i> تنسيق لون الاسم والخط</h4>
+                </div>
+                <div class="sub-pill-tabs" id="nameStyleSubTabs">
+                  <button type="button" class="sub-pill-tab active" data-namestyle-tab="color">لون ثابت</button>
+                  <button type="button" class="sub-pill-tab" data-namestyle-tab="gradient">تدرج لوني</button>
+                  <button type="button" class="sub-pill-tab" data-namestyle-tab="neon">توهج نيون</button>
+                  <button type="button" class="sub-pill-tab" data-namestyle-tab="bg">خلفية للاسم</button>
+                </div>
+                <div class="swatch-grid-boxes" id="nameColorSwatches"></div>
+
+                <div id="nameStylePane_color" class="namestyle-pane">
+                  <div class="inline-row" style="margin-top:6px;">
+                    <label class="muted">تحديد لون مخصص للاسم:</label>
+                    <input type="color" id="custNameColor" value="#f8fafc" />
+                  </div>
+                </div>
+                <div id="nameStylePane_gradient" class="namestyle-pane hidden">
+                  <div class="inline-row" style="margin-top:6px;flex-wrap:wrap;gap:6px;">
+                    <label class="muted">تدرج الاسم الملكي:</label>
+                    <select id="custNameGradient" style="flex:1;min-width:160px;">
+                      <option value="gold_royal">ذهب ملكي مشرق</option>
+                      <option value="cyan_neon">سماوي نيون</option>
+                      <option value="rose_fire">وردي ناري</option>
+                      <option value="emerald_aurora">زمردي متلألئ</option>
+                      <option value="violet_galaxy">بنفسجي كوني</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="nameStylePane_neon" class="namestyle-pane hidden">
+                  <div class="inline-row" style="margin-top:6px;">
+                    <label class="muted">لون توهج النيون:</label>
+                    <input type="color" id="custNeonColor" value="#38bdf8" />
+                    <button type="button" id="custClearNeonBtn" class="btn-secondary btn-xs">إلغاء النيون</button>
+                  </div>
+                </div>
+                <div id="nameStylePane_bg" class="namestyle-pane hidden">
+                  <div class="inline-row" style="margin-top:6px;">
+                    <label class="muted">لون خلفية الاسم:</label>
+                    <input type="color" id="custNameBgColor" value="#1e293b" />
+                    <button type="button" id="custClearNameBgBtn" class="btn-secondary btn-xs">بدون خلفية</button>
+                  </div>
+                </div>
+
+                <div class="form-grid-2" style="margin-top:10px;" id="custFontColorsGrid">
+                  <div id="custTextColorWrap">
+                    <label>لون نص الرسائل</label>
+                    <div class="inline-row" style="gap:6px;">
+                      <input type="color" id="custTextColor" value="#0f172a" />
+                      <button type="button" id="custResetTextColorBtn" class="btn-secondary btn-xs">افتراضي</button>
+                    </div>
+                    <div id="custContrastHint" class="form-hint hidden" style="color:#f87171;font-size:11px;margin-top:4px;"></div>
+                  </div>
+                  <div id="custFontFamilyWrap">
+                    <label>الخط العربي (10 خطوط)</label>
+                    <select id="custFontFamily">
+                      <option value="Cairo">Cairo (كايرو - قياسي)</option>
+                      <option value="Tajawal">Tajawal (تجوال - عصري)</option>
+                      <option value="Amiri">Amiri (أميري - كلاسيكي)</option>
+                      <option value="Lemonada">Lemonada (ليمونادا)</option>
+                      <option value="Aref Ruqaa">Aref Ruqaa (عارف رقعة)</option>
+                      <option value="Reem Kufi">Reem Kufi (ريم كوفي)</option>
+                      <option value="Lalezar">Lalezar (لاليزار - عريض)</option>
+                      <option value="Changa">Changa (تشانجا)</option>
+                      <option value="Marhey">Marhey (مرحي)</option>
+                      <option value="Rakkas">Rakkas (رقاص - فني)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-grid-2" style="margin-top:6px;" id="custFontStylesGrid">
+                  <div id="custNameFontStyleWrap">
+                    <label>نمط خط الاسم</label>
+                    <select id="custNameFontStyle">
+                      <option value="Normal">عادي</option>
+                      <option value="Bold">عريض</option>
+                      <option value="Italic">مائل</option>
+                      <option value="BoldItalic">عريض ومائل</option>
+                    </select>
+                  </div>
+                  <div id="custMsgFontStyleWrap">
+                    <label>نمط خط الرسائل</label>
+                    <select id="custFontStyle">
+                      <option value="Normal">عادي</option>
+                      <option value="Bold">عريض</option>
+                      <option value="Italic">مائل</option>
+                      <option value="BoldItalic">عريض ومائل</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-grid-2" style="margin-top:6px;" id="custFontSizesGrid">
+                  <div id="custNameFontSizeWrap">
+                    <label>حجم خط الاسم (<span id="custNameFontSizeVal">14</span>px)</label>
+                    <input type="range" id="custNameFontSize" min="13" max="18" step="1" value="14" style="width:100%;padding:4px 0;" />
+                  </div>
+                  <div id="custFontSizeWrap">
+                    <label>حجم خط الرسالة (<span id="custFontSizeVal">14</span>px)</label>
+                    <input type="range" id="custFontSize" min="13" max="17" step="1" value="14" style="width:100%;padding:4px 0;" />
+                  </div>
+                </div>
+
+                <div class="name-anim-control-box" id="custNameAnimSection">
+                  <div class="name-anim-box-head">
+                    <label><i class="fa-solid fa-wand-magic-sparkles" style="color:#a78bfa;"></i> حركة الاسم المتحركة</label>
+                    <button type="button" id="custNameAnimOffBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-ban"></i> إيقاف الحركة</button>
+                  </div>
+                  <div class="form-grid-2" style="margin-top:6px;">
+                    <div>
+                      <label>نمط الحركة</label>
+                      <select id="custNameAnim">
+                        <option value="none">ثابت (بدون حركة)</option>
+                        <option value="pulse">نبض ملكي متوهج</option>
+                        <option value="color_wave">تموج ألوان الطيف</option>
+                        <option value="gradient_glow">بريق التدرج الذهبي</option>
+                        <option value="gentle_shake">اهتزاز خفيف جذاب</option>
+                        <option value="float_bounce">طفو وانسياب ناعم</option>
+                        <option value="neon_flicker">وميض النيون السريع</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>سرعة الحركة</label>
+                      <select id="custNameAnimSpeed">
+                        <option value="slow">بطيء (ناعم)</option>
+                        <option value="normal">متوسط (قياسي)</option>
+                        <option value="fast">سريع (نابض)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="custNameAnimPills" class="name-anim-pills-row"></div>
+                </div>
+              </div>
+
+              <div class="addon-block" id="custProfileMusicSection" style="margin-top:10px;">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-music" style="color:#38bdf8;"></i> أغنية البروفايل (MP3 من الجوال)</h4>
+                </div>
+                <div class="inline-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
+                  <label for="custMusicFile" id="custUploadMusicBtn" class="btn-primary btn-xs" style="cursor:pointer;">
+                    <i class="fa-solid fa-mobile-screen-button"></i> رفع مقطع MP3 من الجوال
+                  </label>
+                  <input type="file" id="custMusicFile" accept="audio/mpeg,.mp3,audio/*" class="sr-file-input" />
+                  <button type="button" id="custMusicPreviewBtn" class="btn-secondary btn-xs" title="تشغيل / إيقاف المعاينة"><i class="fa-solid fa-play"></i> تشغيل</button>
+                  <button type="button" id="custDeleteMusicBtn" class="btn-danger btn-xs hidden" title="حذف أغنية البروفايل"><i class="fa-solid fa-trash-can"></i> حذف الأغنية</button>
+                </div>
+                <div id="custMusicFileLabel" class="muted" style="font-size:11.5px;margin-top:6px;">لا توجد أغنية مرفوعة حالياً (الحد الأقصى: MP3 حتى 40 ثانية و 2MB).</div>
+              </div>
+            </div>
+
+            <div id="custPane_frames_bg" class="cust-pane hidden">
+              <div id="custAddonsLockNotice" class="lock-notice hidden">
+                <i class="fa-solid fa-crown"></i> هذه الميزة حصرية لأصحاب الرتب الملكية وعضويات VIP
+              </div>
+
+              <div class="addon-block unified-addons-block">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-crown" style="color:#fbbf24;"></i> الإطارات والخلفيات المتحركة والأجنحة واللمعات</h4>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custVipWingsToggle" />
+                    <span><i class="fa-solid fa-feather-pointed" style="color:#fbbf24;"></i> أجنحة VIP</span>
+                  </label>
+                </div>
+
+                <div class="unified-section-subhead"><i class="fa-solid fa-circle-user" style="color:#fbbf24;"></i> إطارات الصورة المتحركة وتاج الملوك</div>
+                <div id="custFramesGrid" class="unified-addons-grid"></div>
+                <button type="button" id="custOpenStoreFromFramesBtn" class="btn-primary btn-sm btn-full" style="margin-top:8px;">
+                  <i class="fa-solid fa-store"></i> فتح المتجر لشراء إطارات ورتب جديدة
+                </button>
+
+                <div class="unified-section-subhead" style="margin-top:12px;"><i class="fa-solid fa-sparkles" style="color:#38bdf8;"></i> خلفيات بطاقة الملف المتحركة</div>
+                <div id="custBgEffectsGrid" class="unified-addons-grid"></div>
+
+                <div class="unified-section-subhead" style="margin-top:12px;"><i class="fa-solid fa-wand-magic-sparkles" style="color:#c084fc;"></i> لمعات الاسم والقوالب الملكية</div>
+                <div id="custShineGrid" class="unified-addons-grid"></div>
+                <div id="custNameplatesGrid" class="unified-addons-grid" style="margin-top:8px;"></div>
+              </div>
+            </div>
+
+            <div id="custPane_friends_gifts" class="cust-pane hidden">
+              <div class="gifts-wallet-summary separated-stat-cards">
+                <div class="stat-mini stat-card-ruby">
+                  <span><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> رصيد الروبي</span>
+                  <strong id="custCoinsBalance">0</strong>
+                </div>
+                <div class="stat-mini stat-card-received">
+                  <span><i class="fa-solid fa-box-open" style="color:#38bdf8;"></i> هدايا مستلمة</span>
+                  <strong id="custGiftsReceivedCount">0</strong>
+                </div>
+                <div class="stat-mini stat-card-sent">
+                  <span><i class="fa-solid fa-paper-plane" style="color:#a78bfa;"></i> هدايا مرسلة</span>
+                  <strong id="custGiftsSentCount">0</strong>
+                </div>
+                <div class="stat-mini stat-card-activity">
+                  <span><i class="fa-solid fa-fire" style="color:#fb923c;"></i> التفاعل</span>
+                  <strong id="custActivityPoints">0</strong>
+                </div>
+              </div>
+
+              <div class="addon-block" style="margin-top:10px;">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-gifts" style="color:#fb7185;"></i> سجل الهدايا المستلمة</h4>
+                </div>
+                <div id="custReceivedGiftsList" class="received-gifts-grid"></div>
+              </div>
+
+              <div class="addon-block" style="margin-top:10px;">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-user-group" style="color:#38bdf8;"></i> الأصدقاء والعلاقات</h4>
+                </div>
+                <div id="custRelationsBox" class="news-feed-list" style="margin-bottom:8px;"></div>
+                <div id="custFriendsList" class="news-feed-list"></div>
+              </div>
+            </div>
+
+            <div id="custPane_posts" class="cust-pane hidden">
+              <div class="news-composer" id="custWallComposerBox">
+                <textarea id="custWallInput" rows="2" placeholder="شارك منشوراً في ملفك وجدار الموقع..."></textarea>
+                <button type="button" id="custWallSubmitBtn" class="btn-primary btn-sm"><i class="fa-solid fa-paper-plane"></i> نشر على الجدار</button>
+              </div>
+              <div id="custUserPostsList" class="news-feed-list" style="margin-top:8px;"></div>
+            </div>
+
+            <div id="custPane_account_privacy" class="cust-pane hidden">
+              <div class="addon-block">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-shield-halved" style="color:#38bdf8;"></i> تعديل البريد الإلكتروني وكلمة المرور</h4>
+                </div>
+                <div class="form-grid-2">
+                  <input type="email" id="custCredEmail" placeholder="البريد الإلكتروني" />
+                  <input type="password" id="custCredCurrentPass" placeholder="كلمة المرور الحالية (للتأكيد)" />
+                  <input type="password" id="custCredNewPass" placeholder="كلمة المرور الجديدة (اختياري)" />
+                  <button type="button" id="custSaveCredsBtn" class="btn-secondary btn-sm"><i class="fa-solid fa-key"></i> تحديث بيانات الدخول</button>
+                </div>
+              </div>
+
+              <div class="addon-block" style="margin-top:10px;">
+                <div class="addon-block-head">
+                  <h4><i class="fa-solid fa-user-lock" style="color:#fbbf24;"></i> إعدادات الخصوصية والإشعارات</h4>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                  <label class="switch-label">
+                    <input type="checkbox" id="custAllowCallsToggle" checked />
+                    <span><i class="fa-solid fa-phone-volume"></i> السماح باستقبال المكالمات والمايكات</span>
+                  </label>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custAllowPmToggle" checked />
+                    <span><i class="fa-solid fa-envelope-open-text"></i> السماح باستقبال الرسائل الخاصة</span>
+                  </label>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custMuteSoundsToggle" />
+                    <span><i class="fa-solid fa-volume-xmark"></i> كتم أصوات التنبيهات والرسائل الواردة</span>
+                  </label>
+                  <div class="cust-volume-ctrl-box" style="display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.2);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <label for="custSoundVolumeRange" style="font-size:12px;color:#e2e8f0;font-weight:700;display:flex;align-items:center;gap:6px;margin:0;">
+                        <i class="fa-solid fa-volume-high" style="color:#fbbf24;"></i> مستوى صوت النغمات (0 صامت – 10 أعلى صوت)
+                      </label>
+                      <span id="custSoundVolumeVal" style="font-size:11.5px;font-weight:800;color:#fde68a;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.3);padding:2px 9px;border-radius:999px;">8 / 10</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <input type="range" id="custSoundVolumeRange" min="0" max="10" step="1" value="8" style="flex:1;accent-color:#fbbf24;" aria-label="مستوى صوت النغمات" />
+                      <button type="button" id="custSoundVolumeTestBtn" class="btn-secondary btn-xs" title="تجربة مستوى الصوت"><i class="fa-solid fa-play"></i> تجربة</button>
+                    </div>
+                  </div>
+                  <div class="inline-row" style="justify-content:space-between;gap:8px;">
+                    <span style="font-size:12px;color:#cbd5e1;"><i class="fa-solid fa-bell"></i> إشعارات المتصفح عند تصغير النافذة</span>
+                    <button type="button" id="custEnableWebPushBtn" class="btn-secondary btn-xs">تفعيل الإشعارات</button>
+                  </div>
+                </div>
+
+                <div id="custMoreLogoutWrap" style="margin-top:12px;">
+                  <button type="button" id="custMoreLogoutBtn" class="btn-danger btn-sm" style="width:100%;">
+                    <i class="fa-solid fa-arrow-right-from-bracket"></i> تسجيل الخروج من الحساب
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer-actions profile-sticky-footer" id="custModalFooter">
+            <button type="button" id="saveCustomizeBtn" class="btn-primary btn-full"><i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="quickUserModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md profile-luxury-card">
+        <div id="quickUserBody" class="profile-card-shell"></div>
+      </div>
+    </div>
+
+    <div id="giftModal" class="modal-backdrop modal-sheet hidden">
+      <div class="modal-card modal-card-md">
+        <div class="sheet-handle-pill" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-gift"></i> إرسال هدية إلى <span id="giftTargetName">العضو</span></h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="giftModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div class="modal-body">
+          <div class="gift-balance-bar">
+            <span>رصيد الروبي: <strong id="giftModalCoins">0</strong> <i class="fa-solid fa-gem" style="color:#e11d48;"></i></span>
+            <span class="muted">يستلم العضو مكافأة فورية + إعلان في الغرفة</span>
+          </div>
+          <div id="giftCatalogGrid" class="gift-catalog-grid"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="newsModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md">
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-newspaper"></i> أخبار وإعلانات الموقع</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="newsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div class="modal-body">
+          <div id="newsPublishBar" class="news-publish-bar hidden">
+            <button type="button" id="toggleNewsComposerBtn" class="btn-primary btn-sm"><i class="fa-solid fa-plus"></i> نشر خبر جديد</button>
+          </div>
+          <div id="newsComposerForm" class="news-composer hidden">
+            <input type="text" id="newsTitleInput" placeholder="عنوان الخبر..." maxlength="120" />
+            <textarea id="newsContentInput" rows="3" placeholder="تفاصيل الخبر أو الإعلان..." maxlength="2000"></textarea>
+            <div class="inline-row">
+              <input type="file" id="newsImageFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" />
+              <input type="text" id="newsImageUrl" placeholder="أو رابط صورة الخبر (اختياري)" />
+            </div>
+            <button type="button" id="submitNewsBtn" class="btn-primary"><i class="fa-solid fa-rocket"></i> نشر الخبر للجميع</button>
+          </div>
+          <div id="newsFeedList" class="news-feed-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="leaderboardsModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md">
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-trophy"></i> المتصدرون والتفاعل المباشر</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="leaderboardsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div class="cust-tabs-nav">
+          <button type="button" class="lb-tab active" data-lb-tab="rich"><i class="fa-solid fa-coins"></i> الأثرياء</button>
+          <button type="button" class="lb-tab" data-lb-tab="activeMembers"><i class="fa-solid fa-fire"></i> تفاعل الأعضاء</button>
+          <button type="button" class="lb-tab" data-lb-tab="activeRooms"><i class="fa-solid fa-door-open"></i> تفاعل الغرف</button>
+          <button type="button" class="lb-tab" data-lb-tab="adminActivity"><i class="fa-solid fa-shield-halved"></i> تفاعل الإدارة</button>
+          <button type="button" class="lb-tab" data-lb-tab="quizLeaders"><i class="fa-solid fa-award"></i> نقاط المسابقات</button>
+          <button type="button" class="lb-tab" data-lb-tab="vips"><i class="fa-solid fa-crown"></i> الكبار</button>
+          <button type="button" class="lb-tab" data-lb-tab="families"><i class="fa-solid fa-people-group"></i> العائلات</button>
+        </div>
+        <div id="leaderboardsBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="socialModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md">
+        <div class="modal-header">
+          <h3 id="socialModalTitle">الإشعارات والتواصل</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="socialModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div id="socialModalBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="roomsModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md">
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-door-open"></i> غرف الدردشة المتاحة</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="roomsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div id="roomsModalBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="storeModal" class="modal-backdrop modal-slideover hidden">
+      <div class="modal-card modal-card-md store-pro-modal-card">
+        <div class="store-blue-hero">
+          <div class="store-blue-hero-top">
+            <div class="store-blue-hero-title">
+              <span class="store-hero-icon"><i class="fa-solid fa-crown"></i></span>
+              <div>
+                <h3>متجر الإطارات</h3>
+                <p>إطارات متحركة حصرية • شارات VIP • لمعات وزينة الأسماء</p>
+              </div>
+            </div>
+            <button type="button" class="modal-close store-hero-close rtl-back-btn" data-close-modal="storeModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="store-blue-hero-balance">
+            <span class="store-ruby-hero-pill"><i class="fa-solid fa-gem"></i> رصيدك: <strong id="storeHeroRubyCount">0</strong> روبي</span>
+            <button type="button" id="storeHeroCustShortcutBtn" class="store-hero-style-btn"><i class="fa-solid fa-palette"></i> خطي ولوني</button>
+          </div>
+        </div>
+        <div class="store-tabs-shell" id="storeTabsBar">
+          <div class="store-primary-tabs">
+            <button type="button" class="store-primary-tab store-tab" data-store-tab="my_frames"><i class="fa-solid fa-box-open"></i> إطاراتي</button>
+            <button type="button" class="store-primary-tab store-tab active" data-store-tab="store"><i class="fa-solid fa-store"></i> المتجر</button>
+          </div>
+          <div class="store-secondary-tabs">
+            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="ranks"><i class="fa-solid fa-medal"></i> الرتب</button>
+            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="shines"><i class="fa-solid fa-wand-magic-sparkles"></i> اللمعات</button>
+            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="nameplates"><i class="fa-solid fa-id-badge"></i> أشرطة</button>
+            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="backgrounds"><i class="fa-solid fa-sparkles"></i> خلفيات</button>
+            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="badges"><i class="fa-solid fa-shield-halved"></i> أجنحة</button>
+          </div>
+        </div>
+        <div id="storeModalBody" class="modal-body store-modal-body"></div>
+      </div>
+    </div>
+
+    <div id="downloadAppModal" class="modal-backdrop modal-sheet hidden">
+      <div class="modal-card modal-card-sm">
+        <div class="sheet-handle-pill" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-mobile-screen-button"></i> حمل التطبيق على جهازك</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="downloadAppModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div id="downloadAppBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="rankPickerModal" class="modal-backdrop modal-sheet hidden">
+      <div class="modal-card modal-card-sm">
+        <div class="sheet-handle-pill" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-award"></i> رفع أو تنزيل رتبة: <span id="rankPickerTargetName">العضو</span></h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="rankPickerModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div id="rankPickerBody" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="roomSettingsModal" class="modal-backdrop modal-sheet hidden">
+      <div class="modal-card modal-card-md">
+        <div class="sheet-handle-pill" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h3><i class="fa-solid fa-sliders"></i> إعدادات الغرفة والخلفية</h3>
+          <button type="button" class="modal-close rtl-back-btn" data-close-modal="roomSettingsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+        </div>
+        <div class="modal-body">
+          <div class="room-wp-preview-card">
+            <img id="rmSettingsWpPreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="معاينة خلفية الغرفة" loading="lazy" decoding="async" class="hidden" />
+            <div id="rmSettingsWpPlaceholder" class="room-wp-placeholder">
+              <i class="fa-regular fa-image"></i>
+              <span>لا توجد صورة خلفية مخصصة للغرفة حالياً</span>
+            </div>
+          </div>
+          <div class="inline-row" style="flex-wrap:wrap;gap:8px;">
+            <input type="file" id="rmSettingsWpFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" class="hidden" />
+            <button type="button" id="rmSettingsWpUploadBtn" class="btn-primary btn-sm" style="flex:1;">
+              <i class="fa-solid fa-cloud-arrow-up"></i> رفع خلفية (صورة أو GIF)
+            </button>
+            <button type="button" id="rmSettingsWpClearBtn" class="btn-danger btn-sm">
+              <i class="fa-solid fa-trash-can"></i> إزالة الخلفية
+            </button>
+          </div>
+          <div class="form-grid-2" id="rmSettingsIdentityGrid">
+            <div id="rmSettingsNameWrap">
+              <label>اسم الغرفة</label>
+              <input type="text" id="rmSettingsName" maxlength="60" />
+            </div>
+            <div id="rmSettingsDescWrap">
+              <label>وصف الغرفة</label>
+              <input type="text" id="rmSettingsDesc" maxlength="120" />
+            </div>
+            <div>
+              <label>لون ونمط الغرفة</label>
+              <select id="rmSettingsTheme">
+                <option value="classic_light">كلاسيكي فاتح (#f8fafc)</option>
+                <option value="warm_peach">خوخ دافئ</option>
+                <option value="sunset_rose">وردي غروب</option>
+                <option value="sky_breeze">سماوي نقي</option>
+                <option value="royal_night">ليلي ملكي</option>
+              </select>
+            </div>
+            <div>
+              <label>رسالة الموضوع / الترحيب</label>
+              <input type="text" id="rmSettingsWelcome" maxlength="200" placeholder="تظهر في شريط الموضوع..." />
+            </div>
+          </div>
+          <div id="rmSettingsPassGroup">
+            <label>كلمة مرور الغرفة (اتركها فارغة لإبقاء الحالي، أو اكتب كلمة جديدة)</label>
+            <input type="text" id="rmSettingsPass" maxlength="50" placeholder="اختياري..." />
+          </div>
+          <label class="switch-label" id="rmSettingsMicsWrap">
+            <input type="checkbox" id="rmSettingsMicsEnabled" checked />
+            <span><i class="fa-solid fa-microphone"></i> تفعيل المايكات الصوتية في الغرفة</span>
+          </label>
+          <input type="hidden" id="rmSettingsWpUrl" value="" />
+          <div class="inline-row" style="gap:8px;margin-top:4px;flex-wrap:wrap;">
+            <button type="button" id="rmSettingsSaveBtn" class="btn-primary" style="flex:1;"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الغرفة وتطبيقها</button>
+            <button type="button" id="rmSettingsAdvancedBtn" class="btn-secondary btn-sm hidden"><i class="fa-solid fa-gears"></i> إدارة متقدمة</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gbPopupTitle">
+      <div id="globalBroadcastPopupCard" class="broadcast-popup-card broadcast-style-gold_3d">
+        <div class="broadcast-popup-glow" aria-hidden="true"></div>
+        <div class="broadcast-popup-header">
+          <div class="broadcast-popup-badge"><i class="fa-solid fa-bullhorn"></i> إعلان إداري عاجل</div>
+          <button type="button" id="gbPopupCloseX" class="broadcast-popup-x" title="إغلاق" aria-label="إغلاق">✕</button>
+        </div>
+        <h2 id="gbPopupTitle" class="broadcast-popup-title">إعلان عام</h2>
+        <div id="gbPopupContent" class="broadcast-popup-content"></div>
+        <div class="broadcast-popup-meta">
+          <span id="gbPopupSender"><i class="fa-solid fa-crown"></i> الإدارة العليا</span>
+          <span id="gbPopupTime">الآن</span>
+        </div>
+        <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
+          <i class="fa-solid fa-check"></i> إغلاق
+        </button>
+      </div>
+    </div>
+
+    <div id="modReasonModal" class="mod-reason-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modReasonTitle">
+      <div class="mod-reason-card">
+        <div class="mod-reason-head">
+          <div class="mod-reason-title-wrap">
+            <span id="modReasonIcon" class="mod-reason-icon"><i class="fa-solid fa-shield-halved"></i></span>
+            <h3 id="modReasonTitle">إجراء إداري</h3>
+          </div>
+          <button type="button" id="modReasonCloseX" class="mod-reason-close-btn" title="إغلاق" aria-label="إغلاق">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div id="modReasonTargetBox" class="mod-reason-target hidden"></div>
+        <div id="modReasonDurationWrap" class="mod-reason-field hidden">
+          <label for="modReasonDurationSelect"><i class="fa-regular fa-clock"></i> مدة الكتم</label>
+          <select id="modReasonDurationSelect">
+            <option value="5">5 دقائق</option>
+            <option value="10">10 دقائق</option>
+            <option value="15" selected>15 دقيقة</option>
+            <option value="30">30 دقيقة</option>
+            <option value="60">ساعة واحدة (60 دقيقة)</option>
+            <option value="180">3 ساعات</option>
+            <option value="1440">24 ساعة</option>
+          </select>
+        </div>
+        <div id="modReasonBanTypeWrap" class="mod-reason-field hidden">
+          <label for="modReasonBanTypeSelect"><i class="fa-solid fa-ban"></i> نوع الحظر الذكي</label>
+          <select id="modReasonBanTypeSelect">
+            <option value="device" selected>حظر الحساب + الجهاز والمتصفح (Smart Ban - موصى به)</option>
+            <option value="account">حظر الحساب فقط</option>
+            <option value="xban">إكس باند شامل (الحساب + الجهاز + IP)</option>
+          </select>
+        </div>
+        <div class="mod-reason-field">
+          <label for="modReasonInput"><i class="fa-solid fa-pen-to-square"></i> السبب (اختياري — يظهر في السجل والتنبيهات)</label>
+          <div id="modReasonPresets" class="mod-reason-presets">
+            <button type="button" class="mod-reason-preset-chip" data-reason="إزعاج وتكرار غير مرغوب">إزعاج وتكرار</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="إساءة أو ألفاظ مخالفة">إساءة وألفاظ</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="نشر روابط أو إعلانات">روابط وإعلانات</button>
+            <button type="button" class="mod-reason-preset-chip" data-reason="مخالفة قوانين الغرفة">مخالفة القوانين</button>
+          </div>
+          <textarea id="modReasonInput" rows="2" maxlength="240" placeholder="اكتب سبب الإجراء الإداري هنا..."></textarea>
+        </div>
+        <div class="mod-reason-actions">
+          <button type="button" id="modReasonConfirmBtn" class="mod-reason-confirm-btn">تأكيد التنفيذ</button>
+          <button type="button" id="modReasonCancelBtn" class="mod-reason-cancel-btn">إلغاء</button>
         </div>
       </div>
     </div>
@@ -165,11 +1271,13 @@
       </div>
     </div>
 
-    <div id="appShellHost" class="hidden"></div>
-
     <div id="toastContainer" class="toast-container"></div>
     <div id="pmCompactToastContainer" class="pm-compact-toast-wrap" aria-live="polite"></div>
 
-    <script src="/auth-boot.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/media-resizer.js"></script>
+    <script src="/firebase-client.js"></script>
+    <script src="/app.js"></script>
   </body>
 </html>
