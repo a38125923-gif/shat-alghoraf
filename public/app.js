@@ -27,13 +27,6 @@
   }
 
   try {
-    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        regs.forEach((reg) => {
-          reg.unregister().catch(() => {});
-        });
-      }).catch(() => {});
-    }
     if (window.caches && typeof window.caches.keys === 'function') {
       window.caches.keys().then((keys) => {
         keys.forEach((k) => {
@@ -41,8 +34,13 @@
         });
       }).catch(() => {});
     }
+    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+      const registerPwaSw = () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+      if (document.readyState === 'complete') registerPwaSw();
+      else window.addEventListener('load', registerPwaSw, { once: true });
+    }
   } catch {
-    // ignore cleanup errors
+    // ignore service worker registration errors
   }
 
 
@@ -8251,6 +8249,37 @@
     });
   }
 
+  async function triggerAppInstallPrompt({ fallbackToModal = true } = {}) {
+    if (state.deferredInstallPrompt) {
+      const promptEv = state.deferredInstallPrompt;
+      state.deferredInstallPrompt = null;
+      try {
+        await promptEv.prompt();
+        const choice = await promptEv.userChoice.catch(() => ({ outcome: 'dismissed' }));
+        if (choice?.outcome === 'accepted') {
+          showToast('تم تثبيت تطبيق شات العرب الاصيل بنجاح!');
+          closeModal('downloadAppModal');
+          return true;
+        }
+        return false;
+      } catch {
+        // fallback below if browser rejects prompt
+      }
+    }
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
+    if (isStandalone) {
+      showToast('التطبيق مثبّت ومفتوح بالفعل.');
+      closeModal('downloadAppModal');
+      return true;
+    }
+    if (fallbackToModal) {
+      openDownloadAppModal();
+    } else {
+      showToast('لتثبيت التطبيق من متصفحك الحالي اختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية" من قائمة المتصفح.');
+    }
+    return false;
+  }
+
   function openDownloadAppModal() {
     const body = $('downloadAppBody');
     if (!body) return;
@@ -8261,24 +8290,8 @@
         </button>
       </div>
     `;
-    $('installPwaTriggerBtn')?.addEventListener('click', async () => {
-      if (state.deferredInstallPrompt) {
-        state.deferredInstallPrompt.prompt();
-        const choice = await state.deferredInstallPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
-        state.deferredInstallPrompt = null;
-        if (choice?.outcome === 'accepted') {
-          showToast('تم تثبيت التطبيق بنجاح!');
-          closeModal('downloadAppModal');
-        }
-        return;
-      }
-      const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
-      if (isStandalone) {
-        showToast('التطبيق مثبّت ومفتوح بالفعل.');
-        closeModal('downloadAppModal');
-        return;
-      }
-      showToast('لتثبيت التطبيق من متصفحك الحالي اختر "إضافة إلى الشاشة الرئيسية" من قائمة المتصفح.');
+    $('installPwaTriggerBtn')?.addEventListener('click', () => {
+      triggerAppInstallPrompt({ fallbackToModal: false });
     });
     openModal('downloadAppModal');
   }
@@ -10306,6 +10319,10 @@
       e.preventDefault();
       state.deferredInstallPrompt = e;
     });
+    window.addEventListener('appinstalled', () => {
+      state.deferredInstallPrompt = null;
+      closeModal('downloadAppModal');
+    });
 
     document.querySelectorAll('.drawer-item[data-drawer]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -10356,7 +10373,7 @@
         else if (action === 'report') openSocialModal('report');
         else if (action === 'quiz_points') openLeaderboardsModal('quizLeaders');
         else if (action === 'store') openStoreModal('store');
-        else if (action === 'download_app') openDownloadAppModal();
+        else if (action === 'download_app') triggerAppInstallPrompt({ fallbackToModal: true });
         else if (action === 'owner_suite') openAdminPanel('owner_suite');
         else if (action === 'admin') openAdminPanel('stats');
         else if (action === 'logout') logoutUser({ explicit: true });
