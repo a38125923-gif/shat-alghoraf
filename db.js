@@ -712,6 +712,17 @@ const DEFAULT_SITE_SETTINGS = {
   rank_price_premium: 1200,
   frame_price_overrides: {},
   ad_units: [],
+  sound_effects: {
+    room_msg: '',
+    mention: '',
+    pm: '',
+    admin_notice: '',
+    sanction: '',
+    news_wall: '',
+    notif: '',
+    quiz_win: ''
+  },
+  sound_default_volume: 8,
   updated_at: new Date().toISOString()
 };
 
@@ -4104,6 +4115,22 @@ function updateSiteSettings(patch = {}) {
       patch.feat_profile_visit_notif !== undefined
         ? (patch.feat_profile_visit_notif ? 1 : 0)
         : cur.feat_profile_visit_notif !== 0 ? 1 : 0,
+    sound_effects: (() => {
+      const soundKeys = ['room_msg', 'mention', 'pm', 'admin_notice', 'sanction', 'news_wall', 'notif', 'quiz_win'];
+      const curMap = cur.sound_effects && typeof cur.sound_effects === 'object' ? cur.sound_effects : {};
+      const patchMap = patch.sound_effects && typeof patch.sound_effects === 'object' ? patch.sound_effects : null;
+      const out = {};
+      for (const k of soundKeys) {
+        const rawVal = patchMap && patchMap[k] !== undefined ? patchMap[k] : curMap[k];
+        out[k] = rawVal ? sanitizeSafeUrl(rawVal, { maxLen: 400 }) : '';
+      }
+      return out;
+    })(),
+    sound_default_volume: (() => {
+      const rawV = patch.sound_default_volume !== undefined ? Number(patch.sound_default_volume) : Number(cur.sound_default_volume);
+      if (!Number.isFinite(rawV)) return 8;
+      return Math.max(0, Math.min(10, Math.round(rawV)));
+    })(),
     radio_stations:
       patch.radio_stations !== undefined
         ? (Array.isArray(patch.radio_stations) ? patch.radio_stations : [])
@@ -8055,7 +8082,7 @@ module.exports = {
     const cleanId = safeDocId(String(mediaId || ''));
     if (!cleanId || !dataBase64) return false;
     const rawB64 = String(dataBase64);
-    const allowedKinds = new Set(['avatar', 'cover', 'music', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
+    const allowedKinds = new Set(['avatar', 'cover', 'music', 'sound', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
     const safeKind = allowedKinds.has(String(kind)) ? String(kind) : 'avatar';
     const chunkSize = 750000;
     const fullRecord = {

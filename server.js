@@ -17,7 +17,7 @@ const TOKEN_SECRET =
   process.env.CHAT_TOKEN_SECRET || 'arabic-chat-super-secret-token-key-2026-v3';
 
 const UPLOAD_ROOT = path.join(__dirname, 'data', 'uploads');
-const UPLOAD_SUBDIRS = ['avatars', 'covers', 'images', 'audio', 'wallpapers', 'emojis', 'rank_icons', 'news', 'frames'];
+const UPLOAD_SUBDIRS = ['avatars', 'covers', 'images', 'audio', 'wallpapers', 'emojis', 'rank_icons', 'news', 'frames', 'sounds'];
 for (const sub of UPLOAD_SUBDIRS) {
   fs.mkdirSync(path.join(UPLOAD_ROOT, sub), { recursive: true });
 }
@@ -1432,6 +1432,7 @@ const uploadRankIcon = makeUploader('rank_icons', 'image/', 6 * 1024 * 1024);
 const uploadNewsImg = makeUploader('news', 'image/', 12 * 1024 * 1024);
 const uploadFrame = makeUploader('frames', 'image/', 12 * 1024 * 1024);
 const uploadProfileMusic = makeUploader('music', 'audio/', 2 * 1024 * 1024);
+const uploadSound = makeUploader('sounds', 'audio/', 220 * 1024);
 
 // ==========================================
 // REAL-TIME PRESENCE, SOCKET.IO & ROOM STATE MAPS
@@ -2387,8 +2388,16 @@ function emitMuteStateToUser(targetKey, roomId) {
   const effectiveRoom = (roomId && roomId !== '*') ? roomId : (live?.roomId || '*');
   const active = db.getActiveMute(targetKey, effectiveRoom);
   const payload = buildSanitizedMutePayload(active, effectiveRoom);
-  db.patchUserStateDoc(targetKey, { activeMute: payload });
+  const patch = { activeMute: payload };
+  if (payload && payload.muted) {
+    patch.lastSanctionAt = Date.now();
+    patch.lastSanctionKind = 'mute';
+  }
+  db.patchUserStateDoc(targetKey, patch);
   emitToUserKey(targetKey, 'mute_state', payload);
+  if (payload && payload.muted) {
+    emitToUserKey(targetKey, 'sanction_alert', { kind: 'mute', roomId: effectiveRoom, at: Date.now() });
+  }
 }
 
 function kickTargetFromPresence(targetKey, { reason = 'تم طردك من الغرفة', banned = false } = {}) {
@@ -3367,6 +3376,88 @@ app.delete('/api/profile/music', requireRegistered, async (req, res) => {
   return res.json({ ok: true, user: mapUserRow(updated) });
 });
 
+const ALLOWED_SOUND_EVENT_KEYS = new Set([
+  'room_msg',
+  'mention',
+  'pm',
+  'admin_notice',
+  'sanction',
+  'news_wall',
+  'notif',
+  'quiz_win'
+]);
+
+app.post('/api/upload/sound', requireOwner, (req, res, next) => {
+  return uploadSound.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: 'حجم النغمة يتجاوز الحد الأقصى المسموح (200 كيلوبايت) لضمان خفة الشات.' });
+      }
+      return res.status(400).json({ error: err.message || 'تعذر رفع ملف النغمة الصوتية.' });
+    }
+    return next();
+  });
+}, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
+  const soundKey = String(req.body?.soundKey || '').trim();
+  if (!ALLOWED_SOUND_EVENT_KEYS.has(soundKey)) {
+    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+    return res.status(400).json({ error: 'مفتاح النغمة غير صالح.' });
+  }
+  if ((req.file.size || 0) > 200 * 1024) {
+    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+    return res.status(400).json({ error: 'حجم النغمة يتجاوز الحد الأقصى (200 كيلوبايت) لضمان الحفظ في Firebase وسرعة الشات.' });
+  }
+  const binChk = await validateUploadedFileBinary(req.file, 'audio');
+  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+  if (!['.mp3', '.ogg', '.wav'].includes(String(binChk.ext || '').toLowerCase())) {
+    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+    return res.status(400).json({ error: 'يُسمح فقط برفع نغمات بصيغة MP3 أو OGG أو WAV.' });
+  }
+
+  const mime = String(binChk.mime || req.file.mimetype || 'audio/mpeg').toLowerCase();
+  const fallbackUrl = `/uploads/sounds/${req.file.filename}`;
+  let finalUrl = fallbackUrl;
+  let savedInFirebase = false;
+  try {
+    const buf = await fs.promises.readFile(req.file.path);
+    const mediaId = `sound_${soundKey}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const ok = await db.saveProfileMedia(mediaId, {
+      mimeType: mime,
+      dataBase64: buf.toString('base64'),
+      kind: 'sound',
+      userId: req.authUser.userId
+    });
+    if (ok) {
+      finalUrl = `/api/profile-media/${mediaId}`;
+      savedInFirebase = true;
+      fs.promises.unlink(req.file.path).catch(() => {});
+    }
+  } catch {
+    // fallback to disk url
+  }
+
+  const curEffects = db.getSiteSettings().sound_effects || {};
+  const prevUrl = String(curEffects[soundKey] || '');
+  if (prevUrl.startsWith('/api/profile-media/')) {
+    const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
+    if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
+  }
+
+  db.updateSiteSettings({ sound_effects: { ...curEffects, [soundKey]: finalUrl } });
+  const pubSettings = db.getPublicSiteSettings();
+  if (io) io.emit('settings', pubSettings);
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تحديث نغمة صوتية',
+    details: `${soundKey} (${Math.round((req.file.size || 0) / 1024)}KB)`
+  });
+  await db.flushWrites();
+  return res.json({ ok: true, soundKey, url: finalUrl, savedInFirebase, settings: pubSettings });
+});
+
 app.post('/api/upload/rank-icon', requirePanelAccess, uploadRankIcon.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق أيقونة رتبة.' });
   const binChk = await validateUploadedFileBinary(req.file, 'image');
@@ -4223,7 +4314,7 @@ app.post('/api/news', requireRegistered, async (req, res) => {
   if (result.error) return res.status(400).json({ error: result.error });
 
   if (io) {
-    io.emit('news_updated', { news: db.getAllNews(), latestNews: result.news });
+    io.emit('news_updated', { news: db.getAllNews(), latestNews: result.news, actorKey: fresh.key });
   }
   await db.flushWrites();
   return res.json({ news: result.news });
@@ -4233,7 +4324,7 @@ app.post('/api/news/:id/like', requireRegistered, async (req, res) => {
   const resLike = db.toggleNewsLike(req.params.id, req.authUser.key);
   if (!resLike) return res.status(404).json({ error: 'الخبر غير موجود.' });
   await db.flushWrites();
-  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: resLike.news });
+  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: resLike.news, actorKey: req.authUser.key });
   return res.json({ ok: true, liked: resLike.liked, item: resLike.news });
 });
 
@@ -4249,7 +4340,7 @@ app.post('/api/news/:id/comment', requireRegistered, async (req, res) => {
   });
   if (!updated) return res.status(404).json({ error: 'الخبر غير موجود.' });
   await db.flushWrites();
-  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: updated });
+  if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: updated, actorKey: req.authUser.key });
   return res.json({ ok: true, item: updated });
 });
 
@@ -4413,7 +4504,7 @@ app.post('/api/wall', requireRegistered, async (req, res) => {
     emitNotificationToUser(null, req.authUser.key, notif);
   }
   await db.flushWrites();
-  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts(), actorKey: req.authUser.key, eventType: 'post' });
   return res.json({ post });
 });
 
@@ -4421,7 +4512,7 @@ app.post('/api/wall/:id/like', requireAuth, async (req, res) => {
   const post = db.likeWallPost(req.params.id);
   if (!post) return res.status(404).json({ error: 'المنشور غير موجود.' });
   await db.flushWrites();
-  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts(), actorKey: req.authUser.key, eventType: 'like' });
   return res.json({ post });
 });
 
@@ -4430,7 +4521,7 @@ app.post('/api/wall/:id/react', requireAuth, async (req, res) => {
   const post = db.reactWallPost(req.params.id, type);
   if (!post) return res.status(404).json({ error: 'المنشور غير موجود.' });
   await db.flushWrites();
-  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts(), actorKey: req.authUser.key, eventType: 'react' });
   return res.json({ post });
 });
 
@@ -4461,7 +4552,7 @@ app.post('/api/wall/:id/comment', requireAuth, async (req, res) => {
     emitNotificationToUser(null, post.author_key, notif);
   }
   await db.flushWrites();
-  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts() });
+  if (io) io.emit('wall_updated', { post, wallPosts: db.getWallPosts(), actorKey: req.authUser.key, eventType: 'comment' });
   return res.json({ post });
 });
 
@@ -5895,7 +5986,7 @@ function pickNextNonRepeatingQuizQuestion(bot, bank) {
   return chosen;
 }
 
-function emitQuizBotMessage(roomId, content, textColor = '', nameBgColor = '') {
+function emitQuizBotMessage(roomId, content, textColor = '', nameBgColor = '', extra = {}) {
   const settings = db.getSiteSettings();
   const palette = getQuizStylePalette(settings.quiz_msg_style);
   db.addMessage({
@@ -5909,6 +6000,7 @@ function emitQuizBotMessage(roomId, content, textColor = '', nameBgColor = '') {
     isAdminNotice: true,
     quizStyle: palette.key,
     quizCardSize: ['small', 'medium', 'large'].includes(String(settings.quiz_card_size || '')) ? String(settings.quiz_card_size) : 'medium',
+    clientMsgId: extra.clientMsgId || '',
     msgType: 'text',
     content
   });
@@ -6308,8 +6400,18 @@ function checkQuizBotAnswer(entry, content) {
     entry.roomId,
     `🏆 أحسنت يا "${entry.name}"! الإجابة (${answerLabel}) صحيحة [${speedLabel}] وحصلت على +${earnedPoints} نقطة/روبي!${entry.userId ? '' : ' (سجّل لحفظ نقاطك)'}`,
     '#86efac',
-    '#14532d'
+    '#14532d',
+    { clientMsgId: `quiz_win:${entry.roomId}:${roundSeq}:${Date.now()}` }
   );
+  if (io) {
+    io.to(entry.roomId).emit('quiz_won', {
+      roomId: entry.roomId,
+      roundSeq,
+      winnerKey: entry.key,
+      winnerName: entry.name,
+      points: earnedPoints
+    });
+  }
   emitQuizBotState(entry.roomId);
   bot.nextTimer = setTimeout(() => {
     const latestBot = roomQuizBots.get(entry.roomId);
@@ -7305,6 +7407,10 @@ app.get('/api/owner/suite', requireOwner, (req, res) => {
     };
   }
 
+  if (want('sounds_manager')) {
+    out.soundEffects = settings.sound_effects || {};
+    out.soundDefaultVolume = Number(settings.sound_default_volume ?? 8);
+  }
   if (want('staff_activity')) out.staffActivity = db.getStaffActivityReport(onlinePresenceMap);
   if (want('scheduled_messages')) out.scheduledMessages = db.getScheduledMessages();
   if (want('owner_tools')) out.storageStatus = db.getStorageStatus();
@@ -7950,6 +8056,47 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: asMode === 'user' ? 'إرسال نيابة عن عضو' : 'إرسال باسم النظام', targetKey: roomId, details: clean.slice(0, 80) });
     await db.flushWrites();
     return res.json({ ok: true, msg });
+  }
+
+  if (action === 'sound_save_settings') {
+    const vol = Math.max(0, Math.min(10, Math.round(Number(req.body?.sound_default_volume ?? 8))));
+    db.updateSiteSettings({ sound_default_volume: vol });
+    const pubSettings = db.getPublicSiteSettings();
+    if (io) io.emit('settings', pubSettings);
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'تحديث مستوى صوت النغمات الافتراضي',
+      details: `${vol} / 10`
+    });
+    await db.flushWrites();
+    return res.json({ ok: true, settings: pubSettings });
+  }
+
+  if (action === 'sound_delete') {
+    const soundKey = String(req.body?.soundKey || '').trim();
+    if (!ALLOWED_SOUND_EVENT_KEYS.has(soundKey)) {
+      return res.status(400).json({ error: 'مفتاح النغمة غير صالح.' });
+    }
+    const curEffects = db.getSiteSettings().sound_effects || {};
+    const prevUrl = String(curEffects[soundKey] || '');
+    if (prevUrl.startsWith('/api/profile-media/')) {
+      const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
+      if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
+    }
+    db.updateSiteSettings({ sound_effects: { ...curEffects, [soundKey]: '' } });
+    const pubSettings = db.getPublicSiteSettings();
+    if (io) io.emit('settings', pubSettings);
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'حذف نغمة صوتية مخصصة',
+      details: soundKey
+    });
+    await db.flushWrites();
+    return res.json({ ok: true, soundKey, settings: pubSettings });
   }
 
   if (action === 'global_broadcast') {
@@ -9416,19 +9563,21 @@ async function processIncomingChatMessage(entry, payload = {}) {
       }
     }
     for (const tKey of mentionedKeys) {
+      const mentionPayload = {
+        fromKey: entry.key,
+        fromName: entry.name,
+        fromAvatar: entry.avatarUrl || '',
+        fromRole: entry.role || 'member',
+        roomId: targetRoomId,
+        msgId: msg.id,
+        mentionedUserId: tKey,
+        content: content.slice(0, 120)
+      };
       db.patchUserStateDoc(tKey, {
         lastMentionAt: Date.now(),
-        lastMentionData: {
-          fromKey: entry.key,
-          fromName: entry.name,
-          fromAvatar: entry.avatarUrl || '',
-          fromRole: entry.role || 'member',
-          roomId: targetRoomId,
-          msgId: msg.id,
-          mentionedUserId: tKey,
-          content: content.slice(0, 120)
-        }
+        lastMentionData: mentionPayload
       });
+      emitToUserKey(tKey, 'mention_alert', mentionPayload);
     }
   }
 
@@ -10222,7 +10371,8 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
   });
   emitRoomNoticeMessage(
     roomId,
-    `🚪 قام "${entry.name}" بطرد "${check.info.targetName}" من الغرفة${cleanReason ? ` — السبب: ${cleanReason}` : ''}`
+    `🚪 قام "${entry.name}" بطرد "${check.info.targetName}" من الغرفة${cleanReason ? ` — السبب: ${cleanReason}` : ''}`,
+    { clientMsgId: `sanction:kick:${targetKey}:${Date.now()}` }
   );
   await db.flushWrites();
   emitAdminSyncEvent('kicked', { targetKey, roomId });
@@ -10301,7 +10451,11 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
       });
     }
   }
-  emitRoomNoticeMessage(roomId, `🚫 قام "${entry.name}" بحظر "${check.info.targetName}" من الغرفة.`);
+  emitRoomNoticeMessage(
+    roomId,
+    `🚫 قام "${entry.name}" بحظر "${check.info.targetName}" من الغرفة.`,
+    { clientMsgId: `sanction:room_ban:${targetKey}:${Date.now()}` }
+  );
   await db.flushWrites();
   emitAdminSyncEvent('room_banned', { targetKey, roomId });
   return res.json({ ok: true, roomBans: db.getRoomBans(roomId) });

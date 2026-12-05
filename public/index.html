@@ -994,6 +994,18 @@
                     <input type="checkbox" id="custMuteSoundsToggle" />
                     <span><i class="fa-solid fa-volume-xmark"></i> كتم أصوات التنبيهات والرسائل الواردة</span>
                   </label>
+                  <div class="cust-volume-ctrl-box" style="display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.2);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <label for="custSoundVolumeRange" style="font-size:12px;color:#e2e8f0;font-weight:700;display:flex;align-items:center;gap:6px;margin:0;">
+                        <i class="fa-solid fa-volume-high" style="color:#fbbf24;"></i> مستوى صوت النغمات (0 صامت – 10 أعلى صوت)
+                      </label>
+                      <span id="custSoundVolumeVal" style="font-size:11.5px;font-weight:800;color:#fde68a;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.3);padding:2px 9px;border-radius:999px;">8 / 10</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <input type="range" id="custSoundVolumeRange" min="0" max="10" step="1" value="8" style="flex:1;accent-color:#fbbf24;" aria-label="مستوى صوت النغمات" />
+                      <button type="button" id="custSoundVolumeTestBtn" class="btn-secondary btn-xs" title="تجربة مستوى الصوت"><i class="fa-solid fa-play"></i> تجربة</button>
+                    </div>
+                  </div>
                   <div class="inline-row" style="justify-content:space-between;gap:8px;">
                     <span style="font-size:12px;color:#cbd5e1;"><i class="fa-solid fa-bell"></i> إشعارات المتصفح عند تصغير النافذة (Web Push)</span>
                     <button type="button" id="custEnableWebPushBtn" class="btn-secondary btn-xs">تفعيل الإشعارات</button>

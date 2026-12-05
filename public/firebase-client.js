@@ -41,7 +41,9 @@
     lastWarningAt: 0,
     lastKickedAt: 0,
     lastForcedNameAt: 0,
-    lastAvatarClearedAt: 0
+    lastAvatarClearedAt: 0,
+    lastMentionAt: 0,
+    lastSanctionAt: 0
   };
 
   function getClientTokensForSocket() {
@@ -256,6 +258,24 @@
     if (Number(st.avatarClearedAt) > session.lastAvatarClearedAt) {
       session.lastAvatarClearedAt = Number(st.avatarClearedAt);
       if (typeof cb.onSessionPatch === 'function') cb.onSessionPatch({ avatarUrl: '' });
+    }
+
+    const mentionAtNum = Number(st.lastMentionAt) || 0;
+    if (mentionAtNum > session.lastMentionAt) {
+      const isInitialOld = session.lastMentionAt === 0 && mentionAtNum < (session.startedAt || 0) - 2000;
+      session.lastMentionAt = mentionAtNum;
+      if (!isInitialOld && typeof cb.onMentionAlert === 'function') {
+        cb.onMentionAlert(st.lastMentionData || {});
+      }
+    }
+
+    const sanctionAtNum = Number(st.lastSanctionAt) || 0;
+    if (sanctionAtNum > session.lastSanctionAt) {
+      const isInitialOld = session.lastSanctionAt === 0 && sanctionAtNum < (session.startedAt || 0) - 2000;
+      session.lastSanctionAt = sanctionAtNum;
+      if (!isInitialOld && typeof cb.onSanctionAlert === 'function') {
+        cb.onSanctionAlert({ kind: st.lastSanctionKind || 'mute', at: sanctionAtNum });
+      }
     }
 
     if (typeof st.isStealth === 'boolean' || typeof st.isHidden === 'boolean') {
@@ -823,6 +843,21 @@
     sock.on('forced_room_move', (payload) => {
       if (!session.active || !payload?.roomId) return;
       session.callbacks?.onForcedRoomMove?.(payload.roomId);
+    });
+
+    sock.on('mention_alert', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onMentionAlert?.(payload || {});
+    });
+
+    sock.on('sanction_alert', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onSanctionAlert?.(payload || {});
+    });
+
+    sock.on('quiz_won', (payload) => {
+      if (!session.active) return;
+      session.callbacks?.onQuizWon?.(payload || {});
     });
 
     sock.on('ranks', (ranks) => {

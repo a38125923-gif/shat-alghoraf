@@ -6,6 +6,7 @@
   const REF_KEY = 'arabic_chat_ref_v1';
   const GUEST_PROFILE_KEY = 'arabic_chat_guest_profile_v1';
   const SOUND_MUTE_KEY = 'arabic_chat_sound_muted';
+  const SOUND_VOL_KEY = 'arabic_chat_sound_volume_v1';
   const FINGERPRINT_KEY = 'arabic_chat_fp_v1';
   const USER_CACHE_KEY = 'arabic_chat_user_cache_v1';
   const MIRROR_CACHE_KEY = 'arabic_chat_mirror_v1';
@@ -612,7 +613,16 @@
     editingQuizQuestionId: null,
     lastRoomMsgTs: 0,
     wasDisconnected: false,
-    soundMuted: localStorage.getItem(SOUND_MUTE_KEY) === '1',
+    soundMuted: localStorage.getItem(SOUND_MUTE_KEY) === '1' || localStorage.getItem(SOUND_VOL_KEY) === '0',
+    soundVolume: (() => {
+      if (localStorage.getItem(SOUND_MUTE_KEY) === '1') return 0;
+      const rawVol = localStorage.getItem(SOUND_VOL_KEY);
+      if (rawVol !== null && rawVol !== '') {
+        const n = Math.round(Number(rawVol));
+        if (Number.isFinite(n)) return Math.max(0, Math.min(10, n));
+      }
+      return 8;
+    })(),
     profileAudioEl: null,
     profileSynthTimer: null,
     activeMusicRef: '',
@@ -771,41 +781,285 @@
     }
   }
 
-  function playNotificationChime(kind = 'notif') {
-    if (state.soundMuted || localStorage.getItem(SOUND_MUTE_KEY) === '1') return;
+  let sharedSoundAudioCtx = null;
+  const soundBufferCache = new Map(); // url -> { status: 'loading'|'ready'|'error', buffer: AudioBuffer|null, promise: Promise<void>|null }
+  const htmlAudioPool = new Map(); // url -> HTMLAudioElement
+  const recentSoundDedupMap = new Map(); // dedupKey -> ts
+  const lastSoundKindAt = new Map(); // kind -> ts
+
+  function ensureSharedSoundContext() {
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!AudioCtx) return null;
+      if (!sharedSoundAudioCtx || sharedSoundAudioCtx.state === 'closed') {
+        sharedSoundAudioCtx = new AudioCtx();
+      }
+      return sharedSoundAudioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  function unlockSharedSoundContext() {
+    const ctx = ensureSharedSoundContext();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock error
+    }
+  }
+
+  function preloadCustomSoundUrl(rawUrl) {
+    const url = String(rawUrl || '').trim();
+    if (!url) return;
+    if (!htmlAudioPool.has(url)) {
+      try {
+        const a = new Audio();
+        a.preload = 'auto';
+        a.src = url;
+        htmlAudioPool.set(url, a);
+      } catch {
+        // ignore HTMLAudioElement creation failure
+      }
+    }
+    const existing = soundBufferCache.get(url);
+    if (existing && (existing.status === 'ready' || existing.status === 'loading')) return;
+    const ctx = ensureSharedSoundContext();
+    if (!ctx || typeof fetch !== 'function') return;
+    const rec = { status: 'loading', buffer: null, promise: null };
+    rec.promise = fetch(url, { cache: 'force-cache' })
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('HTTP ' + res.status))))
+      .then((arrBuf) => ctx.decodeAudioData(arrBuf))
+      .then((decoded) => {
+        rec.status = 'ready';
+        rec.buffer = decoded;
+      })
+      .catch(() => {
+        rec.status = 'error';
+      });
+    soundBufferCache.set(url, rec);
+  }
+
+  function preloadCustomSounds(effectsObj) {
+    if (!effectsObj || typeof effectsObj !== 'object') return;
+    const activeUrls = new Set();
+    for (const val of Object.values(effectsObj)) {
+      const u = String(val || '').trim();
+      if (u) {
+        activeUrls.add(u);
+        preloadCustomSoundUrl(u);
+      }
+    }
+    for (const oldUrl of [...soundBufferCache.keys()]) {
+      if (!activeUrls.has(oldUrl)) soundBufferCache.delete(oldUrl);
+    }
+    for (const oldUrl of [...htmlAudioPool.keys()]) {
+      if (!activeUrls.has(oldUrl)) htmlAudioPool.delete(oldUrl);
+    }
+  }
+
+  function readEffectiveSoundVolume(opts = {}) {
+    if (opts.overrideVolume !== undefined && opts.overrideVolume !== null) {
+      return Math.max(0, Math.min(10, Math.round(Number(opts.overrideVolume) || 0)));
+    }
+    if (!opts.ignoreMute && (state.soundMuted || localStorage.getItem(SOUND_MUTE_KEY) === '1')) {
+      return 0;
+    }
+    const storedVol = localStorage.getItem(SOUND_VOL_KEY);
+    if (storedVol !== null && storedVol !== '') {
+      const n = Math.round(Number(storedVol));
+      if (Number.isFinite(n)) return Math.max(0, Math.min(10, n));
+    }
+    if (Number.isFinite(Number(state.settings?.sound_default_volume))) {
+      return Math.max(0, Math.min(10, Math.round(Number(state.settings.sound_default_volume))));
+    }
+    return Math.max(0, Math.min(10, Math.round(Number(state.soundVolume ?? 8))));
+  }
+
+  function syncMemberSoundVolumeUI() {
+    const vol = state.soundMuted ? 0 : Math.max(0, Math.min(10, Math.round(Number(state.soundVolume ?? 8))));
+    if ($('custMuteSoundsToggle')) {
+      $('custMuteSoundsToggle').checked = Boolean(state.soundMuted || vol === 0);
+    }
+    if ($('custSoundVolumeRange')) {
+      $('custSoundVolumeRange').value = String(vol);
+    }
+    if ($('custSoundVolumeVal')) {
+      $('custSoundVolumeVal').textContent = vol === 0 ? 'صامت (0)' : `${vol} / 10`;
+    }
+  }
+
+  function setMemberSoundVolume(vol, opts = {}) {
+    const clamped = Math.max(0, Math.min(10, Math.round(Number(vol) || 0)));
+    state.soundVolume = clamped;
+    state.soundMuted = clamped === 0;
+    if (opts.persist !== false) {
+      localStorage.setItem(SOUND_VOL_KEY, String(clamped));
+      localStorage.setItem(SOUND_MUTE_KEY, clamped === 0 ? '1' : '0');
+    }
+    syncMemberSoundVolumeUI();
+    if (opts.showToastMsg) {
+      showToast(clamped === 0 ? 'تم كتم أصوات التنبيهات (0).' : `تم ضبط مستوى الصوت على ${clamped} / 10.`);
+    }
+  }
+
+  function playSynthNotificationTone(kind, volLevel) {
+    try {
+      const ctx = ensureSharedSoundContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const now = ctx.currentTime;
+      const gainScalar = Math.min(1, Math.pow(volLevel / 10, 1.35));
+      const peak = Math.max(0.015, gainScalar * (kind === 'mention' || kind === 'sanction' || kind === 'quiz_win' ? 0.22 : 0.16));
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = kind === 'gift' ? 'triangle' : 'sine';
+      let duration = 0.34;
+
       if (kind === 'gift') {
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(523.25, now);
         osc.frequency.setValueAtTime(659.25, now + 0.09);
         osc.frequency.setValueAtTime(783.99, now + 0.18);
-      } else if (kind === 'broadcast') {
+        duration = 0.38;
+      } else if (kind === 'admin_notice' || kind === 'broadcast') {
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(587.33, now);
         osc.frequency.setValueAtTime(739.99, now + 0.11);
         osc.frequency.setValueAtTime(880.0, now + 0.22);
+        duration = 0.44;
       } else if (kind === 'mention') {
+        osc.type = 'sine';
         osc.frequency.setValueAtTime(783.99, now);
-        osc.frequency.setValueAtTime(1046.5, now + 0.09);
+        osc.frequency.setValueAtTime(1046.5, now + 0.08);
+        osc.frequency.setValueAtTime(1174.66, now + 0.16);
+        duration = 0.36;
+      } else if (kind === 'pm') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(659.25, now);
+        osc.frequency.setValueAtTime(880.0, now + 0.09);
+        duration = 0.32;
+      } else if (kind === 'room_msg') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(680, now + 0.09);
+        duration = 0.18;
+      } else if (kind === 'sanction') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(349.23, now);
+        osc.frequency.setValueAtTime(261.63, now + 0.12);
+        osc.frequency.setValueAtTime(196.0, now + 0.24);
+        duration = 0.45;
+      } else if (kind === 'news_wall') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(698.46, now);
+        osc.frequency.setValueAtTime(932.33, now + 0.1);
+        duration = 0.32;
+      } else if (kind === 'quiz_win') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(659.25, now + 0.08);
+        osc.frequency.setValueAtTime(783.99, now + 0.16);
+        osc.frequency.setValueAtTime(1046.5, now + 0.24);
+        duration = 0.46;
       } else {
+        osc.type = 'sine';
         osc.frequency.setValueAtTime(660, now);
         osc.frequency.setValueAtTime(880, now + 0.08);
+        duration = 0.32;
       }
-      gain.gain.setValueAtTime(kind === 'mention' ? 0.09 : 0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+      gain.gain.setValueAtTime(peak, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
-      osc.stop(now + 0.37);
-      setTimeout(() => ctx.close().catch(() => {}), 500);
+      osc.stop(now + duration + 0.02);
     } catch {
       // ignore audio context block
     }
+  }
+
+  function playNotificationChime(rawKind = 'notif', opts = {}) {
+    const kind = rawKind === 'broadcast' ? 'admin_notice' : String(rawKind || 'notif');
+    const volLevel = readEffectiveSoundVolume(opts);
+    if (volLevel <= 0) return;
+
+    const nowMs = Date.now();
+    if (opts.dedupKey) {
+      const dk = String(opts.dedupKey);
+      const prevTs = recentSoundDedupMap.get(dk) || 0;
+      if (nowMs - prevTs < 4000) return;
+      recentSoundDedupMap.set(dk, nowMs);
+      if (recentSoundDedupMap.size > 150) {
+        for (const [k, t] of recentSoundDedupMap.entries()) {
+          if (nowMs - t > 10000) recentSoundDedupMap.delete(k);
+        }
+      }
+    }
+
+    if (!opts.ignoreMute) {
+      const cooldown = kind === 'room_msg' ? 280 : 180;
+      const lastKindTs = lastSoundKindAt.get(kind) || 0;
+      if (nowMs - lastKindTs < cooldown) return;
+      lastSoundKindAt.set(kind, nowMs);
+    }
+
+    const customUrl = opts.overrideUrl !== undefined
+      ? String(opts.overrideUrl || '').trim()
+      : String(state.settings?.sound_effects?.[kind] || '').trim();
+
+    if (customUrl) {
+      const gainScalar = Math.min(1, Math.pow(volLevel / 10, 1.35));
+      const ctx = ensureSharedSoundContext();
+      const cached = soundBufferCache.get(customUrl);
+      if (ctx && cached?.status === 'ready' && cached.buffer) {
+        try {
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          const src = ctx.createBufferSource();
+          src.buffer = cached.buffer;
+          const gainNode = ctx.createGain();
+          gainNode.gain.setValueAtTime(gainScalar, ctx.currentTime);
+          src.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          src.start(0);
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      preloadCustomSoundUrl(customUrl);
+      try {
+        let aud = htmlAudioPool.get(customUrl);
+        if (!aud) {
+          aud = new Audio(customUrl);
+          aud.preload = 'auto';
+          htmlAudioPool.set(customUrl, aud);
+        }
+        aud.volume = gainScalar;
+        try { aud.currentTime = 0; } catch {}
+        const pr = aud.play();
+        if (pr && typeof pr.catch === 'function') {
+          pr.catch(() => playSynthNotificationTone(kind, volLevel));
+        }
+        return;
+      } catch {
+        // fallback to synth below
+      }
+    }
+
+    playSynthNotificationTone(kind, volLevel);
   }
 
   function syncMusicButtonIcons(playingRef = '') {
@@ -1062,6 +1316,8 @@
       err.bannedBy = data.bannedBy || '';
       err.banReason = data.reason || '';
       err.banType = data.banType || '';
+      err.autoMuted = Boolean(data.autoMuted);
+      err.muteMins = Number(data.muteMins || 0);
       if (err.banned) {
         showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
       }
@@ -1118,6 +1374,7 @@
   }
 
   function updateMutedStateUI(muteObj) {
+    const wasMuted = Boolean(state.activeMute?.muted && Number(state.activeMute?.expiresAtMs) > Date.now());
     if (state.muteTimer) {
       clearInterval(state.muteTimer);
       state.muteTimer = null;
@@ -1131,6 +1388,9 @@
       return;
     }
     state.activeMute = { ...muteObj, muted: true, expiresAtMs };
+    if (!wasMuted && Date.now() - PAGE_BOOT_TS > 2500) {
+      playNotificationChime('sanction', { dedupKey: `sanction_mute:${expiresAtMs}` });
+    }
     if (state.localStream || (state.micPeers && state.micPeers.size)) {
       stopLocalMicStream();
       closeAllMicPeers();
@@ -2466,6 +2726,15 @@
     if (s.font_size) root.setProperty('--chat-font-size', `${s.font_size}px`);
     const emojiPx = Math.max(24, Math.min(120, Math.round(Number(s.chat_emoji_size) || 28)));
     root.setProperty('--chat-emoji-size', `${emojiPx}px`);
+    if (s.sound_effects && typeof s.sound_effects === 'object') {
+      preloadCustomSounds(s.sound_effects);
+    }
+    if (localStorage.getItem(SOUND_VOL_KEY) === null && localStorage.getItem(SOUND_MUTE_KEY) === null) {
+      const defSiteVol = Math.max(0, Math.min(10, Math.round(Number(s.sound_default_volume ?? 8))));
+      state.soundVolume = defSiteVol;
+      state.soundMuted = defSiteVol === 0;
+      syncMemberSoundVolumeUI();
+    }
     if (!$('emojiPopover')?.classList.contains('hidden')) {
       renderEmojiPopoverGrid();
     }
@@ -2706,7 +2975,7 @@
     // Hide legacy thin bar so only the luxury centered golden popup is shown
     $('urgentBroadcastBar')?.classList.add('hidden');
     overlay.classList.remove('hidden');
-    playNotificationChime('broadcast');
+    playNotificationChime('admin_notice', { dedupKey: `admin_bc:${bcId}` });
 
     const closePopup = () => hideGlobalBroadcastPopup();
     if ($('gbPopupCloseBtn')) $('gbPopupCloseBtn').onclick = closePopup;
@@ -3695,6 +3964,7 @@
 
   function unlockMobileAudioPlayback() {
     state.audioUnlocked = true;
+    unlockSharedSoundContext();
     for (const rec of state.micAnalysers.values()) {
       if (rec?.ctx && rec.ctx.state === 'suspended') {
         rec.ctx.resume().catch(() => {});
@@ -5300,6 +5570,9 @@
         state.user = { ...state.user, ...res.user };
         if (state.token) persistSessionState(state.user, state.token);
       }
+      if (res?.autoMuted) {
+        playNotificationChime('sanction', { dedupKey: `sanction_automute:${Math.floor(Date.now() / 2000)}` });
+      }
       const rewardDelta = Number(res?.rubyReward?.delta ?? res?.rubyReward?.awarded ?? 0);
       if (rewardDelta > 0) {
         const nextCoins = res?.rubyReward?.coins ?? res?.rubyReward?.newCoins;
@@ -5308,6 +5581,9 @@
         showToast(`💎 مبروك! ربحت +${rewardDelta} روبي لتفاعلك النشط!`);
       }
     } catch (err) {
+      if (err?.autoMuted || String(err?.message || '').includes('تم كتمك تلقائياً')) {
+        playNotificationChime('sanction', { dedupKey: `sanction_automute:${Math.floor(Date.now() / 2000)}` });
+      }
       showToast(err.message, true);
       const el = $('chatFeed').querySelector(`[data-client-msg-id="${CSS.escape(clientMsgId)}"]`);
       if (el) el.remove();
@@ -6774,9 +7050,7 @@
     if ($('custNameGradient')) {
       $('custNameGradient').value = u.nameGradient || 'gold_royal';
     }
-    if ($('custMuteSoundsToggle')) {
-      $('custMuteSoundsToggle').checked = Boolean(state.soundMuted);
-    }
+    syncMemberSoundVolumeUI();
     if ($('custEnableWebPushBtn') && 'Notification' in window) {
       $('custEnableWebPushBtn').textContent = Notification.permission === 'granted' ? 'الإشعارات مفعّلة ✓' : 'تفعيل الإشعارات';
     }
@@ -8316,6 +8590,9 @@
             openSlideSheetDrawer('pm', targetArg);
           } catch (err) {
             if (inpEl && !inpEl.value) inpEl.value = val;
+            if (err?.autoMuted || String(err?.message || '').includes('تم كتمك تلقائياً')) {
+              playNotificationChime('sanction', { dedupKey: `sanction_automute:${Math.floor(Date.now() / 2000)}` });
+            }
             showToast(err.message, true);
           }
         };
@@ -8714,6 +8991,7 @@
         ANIMATED_STICKERS,
         resolveOrganizedEmojiCatalog,
         openAdminPanel,
+        playNotificationChime,
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
@@ -8845,15 +9123,20 @@
 
   function handleIncomingRoomMessageEffects(m, announceNew) {
     if (!m || !announceNew) return;
-    if (m.is_gift) {
-      showGiftCelebration({
-        from_name: m.sender_name,
-        to_name: m.mentioned_name || '',
-        gift_name: m.content || ''
-      });
-      playNotificationChime('gift');
-    }
     const cid = String(m.client_msg_id || '');
+    const isFromMe = Boolean(state.user?.key && m.sender_key === state.user.key);
+    const isQuizBotMsg = m.sender_key === 'system:quizbot';
+    const isVirtualSender = String(m.sender_key || '').startsWith('virtual:');
+    const isJoinSystemMsg = cid.startsWith('join:') || cid.startsWith('royal_join:');
+    const isSystemCleared = cid.startsWith('room_cleared:');
+    const isWelcomeBotMsg =
+      Boolean(m.is_welcome_bot || m.welcome_bg_color || m.welcome_text_color || m.bot_color) ||
+      m.sender_key === 'system:welcomebot' ||
+      isVirtualSender ||
+      isJoinSystemMsg;
+    const isAdminNotice = Boolean(m.is_admin_notice || m.broadcast_style) && !isQuizBotMsg && !isWelcomeBotMsg;
+    const isSystemSender = String(m.sender_key || '').startsWith('system:');
+
     if (cid.startsWith('royal_join:')) {
       triggerOwnerFireEdgeGlow({
         roomId: m.room_id || state.currentRoom?.id,
@@ -8861,7 +9144,7 @@
         fireGlow: true
       });
     }
-    if (cid.startsWith('royal_join:') && m.sender_key !== state.user?.key) {
+    if (cid.startsWith('royal_join:') && !isFromMe) {
       playNotificationChime('gift');
       showCinematicEntrance({
         key: m.sender_key,
@@ -8870,14 +9153,62 @@
         avatarUrl: m.avatar_url,
         avatarFrame: m.avatar_frame
       });
+      return;
     }
-    if (m.mentioned_user_id && m.mentioned_user_id === state.user?.key && m.sender_key !== state.user?.key) {
-      playNotificationChime('mention');
+
+    if (cid.startsWith('quiz_win:')) {
+      playNotificationChime('quiz_win', { dedupKey: `quiz_win:${m.id || cid}` });
+      return;
+    }
+    if (cid.startsWith('sanction:')) {
+      playNotificationChime('sanction', { dedupKey: `sanction_msg:${m.id || cid}` });
+      return;
+    }
+
+    if (m.is_gift) {
+      showGiftCelebration({
+        from_name: m.sender_name,
+        to_name: m.mentioned_name || '',
+        gift_name: m.content || ''
+      });
+      playNotificationChime('gift');
+      return;
+    }
+
+    if (isSystemCleared) return;
+
+    const rawContent = String(m.content || '');
+    const myName = String(state.user?.name || '').trim();
+    const myUser = String(state.user?.username || '').trim();
+    const mentionsMe =
+      !isFromMe &&
+      !isQuizBotMsg &&
+      !isWelcomeBotMsg &&
+      m.msg_type === 'text' &&
+      ((m.mentioned_user_id && state.user?.key && m.mentioned_user_id === state.user.key) ||
+        doesTextContainName(rawContent, myName) ||
+        doesTextContainName(rawContent, myUser));
+
+    if (mentionsMe) {
+      playNotificationChime('mention', { dedupKey: m.id ? `mention:${m.id}` : undefined });
+      return;
+    }
+
+    if (isAdminNotice) {
+      if (!isFromMe) {
+        playNotificationChime('admin_notice', { dedupKey: m.id ? `admin_msg:${m.id}` : undefined });
+      }
+      return;
+    }
+
+    if (!isFromMe && !isQuizBotMsg && !isSystemSender && !isJoinSystemMsg) {
+      playNotificationChime('room_msg', { dedupKey: m.id ? `room_msg:${m.id}` : undefined });
     }
   }
 
   let lastSeenPmIds = new Set();
   let lastSeenNotifCount = 0;
+  let lastSeenWallPostId = 0;
   let lastMicForceMuteHandledAt = 0;
   let lastMicKickHandledAt = 0;
 
@@ -8886,6 +9217,7 @@
     state.realtimeActive = true;
     lastSeenPmIds = new Set((state.social?.privateMessages || []).map((x) => x.id));
     lastSeenNotifCount = Number(state.social?.unreadNotifCount || 0);
+    lastSeenWallPostId = Math.max(0, ...(state.social?.wallPosts || []).map((w) => Number(w?.id) || 0));
 
     window.AsilRealtime?.start({
       token: state.token,
@@ -9242,7 +9574,7 @@
           }
           updateFriendAndPmBadges();
           if (pm.from_key !== state.user?.key) {
-            playNotificationChime('notif');
+            playNotificationChime('pm', { dedupKey: pm.id ? `pm:${pm.id}` : undefined });
             showCompactPmAlertCard(pm);
             dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
           }
@@ -9252,7 +9584,7 @@
         },
         onNotification(notif) {
           if (!notif || notif.category === 'news') return;
-          playNotificationChime('notif');
+          playNotificationChime('notif', { dedupKey: notif.id ? `notif:${notif.id}` : undefined });
           const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
           if (!cur.some((n) => n.id && n.id === notif.id)) {
             state.social.notifications = [notif, ...cur];
@@ -9272,7 +9604,7 @@
             if (pm && pm.id && !lastSeenPmIds.has(pm.id)) {
               lastSeenPmIds.add(pm.id);
               if (pm.from_key !== state.user?.key && Number(pm.is_read) === 0) {
-                playNotificationChime('notif');
+                playNotificationChime('pm', { dedupKey: `pm:${pm.id}` });
                 showCompactPmAlertCard(pm);
                 dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
               }
@@ -9281,7 +9613,17 @@
           state.social.friends = friends;
           state.social.privateMessages = pms;
           state.social.notifications = notifs;
-          if (Array.isArray(wallPosts)) state.social.wallPosts = wallPosts;
+          if (Array.isArray(wallPosts)) {
+            const maxWallId = Math.max(0, ...wallPosts.map((w) => Number(w?.id) || 0));
+            if (lastSeenWallPostId > 0 && maxWallId > lastSeenWallPostId) {
+              const newestPost = wallPosts.find((w) => Number(w?.id) === maxWallId);
+              if (newestPost && newestPost.author_key !== state.user?.key) {
+                playNotificationChime('news_wall', { dedupKey: `wall_post:${maxWallId}` });
+              }
+            }
+            if (maxWallId > lastSeenWallPostId) lastSeenWallPostId = maxWallId;
+            state.social.wallPosts = wallPosts;
+          }
           updateFriendAndPmBadges();
           const unreadNotif = Number(res.unreadNotifCount || 0);
           if (unreadNotif > lastSeenNotifCount) {
@@ -9299,6 +9641,12 @@
         onNewsUpdated(payload) {
           if (!payload) return;
           if (Array.isArray(payload.news)) state.news = payload.news;
+          const actorIsOther =
+            (!payload.actorKey || payload.actorKey !== state.user?.key) &&
+            payload.latestNews?.author_key !== state.user?.key;
+          if (payload.latestNews && actorIsOther) {
+            playNotificationChime('news_wall', { dedupKey: `news:${payload.latestNews.id || Date.now()}` });
+          }
           const newsModalOpen = !$('newsModal')?.classList.contains('hidden');
           if (newsModalOpen) {
             renderNewsFeed();
@@ -9314,11 +9662,20 @@
           if (!payload) return;
           if (Array.isArray(payload.wallPosts)) {
             state.social.wallPosts = payload.wallPosts;
+            const maxW = Math.max(0, ...payload.wallPosts.map((w) => Number(w?.id) || 0));
+            if (maxW > lastSeenWallPostId) lastSeenWallPostId = maxW;
           } else if (payload.post) {
-            const exists = (state.social.wallPosts || []).some((x) => Number(x.id) === Number(payload.post.id));
+            const pid = Number(payload.post.id) || 0;
+            if (pid > lastSeenWallPostId) lastSeenWallPostId = pid;
+            const exists = (state.social.wallPosts || []).some((x) => Number(x.id) === pid);
             state.social.wallPosts = exists
-              ? (state.social.wallPosts || []).map((x) => (Number(x.id) === Number(payload.post.id) ? payload.post : x))
+              ? (state.social.wallPosts || []).map((x) => (Number(x.id) === pid ? payload.post : x))
               : [payload.post, ...(state.social.wallPosts || [])];
+          }
+          if (payload.actorKey && payload.actorKey !== state.user?.key && (payload.eventType || payload.post)) {
+            const pId = payload.post?.id || 'any';
+            const evType = payload.eventType || 'post';
+            playNotificationChime('news_wall', { dedupKey: `wall_${evType}:${pId}:${Math.floor(Date.now() / 1500)}` });
           }
           if (state.activeSlideDrawer === 'wall' && $('slideSheetDrawer')?.classList.contains('open')) {
             renderWallFeedInto($('slideSheetBody'));
@@ -9385,10 +9742,12 @@
           handleWebRtcSignal(sig);
         },
         onBanned(payload) {
+          playNotificationChime('sanction', { dedupKey: `sanction_ban:${Math.floor(Date.now() / 2000)}` });
           showBanBlockedScreen(payload || { reason: 'تم حظرك من الشات' });
           logoutUser({ keepBanOverlay: true });
         },
         onKicked({ reason, banned, banType }) {
+          playNotificationChime('sanction', { dedupKey: `sanction_kick:${Math.floor(Date.now() / 2000)}` });
           if (banned) {
             showBanBlockedScreen({ reason: reason || 'تم حظرك من الشات', banType });
             logoutUser({ keepBanOverlay: true });
@@ -9419,6 +9778,18 @@
         },
         onForcedRoomMove(rid) {
           if (rid && rid !== state.currentRoom?.id) joinRoomWithPrompt(rid);
+        },
+        onMentionAlert(payload) {
+          if (payload?.fromKey && payload.fromKey === state.user?.key) return;
+          playNotificationChime('mention', { dedupKey: payload?.msgId ? `mention:${payload.msgId}` : undefined });
+        },
+        onSanctionAlert(payload) {
+          const tsBucket = Math.floor((Number(payload?.at) || Date.now()) / 2000);
+          playNotificationChime('sanction', { dedupKey: `sanction_evt:${tsBucket}` });
+        },
+        onQuizWon(payload) {
+          if (payload?.roomId && state.currentRoom?.id && payload.roomId !== state.currentRoom.id) return;
+          playNotificationChime('quiz_win', { dedupKey: `quiz_win:${payload?.roundSeq || Date.now()}` });
         }
       }
     }).catch((err) => {
@@ -10691,9 +11062,26 @@
       showToast('تمت استعادة التنسيق الافتراضي (اضغط حفظ لتطبيقه).');
     });
     $('custMuteSoundsToggle')?.addEventListener('change', (e) => {
-      state.soundMuted = Boolean(e.target.checked);
-      localStorage.setItem(SOUND_MUTE_KEY, state.soundMuted ? '1' : '0');
-      showToast(state.soundMuted ? 'تم كتم أصوات التنبيهات.' : 'تم تفعيل أصوات التنبيهات.');
+      const checked = Boolean(e.target.checked);
+      if (checked) {
+        setMemberSoundVolume(0, { persist: true, showToastMsg: false });
+        showToast('تم كتم أصوات التنبيهات.');
+      } else {
+        const restoreVol = Math.max(1, Math.round(Number(state.settings?.sound_default_volume ?? 8) || 8));
+        setMemberSoundVolume(restoreVol, { persist: true, showToastMsg: false });
+        showToast(`تم تفعيل أصوات التنبيهات بمستوى (${restoreVol} / 10).`);
+      }
+    });
+    $('custSoundVolumeRange')?.addEventListener('input', (e) => {
+      setMemberSoundVolume(Number(e.target.value), { persist: true, showToastMsg: false });
+    });
+    $('custSoundVolumeTestBtn')?.addEventListener('click', () => {
+      const vol = readEffectiveSoundVolume();
+      if (vol <= 0) {
+        showToast('مستوى الصوت مضبوط على 0 (صامت). ارفع المؤشر للتجربة.');
+        return;
+      }
+      playNotificationChime('notif', { ignoreMute: true, overrideVolume: vol });
     });
     $('custEnableWebPushBtn')?.addEventListener('click', async () => {
       const ok = await requestWebPushPermission();

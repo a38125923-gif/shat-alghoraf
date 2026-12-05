@@ -102,7 +102,8 @@
       items: [
         { tab: 'room_typography', label: 'الترحيب وخطوط الغرفة', icon: 'fa-solid fa-palette', keywords: 'ترحيب خط خطوط لون موضع أعلى أسفل رسالة غرف' },
         { tab: 'members_control', label: 'الأعضاء والمظهر والبث', icon: 'fa-solid fa-users-gear', keywords: 'أعضاء كاشف هوية بنك روبي مظهر راديو مؤثرات أخبار فيسات ايموجي بث عاجل مطر ذهبي' },
-        { tab: 'scheduled_messages', label: 'الرسائل المجدولة', icon: 'fa-solid fa-clock-rotate-left', keywords: 'مجدولة دورية تنبيهات رسائل تلقائية تكرار إعلان' }
+        { tab: 'scheduled_messages', label: 'الرسائل المجدولة', icon: 'fa-solid fa-clock-rotate-left', keywords: 'مجدولة دورية تنبيهات رسائل تلقائية تكرار إعلان' },
+        { tab: 'sounds_manager', label: 'إدارة النغمات', icon: 'fa-solid fa-music', keywords: 'نغمات أصوات صوت تنبيه إشعار مستوى رفع mp3 ogg wav' }
       ]
     },
     {
@@ -382,9 +383,10 @@
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography', 'sounds_manager'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
+    if (t === 'sounds') return { tab: 'sounds_manager', sub: subOverride || null };
     if (t === 'ads') return { tab: 'ads_manager', sub: null };
     if (t === 'ranks') return { tab: 'ranks_matrix', sub: subOverride || 'creator' };
     if (t === 'master_matrix') return { tab: 'ranks_matrix', sub: subOverride || 'matrix' };
@@ -595,7 +597,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages'].includes(tab);
+      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'sounds_manager'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -696,7 +698,8 @@
       'staff_activity',
       'scheduled_messages',
       'owner_tools',
-      'welcome_bot'
+      'welcome_bot',
+      'sounds_manager'
     ]);
     const sectionFetchedAt = new Map();
     let activePanelReqId = 0;
@@ -936,6 +939,7 @@
       if (tab === 'owner_tools') return renderOwnerToolsTab(body, ov, suite, isOwner);
       if (tab === 'staff_activity') return renderStaffActivityTab(body, ov, suite, isOwner);
       if (tab === 'scheduled_messages') return renderScheduledMessagesTab(body, ov, suite, isOwner);
+      if (tab === 'sounds_manager') return renderSoundsManagerTab(body, ov, suite, isOwner);
     }
 
     function renderRanksMatrixTab(body, ov, suite, isOwner) {
@@ -5276,6 +5280,365 @@
             showToast('تم حذف الرسالة المجدولة نهائياً.');
             await refreshPanel('scheduled_messages');
           } catch (err) { showToast(err.message, true); }
+        });
+      });
+    }
+
+    function renderSoundsManagerTab(body, ov, suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">إدارة النغمات الصوتية مخصصة لصاحب الموقع فقط.</div>';
+        return;
+      }
+
+      const SOUND_SLOTS = [
+        {
+          key: 'room_msg',
+          title: 'نغمة رسائل الغرفة العامة',
+          desc: 'تعمل عند وصول رسالة جديدة في الغرفة للمستقبلين فقط (دون إزعاج مرسل الرسالة نفسه).',
+          icon: 'fa-solid fa-comments',
+          accent: '#38bdf8'
+        },
+        {
+          key: 'mention',
+          title: 'نغمة المنشن / النداء بالاسم',
+          desc: 'تعمل فقط على جهاز العضو الذي تم عمل منشن له أو ذكر اسمه في الغرفة.',
+          icon: 'fa-solid fa-at',
+          accent: '#f59e0b'
+        },
+        {
+          key: 'pm',
+          title: 'نغمة الرسائل الخاصة وإشعار الخاص',
+          desc: 'تعمل عند استلام رسالة خاصة جديدة أو ظهور تنبيه رسالة غير مقروءة.',
+          icon: 'fa-solid fa-envelope',
+          accent: '#a855f7'
+        },
+        {
+          key: 'admin_notice',
+          title: 'نغمة التنبيهات والإعلانات الإدارية العامة',
+          desc: 'تعمل عند إرسال إعلان عام أو رسالة تنبيه إدارية في الغرف.',
+          icon: 'fa-solid fa-bullhorn',
+          accent: '#facc15'
+        },
+        {
+          key: 'sanction',
+          title: 'نغمة العقوبات الموحدة (الكتم، الطرد، الحظر)',
+          desc: 'نغمة واحدة موحدة تعمل عند تطبيق الكتم (يدوي/تلقائي)، أو الطرد، أو الحظر.',
+          icon: 'fa-solid fa-gavel',
+          accent: '#ef4444'
+        },
+        {
+          key: 'news_wall',
+          title: 'نغمة الأخبار والحائط',
+          desc: 'تعمل عند نشر خبر جديد أو منشور أو تفاعل/تعليق على حائط الأصدقاء.',
+          icon: 'fa-solid fa-newspaper',
+          accent: '#10b981'
+        },
+        {
+          key: 'notif',
+          title: 'نغمة الإشعارات العامة',
+          desc: 'تعمل عند وصول أي إشعار عام في قائمة الإشعارات.',
+          icon: 'fa-solid fa-bell',
+          accent: '#60a5fa'
+        },
+        {
+          key: 'quiz_win',
+          title: 'نغمة الفوز في بوت المسابقات',
+          desc: 'تعمل فور إجابة أحد الأعضاء إجابة صحيحة وفوزه في سؤال بوت المسابقات.',
+          icon: 'fa-solid fa-trophy',
+          accent: '#fbbf24'
+        }
+      ];
+
+      const siteSet = ov.settings || state.settings || {};
+      const effects = suite?.soundEffects || siteSet.sound_effects || {};
+      const defaultVol = Math.max(0, Math.min(10, Math.round(Number(suite?.soundDefaultVolume ?? siteSet.sound_default_volume ?? 8))));
+
+      body.innerHTML = `
+        <div class="adm-box">
+          <h4><i class="fa-solid fa-volume-high" style="color:#fbbf24;"></i> مستوى الصوت الافتراضي للتنبيهات (0 – 10)</h4>
+          <p class="muted" style="font-size:12px;margin:0 0 10px;">يحدد مستوى الصوت الافتراضي لجميع الأعضاء (0 = صامت / كتم، 10 = أعلى صوت)، مع بقاء شريط التحكم الشخصي متاحاً لكل عضو في إعداداته.</p>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.22);padding:12px;border-radius:12px;">
+            <span id="admSoundVolIcon" style="font-size:18px;color:#fbbf24;"><i class="fa-solid ${defaultVol === 0 ? 'fa-volume-xmark' : 'fa-volume-high'}"></i></span>
+            <input type="range" id="admSoundVolRange" min="0" max="10" step="1" value="${defaultVol}" style="flex:1;min-width:160px;accent-color:#fbbf24;" />
+            <span id="admSoundVolBadge" style="min-width:86px;text-align:center;font-weight:800;font-size:13px;padding:4px 10px;border-radius:999px;background:rgba(251,191,36,0.16);color:#fde68a;border:1px solid rgba(251,191,36,0.35);">
+              ${defaultVol === 0 ? 'صامت (0)' : `${defaultVol} / 10`}
+            </span>
+            <button type="button" id="admSoundVolTestBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-play"></i> تجربة الصوت</button>
+            <button type="button" id="admSoundVolSaveBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> حفظ مستوى الصوت</button>
+          </div>
+        </div>
+
+        <div class="adm-box" style="margin-top:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <h4 style="margin:0;"><i class="fa-solid fa-music" style="color:#38bdf8;"></i> إدارة النغمات الصوتية المخصصة (8 أحداث)</h4>
+              <p class="muted" style="font-size:11.5px;margin:4px 0 0;">الصيغ المدعومة: <strong>MP3 / OGG / WAV</strong> • الحد الأقصى للمدة: <strong>3 ثوانٍ</strong> • الحد الأقصى للحجم: <strong>200 كيلوبايت</strong> (تحفظ في Firebase وتُحمّل مسبقاً لسرعة فائقة).</p>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:10px;">
+            ${SOUND_SLOTS.map((slot) => {
+              const curUrl = String(effects[slot.key] || '').trim();
+              const hasCustom = Boolean(curUrl);
+              return `
+                <div class="adm-sound-slot-card" data-sound-key="${slot.key}" style="background:rgba(15,23,42,0.72);border:1px solid ${hasCustom ? 'rgba(16,185,129,0.45)' : 'rgba(148,163,184,0.22)'};border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span style="width:34px;height:34px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;background:rgba(30,41,59,0.9);color:${slot.accent};border:1px solid rgba(148,163,184,0.2);flex-shrink:0;">
+                        <i class="${slot.icon}"></i>
+                      </span>
+                      <div>
+                        <div style="font-weight:800;font-size:13px;color:#f8fafc;">${escapeHtml(slot.title)}</div>
+                        <div style="font-size:11px;color:#94a3b8;line-height:1.45;margin-top:2px;">${escapeHtml(slot.desc)}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(2,6,23,0.45);font-size:11.5px;">
+                    <span style="color:${hasCustom ? '#6ee7b7' : '#cbd5e1'};font-weight:700;">
+                      <i class="fa-solid ${hasCustom ? 'fa-circle-check' : 'fa-wave-square'}" style="margin-left:4px;"></i>
+                      ${hasCustom ? 'نغمة مخصصة محفوظة' : 'النغمة الافتراضية الذكية'}
+                    </span>
+                    <span class="adm-sound-status-lbl" data-sound-status="${slot.key}" style="color:#94a3b8;font-size:10.5px;">${hasCustom ? 'Firebase ✓' : 'تلقائي'}</span>
+                  </div>
+
+                  <input type="file" class="hidden adm-sound-file-input" data-sound-key="${slot.key}" accept=".mp3,.ogg,.wav,audio/mpeg,audio/ogg,audio/wav" />
+
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;">
+                    <button type="button" class="btn-primary btn-xs adm-sound-upload-btn" data-sound-key="${slot.key}" style="flex:1;min-width:115px;">
+                      <i class="fa-solid fa-upload"></i> ${hasCustom ? 'استبدال النغمة' : 'رفع نغمة من الجوال'}
+                    </button>
+                    <button type="button" class="btn-secondary btn-xs adm-sound-test-btn" data-sound-key="${slot.key}" data-sound-url="${escapeHtml(curUrl)}">
+                      <i class="fa-solid fa-play"></i> تجربة الصوت
+                    </button>
+                    ${hasCustom ? `
+                      <button type="button" class="btn-danger btn-xs adm-sound-delete-btn" data-sound-key="${slot.key}" title="حذف النغمة المخصصة والعودة للافتراضية">
+                        <i class="fa-solid fa-trash"></i> حذف
+                      </button>
+                    ` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      let activePreviewAudio = null;
+      let activePreviewBtn = null;
+      const stopActivePreview = () => {
+        if (activePreviewAudio) {
+          try {
+            activePreviewAudio.pause();
+            activePreviewAudio.currentTime = 0;
+          } catch {}
+          activePreviewAudio = null;
+        }
+        if (activePreviewBtn) {
+          activePreviewBtn.innerHTML = '<i class="fa-solid fa-play"></i> تجربة الصوت';
+          activePreviewBtn = null;
+        }
+      };
+
+      const readSelectedPreviewVol = () => Math.max(0, Math.min(10, Math.round(Number($('admSoundVolRange')?.value ?? defaultVol))));
+
+      const playAdminSoundPreview = (soundKey, customUrl, triggerBtn) => {
+        const previewVol = Math.max(1, readSelectedPreviewVol());
+        const sameBtn = activePreviewBtn && activePreviewBtn === triggerBtn && activePreviewAudio;
+        stopActivePreview();
+        if (sameBtn) return;
+
+        if (customUrl) {
+          try {
+            const aud = new Audio(customUrl);
+            aud.volume = Math.min(1, Math.pow(previewVol / 10, 1.25));
+            activePreviewAudio = aud;
+            activePreviewBtn = triggerBtn;
+            if (triggerBtn) triggerBtn.innerHTML = '<i class="fa-solid fa-stop"></i> إيقاف';
+            aud.onended = () => stopActivePreview();
+            aud.onerror = () => {
+              stopActivePreview();
+              if (typeof rawCtx.playNotificationChime === 'function') {
+                rawCtx.playNotificationChime(soundKey, { ignoreMute: true, overrideVolume: previewVol, overrideUrl: '' });
+              }
+            };
+            const pr = aud.play();
+            if (pr && typeof pr.catch === 'function') {
+              pr.catch(() => {
+                stopActivePreview();
+                showToast('تعذر تشغيل المقطع الصوتي.', true);
+              });
+            }
+            return;
+          } catch {
+            stopActivePreview();
+          }
+        }
+        if (typeof rawCtx.playNotificationChime === 'function') {
+          rawCtx.playNotificationChime(soundKey, { ignoreMute: true, overrideVolume: previewVol, overrideUrl: '' });
+        } else {
+          showToast('تم تشغيل معاينة النغمة الافتراضية.');
+        }
+      };
+
+      const validateSoundFileBeforeUpload = async (file) => {
+        if (!file) throw new Error('يرجى اختيار ملف صوتي.');
+        const mime = String(file.type || '').toLowerCase();
+        const name = String(file.name || '').toLowerCase();
+        const validExt = /\.(mp3|ogg|wav)$/i.test(name);
+        const validMime = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/wave', ''].includes(mime);
+        if (!validExt && !['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/wave'].includes(mime)) {
+          throw new Error('صيغة الملف غير مدعومة. يُسمح فقط بملفات MP3 أو OGG أو WAV.');
+        }
+        if (!validMime && !validExt) {
+          throw new Error('صيغة الملف غير مدعومة. يُسمح فقط بملفات MP3 أو OGG أو WAV.');
+        }
+        if (file.size <= 0) {
+          throw new Error('الملف الصوتي فارغ أو تالف.');
+        }
+        if (file.size > 200 * 1024) {
+          const kb = Math.ceil(file.size / 1024);
+          throw new Error(`حجم الملف (${kb} كيلوبايت) يتجاوز الحد الأقصى المسموح (200 كيلوبايت) لضمان الحفظ في Firebase وسرعة الشات.`);
+        }
+
+        const measureViaAudioTag = () => new Promise((resolve) => {
+          const objUrl = URL.createObjectURL(file);
+          const probe = new Audio();
+          probe.preload = 'metadata';
+          const timer = setTimeout(() => {
+            URL.revokeObjectURL(objUrl);
+            resolve(NaN);
+          }, 3000);
+          probe.onloadedmetadata = () => {
+            clearTimeout(timer);
+            const dur = Number(probe.duration);
+            URL.revokeObjectURL(objUrl);
+            resolve(dur);
+          };
+          probe.onerror = () => {
+            clearTimeout(timer);
+            URL.revokeObjectURL(objUrl);
+            resolve(NaN);
+          };
+          probe.src = objUrl;
+        });
+
+        let duration = await measureViaAudioTag();
+        if (!Number.isFinite(duration) || duration <= 0) {
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+              const ctx = new AudioCtx();
+              const arrBuf = await file.arrayBuffer();
+              const decoded = await ctx.decodeAudioData(arrBuf);
+              duration = Number(decoded?.duration || 0);
+              ctx.close().catch(() => {});
+            }
+          } catch {
+            duration = NaN;
+          }
+        }
+        if (!Number.isFinite(duration) || duration <= 0) {
+          throw new Error('تعذر قراءة مدة المقطع الصوتي. تأكد أنه ملف MP3 أو OGG أو WAV سليم.');
+        }
+        if (duration > 3.12) {
+          throw new Error(`مدة المقطع (${duration.toFixed(1)} ثانية) تتجاوز الحد الأقصى المسموح (3 ثوانٍ فقط).`);
+        }
+        return duration;
+      };
+
+      const volRange = $('admSoundVolRange');
+      const volBadge = $('admSoundVolBadge');
+      const volIcon = $('admSoundVolIcon');
+      volRange?.addEventListener('input', () => {
+        const v = readSelectedPreviewVol();
+        if (volBadge) volBadge.textContent = v === 0 ? 'صامت (0)' : `${v} / 10`;
+        if (volIcon) volIcon.innerHTML = `<i class="fa-solid ${v === 0 ? 'fa-volume-xmark' : 'fa-volume-high'}"></i>`;
+      });
+
+      $('admSoundVolTestBtn')?.addEventListener('click', () => {
+        const v = readSelectedPreviewVol();
+        if (v === 0) {
+          return showToast('مستوى الصوت مضبوط على 0 (صامت). ارفع المؤشر للتجربة.');
+        }
+        playAdminSoundPreview('notif', String(effects.notif || ''), $('admSoundVolTestBtn'));
+      });
+
+      $('admSoundVolSaveBtn')?.addEventListener('click', async () => {
+        const vol = readSelectedPreviewVol();
+        await runOwnerCmdAction(
+          { action: 'sound_save_settings', sound_default_volume: vol },
+          vol === 0
+            ? 'تم حفظ مستوى الصوت الافتراضي (صامت / 0) في Firebase.'
+            : `تم حفظ مستوى الصوت الافتراضي (${vol} / 10) في Firebase وتطبيقه!`,
+          'sounds_manager'
+        );
+      });
+
+      body.querySelectorAll('.adm-sound-upload-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sk = btn.dataset.soundKey;
+          const inp = body.querySelector(`.adm-sound-file-input[data-sound-key="${sk}"]`);
+          if (inp) {
+            inp.value = '';
+            inp.click();
+          }
+        });
+      });
+
+      body.querySelectorAll('.adm-sound-file-input').forEach((inp) => {
+        inp.addEventListener('change', async () => {
+          const file = inp.files?.[0];
+          const sk = inp.dataset.soundKey;
+          if (!file || !sk) return;
+          const uploadBtn = body.querySelector(`.adm-sound-upload-btn[data-sound-key="${sk}"]`);
+          const prevHtml = uploadBtn ? uploadBtn.innerHTML : '';
+          try {
+            if (uploadBtn) {
+              uploadBtn.disabled = true;
+              uploadBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الفحص...';
+            }
+            const dur = await validateSoundFileBeforeUpload(file);
+            if (uploadBtn) uploadBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الرفع...';
+
+            const fd = new FormData();
+            fd.append('soundKey', sk);
+            fd.append('file', file);
+            const res = await api('/api/upload/sound', { method: 'POST', body: fd });
+            if (res?.settings) {
+              ov.settings = res.settings;
+              if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+            }
+            invalidateSectionCache('sounds_manager');
+            showToast(`تم حفظ النغمة (${dur.toFixed(1)}ث • ${Math.ceil(file.size / 1024)}KB) في Firebase وتفعيلها لجميع الغرف!`);
+            await refreshPanel('sounds_manager', null, null, false, true);
+          } catch (err) {
+            showToast(err?.message || 'تعذر رفع النغمة الصوتية.', true);
+          } finally {
+            if (uploadBtn && document.body.contains(uploadBtn)) {
+              uploadBtn.disabled = false;
+              uploadBtn.innerHTML = prevHtml;
+            }
+          }
+        });
+      });
+
+      body.querySelectorAll('.adm-sound-test-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playAdminSoundPreview(btn.dataset.soundKey, btn.dataset.soundUrl || '', btn);
+        });
+      });
+
+      body.querySelectorAll('.adm-sound-delete-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const sk = btn.dataset.soundKey;
+          if (!sk || !confirm('هل تريد حذف النغمة المخصصة والعودة إلى النغمة الافتراضية الذكية؟')) return;
+          stopActivePreview();
+          await runOwnerCmdAction(
+            { action: 'sound_delete', soundKey: sk },
+            'تم حذف النغمة المخصصة وإعادة النغمة الافتراضية.',
+            'sounds_manager'
+          );
         });
       });
     }
