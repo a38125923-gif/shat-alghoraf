@@ -26,21 +26,8 @@
     // ignore URL rewrite errors
   }
 
-  // Ensure no legacy Service Worker or CacheStorage traps stale mobile files
-  try {
-    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        regs.forEach((reg) => reg.unregister().catch(() => {}));
-      }).catch(() => {});
-    }
-    if ('caches' in window && typeof window.caches.keys === 'function') {
-      window.caches.keys().then((keys) => {
-        keys.forEach((k) => window.caches.delete(k).catch(() => {}));
-      }).catch(() => {});
-    }
-  } catch {
-    // ignore
-  }
+  // Active Service Worker & CacheStorage are managed by /auth-boot.js and /sw.js
+
 
   const NAME_ANIM_OPTIONS = [
     { id: 'none', label: 'ثابت (بدون حركة)' },
@@ -588,8 +575,11 @@
     ytBarOpen: false,
     ytSearchTimer: null,
     ytForceVideo: false,
-    ytMicPaused: false,
+    ytMicPaused: true,
     ytLocalClosedVideoId: '',
+    ytUserAllowedStreamKey: '',
+    ytUserInitiatedVideoId: '',
+    deferredInstallPrompt: window.__ASIL_DEFERRED_INSTALL_PROMPT__ || null,
     lastMicWaveTickTs: 0,
     lastRoyalEntranceShownAt: 0,
     quizBotState: { active: false, hintSent: false, enabledSetting: true },
@@ -1501,6 +1491,7 @@
     closeModal('customizeModal');
     closeModal('quickUserModal');
     $('appView')?.classList.add('hidden');
+    $('appShellHost')?.classList.add('hidden');
     $('authView')?.classList.remove('hidden');
     document.querySelectorAll('.auth-tab').forEach((b) => b.classList.toggle('active', b.dataset.authTab === 'register'));
     $('loginForm')?.classList.add('hidden');
@@ -3590,6 +3581,15 @@
     if (hasVideo) {
       const displayTitle = r.youtube_title || r.youtube_video_id;
       const bySuffix = r.youtube_by_name ? ` • ${r.youtube_by_name}` : '';
+      const streamKey = `${r.youtube_video_id}|${r.youtube_updated_at || ''}`;
+      if (state.ytUserInitiatedVideoId && state.ytUserInitiatedVideoId === r.youtube_video_id && state.ytUserAllowedStreamKey !== streamKey) {
+        state.ytUserAllowedStreamKey = streamKey;
+      }
+      const ytPlaybackAllowed = state.ytUserAllowedStreamKey === streamKey;
+      if (!ytPlaybackAllowed) {
+        state.ytMicPaused = true;
+      }
+
       if ($('ytNowPlayingLabel')) {
         $('ytNowPlayingLabel').innerHTML = `<i class="fa-brands fa-youtube" style="color:#ef4444"></i> ${escapeHtml(displayTitle)}${escapeHtml(bySuffix)}`;
       }
@@ -3597,7 +3597,11 @@
       if (miniBar) {
         miniBar.classList.remove('hidden');
         miniBar.classList.toggle('is-paused', Boolean(state.ytMicPaused));
-        if ($('micMiniYtTitle')) $('micMiniYtTitle').textContent = `${displayTitle}${bySuffix}`;
+        if ($('micMiniYtTitle')) {
+          $('micMiniYtTitle').textContent = ytPlaybackAllowed
+            ? `${displayTitle}${bySuffix}`
+            : `${displayTitle}${bySuffix} (اضغط للتشغيل)`;
+        }
         if ($('micMiniYtPlayPauseBtn')) {
           $('micMiniYtPlayPauseBtn').innerHTML = state.ytMicPaused
             ? '<i class="fa-solid fa-play"></i>'
@@ -3608,48 +3612,62 @@
 
       $('roomYoutubeBar')?.classList.toggle('hidden', !(state.ytBarOpen && canSearchYt));
 
-      // Never hide YouTube player with display:none while playing so mobile background audio stays alive
-      if (ytPlayer) {
-        ytPlayer.classList.remove('hidden');
-        ytPlayer.classList.add('yt-audio-only-frame');
-      }
-      if (compactCloseBtn) {
-        compactCloseBtn.classList.toggle('hidden', showMiniBar);
-      }
-
-      const streamKey = `${r.youtube_video_id}|${r.youtube_updated_at || ''}`;
-      const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
-      const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}${state.listenerYtMuted ? '&mute=1' : ''}`;
-      const isPendingSameVideo = Boolean(
-        ytIframe &&
-        ytIframe.dataset.videoId === r.youtube_video_id &&
-        String(ytIframe.dataset.streamKey || '').startsWith('pending:')
-      );
-      if (ytIframe && isPendingSameVideo) {
-        ytIframe.dataset.streamKey = streamKey;
-        delete ytIframe.dataset.pendingAt;
-        if (state.listenerYtMuted) {
-          sendYoutubeCommand('mute');
-        } else {
-          sendYoutubeCommand('setVolume', [100]);
-          sendYoutubeCommand('unMute');
-          if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
+      if (!ytPlaybackAllowed) {
+        // Data & Battery Saving: keep YouTube iframe unloaded until explicit user Play click
+        if (ytPlayer) {
+          ytPlayer.classList.add('hidden');
+          ytPlayer.classList.remove('yt-audio-only-frame');
         }
-      } else if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
-        state.ytMicPaused = false;
-        ytIframe.src = targetSrc;
-        ytIframe.dataset.videoId = r.youtube_video_id;
-        ytIframe.dataset.streamKey = streamKey;
-      } else if (ytIframe) {
-        if (state.listenerYtMuted) {
-          sendYoutubeCommand('mute');
-        } else {
-          sendYoutubeCommand('setVolume', [100]);
-          sendYoutubeCommand('unMute');
-          if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
+        if (compactCloseBtn) compactCloseBtn.classList.add('hidden');
+        if (ytIframe && ytIframe.getAttribute('src') && ytIframe.getAttribute('src') !== 'about:blank') {
+          ytIframe.src = 'about:blank';
+          delete ytIframe.dataset.videoId;
+          delete ytIframe.dataset.streamKey;
+        }
+      } else {
+        // Never hide YouTube player with display:none while playing so mobile background audio stays alive
+        if (ytPlayer) {
+          ytPlayer.classList.remove('hidden');
+          ytPlayer.classList.add('yt-audio-only-frame');
+        }
+        if (compactCloseBtn) {
+          compactCloseBtn.classList.toggle('hidden', showMiniBar);
+        }
+
+        const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
+        const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}${state.listenerYtMuted ? '&mute=1' : ''}`;
+        const isPendingSameVideo = Boolean(
+          ytIframe &&
+          ytIframe.dataset.videoId === r.youtube_video_id &&
+          String(ytIframe.dataset.streamKey || '').startsWith('pending:')
+        );
+        if (ytIframe && isPendingSameVideo) {
+          ytIframe.dataset.streamKey = streamKey;
+          delete ytIframe.dataset.pendingAt;
+          if (state.listenerYtMuted) {
+            sendYoutubeCommand('mute');
+          } else {
+            sendYoutubeCommand('setVolume', [100]);
+            sendYoutubeCommand('unMute');
+            if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
+          }
+        } else if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
+          ytIframe.src = targetSrc;
+          ytIframe.dataset.videoId = r.youtube_video_id;
+          ytIframe.dataset.streamKey = streamKey;
+        } else if (ytIframe) {
+          if (state.listenerYtMuted) {
+            sendYoutubeCommand('mute');
+          } else {
+            sendYoutubeCommand('setVolume', [100]);
+            sendYoutubeCommand('unMute');
+            if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
+          }
         }
       }
     } else {
+      state.ytUserAllowedStreamKey = '';
+      state.ytUserInitiatedVideoId = '';
       miniBar?.classList.add('hidden');
       compactCloseBtn?.classList.add('hidden');
       if (ytPlayer) {
@@ -3720,6 +3738,7 @@
           state.ytForceVideo = false;
           state.ytLocalClosedVideoId = '';
           state.ytMicPaused = false;
+          state.ytUserInitiatedVideoId = videoId || '';
           unlockMobileAudioPlayback();
 
           const ytPlayerEl = $('ytPlayerContainer');
@@ -3750,7 +3769,12 @@
                 miniMode: true
               }
             });
-            if (res?.room) state.currentRoom = { ...state.currentRoom, ...res.room };
+            if (res?.room) {
+              state.currentRoom = { ...state.currentRoom, ...res.room };
+              if (res.room.youtube_video_id) {
+                state.ytUserAllowedStreamKey = `${res.room.youtube_video_id}|${res.room.youtube_updated_at || ''}`;
+              }
+            }
             state.ytBarOpen = false;
             if ($('ytSearchInput')) $('ytSearchInput').value = '';
             resBox.classList.add('hidden');
@@ -3887,11 +3911,11 @@
   }
 
   function startMicWaveformLoop() {
-    if (state.micWaveRaf) return;
+    if (state.micWaveRaf || document.visibilityState === 'hidden') return;
     const tick = () => {
       const wavesEnabled = Number(state.settings?.fx_mic_waves ?? 1) !== 0;
       const hasOccupied = (state.mics || []).some((m) => Boolean(m.holderKey) && !m.isSelfMuted && !m.isAdminMuted);
-      if (!wavesEnabled || !hasOccupied || state.micsCollapsed) {
+      if (document.visibilityState === 'hidden' || !wavesEnabled || !hasOccupied || state.micsCollapsed) {
         state.micWaveRaf = null;
         return;
       }
@@ -3980,7 +4004,8 @@
       });
     }
     const r = state.currentRoom;
-    if (r?.youtube_video_id && r?.youtube_is_playing) {
+    const streamKey = r?.youtube_video_id ? `${r.youtube_video_id}|${r.youtube_updated_at || ''}` : '';
+    if (r?.youtube_video_id && r?.youtube_is_playing && state.ytUserAllowedStreamKey === streamKey) {
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
@@ -6392,7 +6417,7 @@
           const labelMap = {
             account: 'حظر الحساب بنجاح.',
             device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
-            xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
+            xban: 'تنفيذ الحظر الشامل بنجاح.'
           };
           showToast(`تم ${labelMap[selectedDefault] || 'تنفيذ الحظر.'}`);
           closeModal('quickUserModal');
@@ -6403,13 +6428,13 @@
       }
       showInlinePrompt({
         title: selectedDefault === 'xban'
-          ? `<i class="fa-solid fa-shield-virus" style="color:#dc2626;"></i> إكس باند شامل "${escapeHtml(u.name)}"`
+          ? `<i class="fa-solid fa-shield-virus" style="color:#dc2626;"></i> حظر شامل "${escapeHtml(u.name)}"`
           : `<i class="fa-solid fa-ban" style="color:#dc2626;"></i> حظر "${escapeHtml(u.name)}"`,
         htmlBody: `
           <select id="quInlineBanType">
             <option value="device" ${selectedDefault === 'device' ? 'selected' : ''}>📱 حظر ذكي للجهاز والمتصفح</option>
             <option value="account" ${selectedDefault === 'account' ? 'selected' : ''}>👤 حظر الحساب فقط</option>
-            <option value="xban" ${selectedDefault === 'xban' ? 'selected' : ''}>🛡️ إكس باند شامل (X-Ban)</option>
+            <option value="xban" ${selectedDefault === 'xban' ? 'selected' : ''}>🛡️ حظر شامل (الحساب + الجهاز + الشبكة)</option>
           </select>
           <input type="text" id="quInlineReasonInput" maxlength="240" placeholder="اكتب سبب الحظر..." />
           ${inlinePresetsHtml}
@@ -6427,7 +6452,7 @@
             const labelMap = {
               account: 'حظر الحساب بنجاح.',
               device: 'حظر الجهاز والمتصفح الذكي بنجاح.',
-              xban: 'تنفيذ الحظر الشامل (X-Ban) بنجاح.'
+              xban: 'تنفيذ الحظر الشامل بنجاح.'
             };
             showToast(`تم ${labelMap[chosenType] || 'تنفيذ الحظر.'}`);
             done();
@@ -8263,11 +8288,12 @@
       </div>
     `;
     $('installPwaTriggerBtn')?.addEventListener('click', async () => {
-      const promptEv = state.deferredInstallPrompt;
+      const promptEv = state.deferredInstallPrompt || window.__ASIL_DEFERRED_INSTALL_PROMPT__;
       if (promptEv) {
         promptEv.prompt();
         const choice = await promptEv.userChoice.catch(() => ({ outcome: 'dismissed' }));
         state.deferredInstallPrompt = null;
+        window.__ASIL_DEFERRED_INSTALL_PROMPT__ = null;
         if (choice?.outcome === 'accepted') {
           showToast('تم تثبيت التطبيق بنجاح!');
           closeModal('downloadAppModal');
@@ -9836,8 +9862,9 @@
     }
 
     persistSessionState(state.user, token, state.sessionId);
-    $('authView').classList.add('hidden');
-    $('appView').classList.remove('hidden');
+    $('authView')?.classList.add('hidden');
+    $('appShellHost')?.classList.remove('hidden');
+    $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
@@ -9849,12 +9876,14 @@
     const prevToken = state.token;
     if (opts?.explicit) {
       clearStealthSessionPref();
+      try { localStorage.removeItem('arabic_chat_fb_hint_v1'); } catch {}
       window.AsilRealtime?.signOutFirebaseAuth?.();
       if (prevToken) {
         try {
           fetch('/api/logout', {
             method: 'POST',
             headers: { Authorization: `Bearer ${prevToken}` },
+            credentials: 'same-origin',
             keepalive: true
           }).catch(() => {});
         } catch {
@@ -9883,8 +9912,9 @@
       loginBtn.disabled = false;
       if (loginBtn.dataset.origHtml) loginBtn.innerHTML = loginBtn.dataset.origHtml;
     }
-    $('appView').classList.add('hidden');
-    $('authView').classList.remove('hidden');
+    $('appView')?.classList.add('hidden');
+    $('appShellHost')?.classList.add('hidden');
+    $('authView')?.classList.remove('hidden');
   }
 
   function positionEmojiPopover() {
@@ -10066,137 +10096,8 @@
   function bindEvents() {
     if (eventsBound) return;
     eventsBound = true;
-    document.querySelectorAll('.auth-tab').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const t = btn.dataset.authTab;
-        document.querySelectorAll('.auth-tab').forEach((b) => b.classList.toggle('active', b === btn));
-        $('loginForm').classList.toggle('hidden', t !== 'login');
-        $('registerForm').classList.toggle('hidden', t !== 'register');
-        $('guestForm').classList.toggle('hidden', t !== 'guest');
-        $('authError').classList.add('hidden');
-      });
-    });
 
-    let authSubmitInFlight = false;
-
-    $('loginForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (authSubmitInFlight) return;
-      const btn = $('loginForm')?.querySelector('button[type="submit"]');
-      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-      const identifier = String($('loginIdentifier')?.value || '').trim();
-      const password = String($('loginPassword')?.value || '');
-      if (!identifier || !password) {
-        $('authError').textContent = 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.';
-        $('authError').classList.remove('hidden');
-        return;
-      }
-      authSubmitInFlight = true;
-      $('authError').classList.add('hidden');
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
-      }
-      try {
-        const res = await api('/api/login', {
-          method: 'POST',
-          body: { identifier, password }
-        });
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        $('authError').textContent = err?.message || 'تعذر تسجيل الدخول حالياً.';
-        $('authError').classList.remove('hidden');
-      } finally {
-        authSubmitInFlight = false;
-        if (btn) {
-          btn.disabled = false;
-          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
-        }
-      }
-    });
-
-    $('registerForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (authSubmitInFlight) return;
-      const btn = $('registerForm')?.querySelector('button[type="submit"]');
-      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-      authSubmitInFlight = true;
-      $('authError').classList.add('hidden');
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري إنشاء الحساب...';
-      }
-      try {
-        const invitedBy = localStorage.getItem(REF_KEY) || '';
-        const res = await api('/api/register', {
-          method: 'POST',
-          body: {
-            username: String($('regUsername')?.value || '').trim(),
-            email: String($('regEmail')?.value || '').trim(),
-            password: String($('regPassword')?.value || ''),
-            invitedBy
-          }
-        });
-        localStorage.removeItem(REF_KEY);
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        $('authError').textContent = err?.message || 'تعذر إنشاء الحساب حالياً.';
-        $('authError').classList.remove('hidden');
-      } finally {
-        authSubmitInFlight = false;
-        if (btn) {
-          const allowReg = Number(state.settings?.allow_register ?? 1) !== 0;
-          btn.disabled = !allowReg;
-          btn.innerHTML = allowReg
-            ? (btn.dataset.origHtml || '<i class="fa-solid fa-user-plus"></i> إنشاء حساب ودخول')
-            : '<i class="fa-solid fa-lock"></i> التسجيل مغلق مؤقتاً من المالك';
-        }
-      }
-    });
-
-    $('guestForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (authSubmitInFlight) return;
-      const btn = $('guestForm')?.querySelector('button[type="submit"]');
-      if (btn && !btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-      authSubmitInFlight = true;
-      $('authError').classList.add('hidden');
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول كزائر...';
-      }
-      try {
-        let savedGuestKey = '';
-        try {
-          const saved = JSON.parse(localStorage.getItem(GUEST_PROFILE_KEY) || 'null');
-          if (saved && saved.key) savedGuestKey = String(saved.key);
-        } catch {
-          // ignore
-        }
-        const res = await api('/api/guest', {
-          method: 'POST',
-          body: { name: String($('guestName')?.value || '').trim(), guestKey: savedGuestKey }
-        });
-        if (res?.user?.key) {
-          localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify({ key: res.user.key, name: res.user.name }));
-        }
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        $('authError').textContent = err?.message || 'تعذر دخول الزائر حالياً.';
-        $('authError').classList.remove('hidden');
-      } finally {
-        authSubmitInFlight = false;
-        if (btn) {
-          const allowGuest = Number(state.settings?.allow_guests ?? 1) !== 0;
-          btn.disabled = !allowGuest;
-          btn.innerHTML = allowGuest
-            ? (btn.dataset.origHtml || '<i class="fa-solid fa-bolt"></i> دخول فوري كزائر')
-            : '<i class="fa-solid fa-lock"></i> دخول الزوار مغلق مؤقتاً من المالك';
-        }
-      }
-    });
-
-    // Profile dropdown
+    // Auth forms and tabs are wired in /auth-boot.js; sync profile dropdown & back-to-chat button here
     $('profileMenuBtn').addEventListener('click', (e) => {
       e.stopPropagation();
       $('profileDropdown').classList.toggle('hidden');
@@ -10220,6 +10121,7 @@
     $('authBackToChatBtn')?.addEventListener('click', () => {
       if (state.token && state.user) {
         $('authView')?.classList.add('hidden');
+        $('appShellHost')?.classList.remove('hidden');
         $('appView')?.classList.remove('hidden');
         state.guestRegisterReturnToChat = false;
       }
@@ -10309,6 +10211,7 @@
 
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
+      window.__ASIL_DEFERRED_INSTALL_PROMPT__ = e;
       state.deferredInstallPrompt = e;
     });
 
@@ -10388,12 +10291,18 @@
       state.listenerYtMuted = !state.listenerYtMuted;
       state.ytLocalMuted = state.listenerYtMuted;
       localStorage.setItem('asil_mute_yt', state.listenerYtMuted ? '1' : '0');
+      const r = state.currentRoom;
+      const streamKey = r?.youtube_video_id ? `${r.youtube_video_id}|${r.youtube_updated_at || ''}` : '';
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
+        if (r?.youtube_video_id && r?.youtube_is_playing) {
+          state.ytUserAllowedStreamKey = streamKey;
+          state.ytMicPaused = false;
+        }
         sendYoutubeCommand('setVolume', [100]);
         sendYoutubeCommand('unMute');
-        if (!state.ytMicPaused && state.currentRoom?.youtube_is_playing) {
+        if (!state.ytMicPaused && r?.youtube_is_playing) {
           sendYoutubeCommand('playVideo');
         }
       }
@@ -10403,7 +10312,9 @@
 
     $('ytIframe')?.addEventListener('load', () => {
       const iframeEl = $('ytIframe');
-      const hasRoomYt = Boolean(state.currentRoom?.youtube_video_id && state.currentRoom?.youtube_is_playing);
+      const r = state.currentRoom;
+      const streamKey = r?.youtube_video_id ? `${r.youtube_video_id}|${r.youtube_updated_at || ''}` : '';
+      const hasRoomYt = Boolean(r?.youtube_video_id && r?.youtube_is_playing && state.ytUserAllowedStreamKey === streamKey);
       const hasPendingYt = Boolean(iframeEl?.dataset?.videoId && String(iframeEl?.dataset?.streamKey || '').startsWith('pending:'));
       if (hasRoomYt || hasPendingYt) {
         const syncYtAudioState = () => {
@@ -10583,19 +10494,45 @@
       state.listenerYtMuted = !state.listenerYtMuted;
       state.ytLocalMuted = state.listenerYtMuted;
       localStorage.setItem('asil_mute_yt', state.listenerYtMuted ? '1' : '0');
+      const r = state.currentRoom;
+      const streamKey = r?.youtube_video_id ? `${r.youtube_video_id}|${r.youtube_updated_at || ''}` : '';
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
+        if (r?.youtube_video_id && r?.youtube_is_playing) {
+          state.ytUserAllowedStreamKey = streamKey;
+          state.ytMicPaused = false;
+        }
         sendYoutubeCommand('setVolume', [100]);
         sendYoutubeCommand('unMute');
-        if (!state.ytMicPaused && state.currentRoom?.youtube_is_playing) {
+        if (!state.ytMicPaused && r?.youtube_is_playing) {
           sendYoutubeCommand('playVideo');
         }
       }
       renderRoomYoutubeBar();
     });
     $('micMiniYtPlayPauseBtn')?.addEventListener('click', () => {
+      const r = state.currentRoom;
+      const streamKey = r?.youtube_video_id ? `${r.youtube_video_id}|${r.youtube_updated_at || ''}` : '';
+      const wasAllowed = Boolean(streamKey && state.ytUserAllowedStreamKey === streamKey);
+      if (!wasAllowed && streamKey) {
+        state.ytUserAllowedStreamKey = streamKey;
+        state.ytMicPaused = false;
+        if (state.listenerYtMuted) {
+          state.listenerYtMuted = false;
+          state.ytLocalMuted = false;
+          localStorage.setItem('asil_mute_yt', '0');
+        }
+        unlockMobileAudioPlayback();
+        renderRoomYoutubeBar();
+        return;
+      }
       state.ytMicPaused = !state.ytMicPaused;
+      if (!state.ytMicPaused && state.listenerYtMuted) {
+        state.listenerYtMuted = false;
+        state.ytLocalMuted = false;
+        localStorage.setItem('asil_mute_yt', '0');
+      }
       const iframe = $('ytIframe');
       try {
         iframe?.contentWindow?.postMessage(
@@ -11472,7 +11409,16 @@
     let _lastForegroundSyncAt = 0;
     let _lastVersionCheckAt = Date.now();
     const handleForegroundResume = (evt) => {
-      if (document.visibilityState === 'hidden') return;
+      const isHidden = document.visibilityState === 'hidden';
+      document.body?.classList.toggle('app-bg-paused', isHidden);
+      if (isHidden) {
+        if (state.micWaveRaf) {
+          cancelAnimationFrame(state.micWaveRaf);
+          state.micWaveRaf = null;
+        }
+        return;
+      }
+      startMicWaveformLoop();
       const now = Date.now();
       if (evt?.persisted || now - _lastVersionCheckAt > 15000 || state.pendingAppUpdateVersion) {
         _lastVersionCheckAt = now;
@@ -11619,7 +11565,36 @@
     }
   }
 
+  window.__ASIL_ON_AUTH_SUCCESS__ = (authData, opts = {}) => {
+    if (!authData?.user || !authData?.token) return;
+    enterApp(authData.user, authData.token, {
+      freshLogin: Boolean(opts?.freshLogin),
+      sessionId: authData.sessionId || ''
+    });
+  };
+
   async function bootstrap() {
+    const preAuth = window.__ASIL_PRE_AUTH__;
+    if (preAuth?.user && preAuth?.token) {
+      window.__ASIL_PRE_AUTH__ = null;
+      if (preAuth.authGate?.firebaseWebConfig) {
+        state.firebaseWebConfig = preAuth.authGate.firebaseWebConfig;
+      }
+      bindEvents();
+      hydrateLocalMirrorOnBoot();
+      refreshLucideIcons();
+      enterApp(preAuth.user, preAuth.token, {
+        freshLogin: Boolean(preAuth.freshLogin),
+        sessionId: preAuth.sessionId || ''
+      });
+      setInterval(() => {
+        if (state.currentRoom && state.settings?.fx_night_atmosphere === 'auto' && state.userNightPref === 'follow') {
+          renderRoomBanner();
+        }
+      }, 60000);
+      return;
+    }
+
     if (state.token) {
       $('authView')?.classList.add('hidden');
     }

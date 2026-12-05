@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
@@ -456,7 +457,111 @@ function textContainsMemberName(text, memberName) {
 }
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', true);
+
+const COMPRESSIBLE_CONTENT_RE = /^(?:text\/|application\/(?:javascript|json|xml|manifest\+json)|image\/svg\+xml)/i;
+app.use((req, res, next) => {
+  if (req.method === 'HEAD') return next();
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  const useBr = /\bbr\b/i.test(acceptEnc);
+  const useGzip = !useBr && /\bgzip\b/i.test(acceptEnc);
+  if (!useBr && !useGzip) return next();
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  let decided = false;
+  let passthrough = false;
+  let compressor = null;
+
+  const canCompressCurrentResponse = () => {
+    if (res.headersSent) return false;
+    const status = Number(res.statusCode || 200);
+    if (status === 204 || status === 304 || (status >= 100 && status < 200)) return false;
+    if (res.getHeader('Content-Encoding')) return false;
+    const cc = String(res.getHeader('Cache-Control') || '');
+    if (/no-transform/i.test(cc)) return false;
+    const ct = String(res.getHeader('Content-Type') || '');
+    return COMPRESSIBLE_CONTENT_RE.test(ct);
+  };
+
+  const initCompressor = () => {
+    const enc = useBr ? 'br' : 'gzip';
+    res.removeHeader('Content-Length');
+    res.setHeader('Content-Encoding', enc);
+    const varyPrev = String(res.getHeader('Vary') || '');
+    if (!/\baccept-encoding\b/i.test(varyPrev)) {
+      res.setHeader('Vary', varyPrev ? `${varyPrev}, Accept-Encoding` : 'Accept-Encoding');
+    }
+    compressor = useBr
+      ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+      : zlib.createGzip({ level: 6 });
+    compressor.on('data', (chunk) => {
+      origWrite(chunk);
+    });
+    compressor.on('end', () => {
+      origEnd();
+    });
+    compressor.on('error', () => {
+      passthrough = true;
+    });
+  };
+
+  res.write = (chunk, encoding, cb) => {
+    if (typeof encoding === 'function') {
+      cb = encoding;
+      encoding = undefined;
+    }
+    if (!decided) {
+      decided = true;
+      if (canCompressCurrentResponse()) {
+        initCompressor();
+      } else {
+        passthrough = true;
+      }
+    }
+    if (passthrough || !compressor) {
+      return origWrite(chunk, encoding, cb);
+    }
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''), encoding || 'utf8');
+    return compressor.write(buf, cb);
+  };
+
+  res.end = (chunk, encoding, cb) => {
+    if (typeof chunk === 'function') {
+      cb = chunk;
+      chunk = undefined;
+      encoding = undefined;
+    } else if (typeof encoding === 'function') {
+      cb = encoding;
+      encoding = undefined;
+    }
+    if (!decided) {
+      decided = true;
+      const buf = chunk === undefined || chunk === null
+        ? Buffer.alloc(0)
+        : (Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8'));
+      if (buf.length >= 1024 && canCompressCurrentResponse()) {
+        initCompressor();
+        if (cb) compressor.once('end', cb);
+        return compressor.end(buf);
+      }
+      passthrough = true;
+      return origEnd(chunk, encoding, cb);
+    }
+    if (passthrough || !compressor) {
+      return origEnd(chunk, encoding, cb);
+    }
+    if (cb) compressor.once('end', cb);
+    if (chunk !== undefined && chunk !== null) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8');
+      return compressor.end(buf);
+    }
+    return compressor.end();
+  };
+
+  return next();
+});
 
 // SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
 app.get('/sitemap.xml', (_req, res) => {
@@ -482,6 +587,7 @@ app.get('/robots.txt', (_req, res) => {
 
 const ASSET_HASH_TARGETS = [
   { url: '/styles.css', file: path.join(__dirname, 'public', 'styles.css') },
+  { url: '/auth-boot.js', file: path.join(__dirname, 'public', 'auth-boot.js') },
   { url: '/media-resizer.js', file: path.join(__dirname, 'public', 'media-resizer.js') },
   { url: '/firebase-client.js', file: path.join(__dirname, 'public', 'firebase-client.js') },
   { url: '/app.js', file: path.join(__dirname, 'public', 'app.js') }
@@ -502,11 +608,14 @@ const ASSET_HASHES = Object.fromEntries(
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
+const CHAT_SHELL_PATH = path.join(__dirname, 'private_app', 'chat-shell.html');
+const CHAT_SHELL_HASH = computeFileShortHash(CHAT_SHELL_PATH);
 const BUILD_ASSET_VERSION = crypto
   .createHash('sha1')
   .update(
     [
       INDEX_HTML_HASH,
+      CHAT_SHELL_HASH,
       ADMIN_HTML_HASH,
       ADMIN_PANEL_HASH,
       ...Object.values(ASSET_HASHES),
@@ -534,6 +643,13 @@ function renderVersionedHtmlFile(absPath) {
 
 const CACHED_INDEX_HTML = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html'));
 const CACHED_ADMIN_HTML = renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'));
+const CACHED_CHAT_SHELL_HTML = (() => {
+  try {
+    return fs.readFileSync(CHAT_SHELL_PATH);
+  } catch {
+    return Buffer.from('', 'utf8');
+  }
+})();
 
 function setNoCacheHeaders(res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -547,6 +663,29 @@ app.get(['/', '/index.html'], (_req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(CACHED_INDEX_HTML);
 });
+
+// Gate internal chat script behind active user authentication
+app.get('/app.js', async (req, res, next) => {
+  try {
+    const u = await resolveAuthFromRequestAsync(req);
+    if (!u || u.banned) {
+      setNoCacheHeaders(res);
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      return res.status(u?.banned ? 403 : 401).send('/* 401 Unauthorized */');
+    }
+    const reqVer = String(req.query?.v || '').trim();
+    if (reqVer && reqVer === ASSET_HASHES['/app.js']) {
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    } else {
+      setNoCacheHeaders(res);
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    return res.sendFile(path.join(__dirname, 'public', 'app.js'));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 app.use('/uploads', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
 app.use(
   express.static(path.join(__dirname, 'public'), {
@@ -556,6 +695,10 @@ app.use(
     setHeaders(res, filePath) {
       const normalized = String(filePath || '').replace(/\\/g, '/');
       const base = path.basename(normalized);
+      if (base === 'sw.js') {
+        setNoCacheHeaders(res);
+        return;
+      }
       const assetUrl = `/${base}`;
       const expectedHash = ASSET_HASHES[assetUrl];
       const reqVer = String(res.req?.query?.v || '').trim();
@@ -597,19 +740,19 @@ for (const method of ['get', 'post', 'put', 'delete', 'patch']) {
 
 app.get('/healthz', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
 });
 app.get('/health', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
 });
 app.get('/api/health', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
 });
 app.get('/api/version', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, version: BUILD_ASSET_VERSION, assets: ASSET_HASHES });
+  res.json({ ok: true, version: BUILD_ASSET_VERSION });
 });
 
 function getClientIp(reqOrSocket) {
@@ -1136,10 +1279,81 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
   return null;
 }
 
+const AUTH_COOKIE_NAME = 'asil_app_auth';
+
+function parseCookieHeader(rawCookie = '') {
+  const out = {};
+  if (!rawCookie) return out;
+  for (const part of String(rawCookie).split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isSecureRequest(req) {
+  if (req?.secure) return true;
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function setSessionAuthCookie(req, res, token) {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  const parts = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(clean)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${365 * 24 * 60 * 60}`
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionAuthCookie(req, res) {
+  const parts = [
+    `${AUTH_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0'
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function getAuthenticatedAppAssetsPayload() {
+  return {
+    buildVersion: BUILD_ASSET_VERSION,
+    chatShellUrl: `/api/app/shell?v=${CHAT_SHELL_HASH}`,
+    appJsUrl: `/app.js?v=${ASSET_HASHES['/app.js']}`,
+    firebaseClientJsUrl: `/firebase-client.js?v=${ASSET_HASHES['/firebase-client.js']}`,
+    mediaResizerJsUrl: `/media-resizer.js?v=${ASSET_HASHES['/media-resizer.js']}`
+  };
+}
+
+function extractRequestAuthToken(req, tokenOverride = '') {
+  if (tokenOverride) return String(tokenOverride).trim();
+  const auth = String(req.headers.authorization || '');
+  if (auth.startsWith('Bearer ')) {
+    const bearer = auth.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie || '');
+  return String(cookies[AUTH_COOKIE_NAME] || cookies.ac_session_token || '').trim();
+}
+
 function resolveAuthFromRequest(req, tokenOverride = '') {
-  const auth = req.headers.authorization || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const token = String(tokenOverride || bearer || '').trim();
+  const token = extractRequestAuthToken(req, tokenOverride);
   const telemetry = getClientTelemetry(req);
   const meta = {};
   const user = resolveAuthUserFromToken(token, telemetry, meta);
@@ -1175,9 +1389,7 @@ async function resolveAuthFromRequestAsync(req, tokenOverride = '', { forceFresh
     if (syncUser) return syncUser;
   }
 
-  const auth = req.headers.authorization || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const token = String(tokenOverride || bearer || '').trim();
+  const token = extractRequestAuthToken(req, tokenOverride);
   const payload = verifyToken(token);
   if (!payload) return null;
 
@@ -2645,7 +2857,13 @@ app.post('/api/auth/firebase', async (req, res) => {
     });
     await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
-    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
+    setSessionAuthCookie(req, res, token);
+    return res.json({
+      token,
+      sessionId: extractSessionIdFromToken(token),
+      user: mapped,
+      appAssets: getAuthenticatedAppAssetsPayload()
+    });
   } catch (err) {
     console.error('Firebase Auth error:', err);
     return res.status(500).json({ error: 'تعذر إتمام المصادقة عبر Firebase.' });
@@ -2734,7 +2952,13 @@ app.post('/api/register', async (req, res) => {
     });
     await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
-    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
+    setSessionAuthCookie(req, res, token);
+    return res.json({
+      token,
+      sessionId: extractSessionIdFromToken(token),
+      user: mapped,
+      appAssets: getAuthenticatedAppAssetsPayload()
+    });
   } catch (err) {
     console.error('Register error:', err);
     return res.status(500).json({ error: 'تعذر إنشاء الحساب حالياً.' });
@@ -2818,7 +3042,13 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    return res.json({ token, sessionId: extractSessionIdFromToken(token), user: mapped });
+    setSessionAuthCookie(req, res, token);
+    return res.json({
+      token,
+      sessionId: extractSessionIdFromToken(token),
+      user: mapped,
+      appAssets: getAuthenticatedAppAssetsPayload()
+    });
   } catch (err) {
     console.error('Login error:', err);
     return res.status(500).json({ error: 'حدث خطأ أثناء تسجيل الدخول.' });
@@ -2869,7 +3099,13 @@ app.post('/api/guest', async (req, res) => {
       guestName: user.name,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    return res.json({ token, sessionId: extractSessionIdFromToken(token), user });
+    setSessionAuthCookie(req, res, token);
+    return res.json({
+      token,
+      sessionId: extractSessionIdFromToken(token),
+      user,
+      appAssets: getAuthenticatedAppAssetsPayload()
+    });
   } catch (err) {
     console.error('Guest login error:', err);
     return res.status(500).json({ error: 'تعذر دخول الزائر حالياً.' });
@@ -2915,7 +3151,13 @@ app.get('/api/me', async (req, res) => {
       }
     }
     const effToken = nextToken || req._authRawToken || '';
-    return res.json({ user: u, token: nextToken || undefined, sessionId: extractSessionIdFromToken(effToken) || payload?.sid || '' });
+    if (effToken) setSessionAuthCookie(req, res, effToken);
+    return res.json({
+      user: u,
+      token: nextToken || undefined,
+      sessionId: extractSessionIdFromToken(effToken) || payload?.sid || '',
+      appAssets: getAuthenticatedAppAssetsPayload()
+    });
   } catch (err) {
     console.error('GET /api/me error:', err);
     return res.status(500).json({ error: 'تعذر التحقق من الجلسة.' });
@@ -2924,8 +3166,7 @@ app.get('/api/me', async (req, res) => {
 
 app.post('/api/logout', async (req, res) => {
   try {
-    const auth = req.headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const token = extractRequestAuthToken(req);
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
@@ -2934,33 +3175,22 @@ app.post('/api/logout', async (req, res) => {
     if (uKey) {
       removeOnlinePresence(uKey);
     }
+    clearSessionAuthCookie(req, res);
     return res.json({ ok: true });
   } catch {
+    clearSessionAuthCookie(req, res);
     return res.json({ ok: true });
   }
 });
 
-// ==========================================
-// PUBLIC CONFIG, RANKS, EMOJIS, NEWS, GIFTS
-// ==========================================
-app.get('/api/ranks', (_req, res) => {
-  res.json({ ranks: db.getAllRanks() });
-});
-
-app.get('/api/emojis', (_req, res) => {
-  res.json({ emojis: db.getAllCustomEmojis() });
-});
-
-app.get('/api/settings/public', (req, res) => {
-  const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+function buildClientFirebaseWebConfig() {
   const webApiKey = String(
     process.env.FIREBASE_WEB_API_KEY ||
       process.env.FIREBASE_API_KEY ||
       db.FIREBASE_WEB_CONFIG?.apiKey ||
       ''
   ).trim();
-  const firebaseWebConfig = webApiKey
+  return webApiKey
     ? {
         apiKey: webApiKey,
         authDomain: String(process.env.FIREBASE_AUTH_DOMAIN || `${db.FIREBASE_PROJECT_ID}.firebaseapp.com`),
@@ -2972,11 +3202,75 @@ app.get('/api/settings/public', (req, res) => {
         projectId: db.FIREBASE_PROJECT_ID,
         firestoreDatabaseId: db.FIRESTORE_DATABASE_ID
       };
+}
+
+app.get('/api/app/shell', requireAuth, (req, res) => {
+  const reqVer = String(req.query?.v || '').trim();
+  if (reqVer && reqVer === CHAT_SHELL_HASH) {
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  } else {
+    setNoCacheHeaders(res);
+  }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  return res.status(200).send(CACHED_CHAT_SHELL_HTML);
+});
+
+app.get('/api/auth/gate', (req, res) => {
+  const { ip, deviceId, fingerprint } = getClientTelemetry(req);
+  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  const s = db.getPublicSiteSettings();
+  const units = Array.isArray(s.ad_units) ? s.ad_units : [];
+  const adsAuth = units
+    .filter((a) => a && a.enabled !== false && (!a.placement || a.placement === 'both' || a.placement === 'auth'))
+    .map((a) => ({
+      id: a.id || '',
+      code: String(a.code || ''),
+      placement: a.placement || 'auth'
+    }));
+  setNoCacheHeaders(res);
+  return res.json({
+    buildVersion: BUILD_ASSET_VERSION,
+    gate: {
+      siteName: s.site_name || 'شات العرب الاصيل',
+      siteDescription: s.site_description || '',
+      siteLogo: s.site_logo || '',
+      welcomeMessage: s.welcome_message || '',
+      allowRegister: Number(s.allow_register ?? 1) !== 0,
+      allowGuests: Number(s.allow_guests ?? 1) !== 0,
+      adsAuth,
+      customCss: String(s.custom_css || ''),
+      customHtml: String(s.custom_html || '')
+    },
+    firebaseWebConfig: buildClientFirebaseWebConfig(),
+    deviceBan: deviceBan
+      ? {
+          banned: true,
+          banType: deviceBan.ban_type || 'device',
+          reason: deviceBan.reason || 'تم حظر هذا الجهاز من دخول الشات.'
+        }
+      : null
+  });
+});
+
+// ==========================================
+// PUBLIC CONFIG, RANKS, EMOJIS, NEWS, GIFTS (AUTHENTICATED)
+// ==========================================
+app.get('/api/ranks', requireAuth, (_req, res) => {
+  res.json({ ranks: db.getAllRanks() });
+});
+
+app.get('/api/emojis', requireAuth, (_req, res) => {
+  res.json({ emojis: db.getAllCustomEmojis() });
+});
+
+app.get('/api/settings/public', requireAuth, (req, res) => {
+  const { ip, deviceId, fingerprint } = getClientTelemetry(req);
+  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   setNoCacheHeaders(res);
   res.json({
     buildVersion: BUILD_ASSET_VERSION,
     settings: db.getPublicSiteSettings(),
-    firebaseWebConfig,
+    firebaseWebConfig: buildClientFirebaseWebConfig(),
     deviceBan: deviceBan
       ? {
           banned: true,
@@ -3319,7 +3613,7 @@ app.post('/api/upload/profile-music', requireRegistered, (req, res, next) => {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ error: 'الحد الأقصى لحجم أغنية البروفايل هو 2 ميجابايت.' });
       }
-      return res.status(400).json({ error: err.message || 'تعذر رفع الملف الصوتي.' });
+      return res.status(400).json({ error: 'تعذر رفع الملف الصوتي.' });
     }
     return next();
   });
@@ -3393,7 +3687,7 @@ app.post('/api/upload/sound', requireOwner, (req, res, next) => {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ error: 'حجم النغمة يتجاوز الحد الأقصى المسموح (200 كيلوبايت) لضمان خفة الشات.' });
       }
-      return res.status(400).json({ error: err.message || 'تعذر رفع ملف النغمة الصوتية.' });
+      return res.status(400).json({ error: 'تعذر رفع ملف النغمة الصوتية.' });
     }
     return next();
   });
@@ -3594,7 +3888,7 @@ app.post('/api/upload/bot-avatar', requireBotAccess, uploadAvatar.single('file')
 // ==========================================
 // YOUTUBE SEARCH BY NAME & RADIO STATIONS
 // ==========================================
-app.get('/api/radio/stations', (_req, res) => {
+app.get('/api/radio/stations', requireAuth, (_req, res) => {
   res.json({ stations: getActiveRadioStations() });
 });
 
@@ -4057,7 +4351,7 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
   return res.json({ user: mapUserRow(updated) });
 });
 
-app.get('/api/shop/items', (_req, res) => {
+app.get('/api/shop/items', requireAuth, (_req, res) => {
   const s = db.getSiteSettings();
   res.json({
     storeEnabled: Number(s.feat_store) !== 0,
@@ -4184,11 +4478,11 @@ app.post('/api/shop/equip', requireRegistered, async (req, res) => {
 // ==========================================
 // GIFTS SYSTEM
 // ==========================================
-app.get('/api/gifts/catalog', (_req, res) => {
+app.get('/api/gifts/catalog', requireAuth, (_req, res) => {
   res.json({ gifts: db.getGiftsCatalog() });
 });
 
-app.get('/api/gifts/user/:key', (req, res) => {
+app.get('/api/gifts/user/:key', requireAuth, (req, res) => {
   const targetKey = decodeURIComponent(req.params.key || '');
   res.json(db.getGiftsForUser(targetKey));
 });
@@ -4286,7 +4580,7 @@ app.post('/api/gifts/send', requireRegistered, async (req, res) => {
 // ==========================================
 // NEWS SYSTEM
 // ==========================================
-app.get('/api/news', (_req, res) => {
+app.get('/api/news', requireAuth, (_req, res) => {
   res.json({ news: db.getAllNews() });
 });
 
@@ -4592,7 +4886,7 @@ app.post('/api/reports', requireAuth, async (req, res) => {
   return res.json({ report });
 });
 
-app.get('/api/leaderboards', (_req, res) => {
+app.get('/api/leaderboards', requireAuth, (_req, res) => {
   const all = db.getAllRegisteredUsers();
   const onlineKeys = new Set();
   for (const e of onlinePresenceMap.values()) {
@@ -8438,7 +8732,8 @@ app.get('/api/owner/backup', requireOwner, async (_req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="asil-chat-backup-${stamp}.json"`);
     return res.send(JSON.stringify(bundle));
   } catch (err) {
-    return res.status(500).json({ error: `تعذر إنشاء النسخة الاحتياطية: ${err.message}` });
+    console.error('[owner/backup] failed:', err);
+    return res.status(500).json({ error: 'تعذر إنشاء النسخة الاحتياطية حالياً.' });
   }
 });
 
@@ -8485,7 +8780,8 @@ app.post('/api/owner/restore', requireOwner, express.json({ limit: '80mb' }), as
       ranks: db.getAllRanks()
     });
   } catch (err) {
-    return res.status(500).json({ error: `فشلت استعادة البيانات: ${err.message}` });
+    console.error('[owner/restore] failed:', err);
+    return res.status(500).json({ error: 'فشلت استعادة البيانات، يرجى التحقق من صحة الملف.' });
   }
 });
 
@@ -10805,15 +11101,20 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
   return res.json({ ok: true, room: pubRoom });
 });
 
-// Handle Multer / Upload errors gracefully without crashing
+// Handle Multer / Upload & Express errors safely without exposing internal stack details
 app.use((err, _req, res, _next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') {
     return res.status(400).json({ error: 'حجم الملف يتجاوز الحد الأقصى المسموح به (5MB للإطارات والصور / 6MB للصوت).' });
   }
   if (err) {
-    return res.status(400).json({ error: err.message || 'خطأ في معالجة الطلب.' });
+    console.error('[Express Error Handler]', err?.stack || err);
+    const msg = String(err.message || '');
+    const isSafeArabicValidation = /^[\u0600-\u06FF\s0-9.,:!؟()-]+$/.test(msg) && msg.length > 0 && msg.length <= 160;
+    return res.status(err.statusCode || err.status || 400).json({
+      error: isSafeArabicValidation ? msg : 'تعذر إتمام الطلب، يرجى المحاولة مجدداً.'
+    });
   }
-  return res.status(500).json({ error: 'خطأ غير متوقع في الخادم.' });
+  return res.status(500).json({ error: 'حدث خطأ غير متوقع في الخادم.' });
 });
 
 const server = http.createServer(app);
@@ -11133,7 +11434,7 @@ async function start() {
   startScheduledMessagesLoop();
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Arabic CodyChat Server (Socket.io + Firebase Real-Time) listening on http://0.0.0.0:${PORT}`);
+    console.log(`Asil Arab Chat Server (Socket.io + Real-Time) listening on http://0.0.0.0:${PORT}`);
   });
 }
 

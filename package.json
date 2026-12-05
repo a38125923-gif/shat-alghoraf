@@ -6,8 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "lint": "node --check db.js && node --check server.js && node --check public/media-resizer.js && node --check public/firebase-client.js && node --check public/app.js && node --check private_admin/admin-panel.js",
-    "build": "node --check db.js && node --check server.js && node --check public/media-resizer.js && node --check public/firebase-client.js && node --check public/app.js && node --check private_admin/admin-panel.js"
+    "lint": "node --check db.js && node --check server.js && node --check public/media-resizer.js && node --check public/firebase-client.js && node --check public/auth-boot.js && node --check public/sw.js && node --check public/app.js && node --check private_admin/admin-panel.js",
+    "build": "node --check db.js && node --check server.js && node --check public/media-resizer.js && node --check public/firebase-client.js && node --check public/auth-boot.js && node --check public/sw.js && node --check public/app.js && node --check private_admin/admin-panel.js"
   },
   "engines": {
     "node": ">=22.12.0"

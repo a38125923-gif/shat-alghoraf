@@ -206,7 +206,7 @@
       document.getElementById('admGoogleBtn')?.addEventListener('click', async () => {
         gateErr.classList.add('hidden');
         try {
-          const pubRes = await fetch('/api/settings/public');
+          const pubRes = await fetch('/api/auth/gate');
           const pub = await pubRes.json().catch(() => ({}));
           if (!window.AsilRealtime?.signInWithGoogle) throw new Error('تسجيل Google غير متاح حالياً.');
           const gRes = await window.AsilRealtime.signInWithGoogle(pub.firebaseWebConfig);
@@ -231,6 +231,7 @@
           const authData = await authRes.json().catch(() => ({}));
           if (!authRes.ok || !authData.token) throw new Error(authData.error || 'فشل تسجيل Google.');
           localStorage.setItem(TOKEN_KEY, authData.token);
+          try { localStorage.setItem('arabic_chat_fb_hint_v1', '1'); } catch {}
           await bootSession();
         } catch (err) {
           showGate(err.message || 'فشل تسجيل الدخول عبر Google.');
