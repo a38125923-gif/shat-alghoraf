@@ -1328,6 +1328,7 @@
     }
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.add('hidden');
+    $('appShellHost')?.classList.add('hidden');
     const overlay = $('bannedOverlay');
     const txtEl = $('bannedOverlayReasonText');
     const subEl = $('bannedOverlaySubText');
@@ -1341,7 +1342,7 @@
         banType === 'device'
           ? 'نوع الحظر: حظر ذكي للجهاز والمتصفح — لا يمكن الدخول من هذا الجهاز أو المتصفح.'
           : banType === 'xban'
-            ? 'نوع الحظر: حظر شامل (حساب + جهاز + IP).'
+            ? 'نوع الحظر: حظر شامل (حساب + جهاز + الشبكة).'
             : banType === 'account'
               ? 'نوع الحظر: حظر الحساب من الإدارة.'
               : '';
