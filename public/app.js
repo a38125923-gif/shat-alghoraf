@@ -1181,7 +1181,7 @@
       </div>
     `.trim();
     overlay = host.firstElementChild;
-    const anchor = $('bannedOverlay');
+    const anchor = $('toastContainer');
     if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(overlay, anchor);
     else document.body.appendChild(overlay);
     return overlay;
@@ -1439,6 +1439,26 @@
     return data;
   }
 
+  function ensureBannedOverlayMounted() {
+    let overlay = $('bannedOverlay');
+    if (overlay) return overlay;
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div id="bannedOverlay" class="banned-fullscreen-overlay hidden" role="alertdialog" aria-modal="true">
+        <div class="banned-fullscreen-card">
+          <div class="banned-fullscreen-icon"><i class="fa-solid fa-ban"></i></div>
+          <h2 id="bannedOverlayReasonText">تم حظرك من الشات</h2>
+          <p id="bannedOverlaySubText" class="banned-fullscreen-sub"></p>
+        </div>
+      </div>
+    `.trim();
+    overlay = host.firstElementChild;
+    const anchor = $('toastContainer');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(overlay, anchor);
+    else document.body.appendChild(overlay);
+    return overlay;
+  }
+
   function showBanBlockedScreen(info = null) {
     stopProfileMusic();
     stopRadioStream();
@@ -1451,7 +1471,7 @@
     }
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.add('hidden');
-    const overlay = $('bannedOverlay');
+    const overlay = ensureBannedOverlayMounted();
     const txtEl = $('bannedOverlayReasonText');
     const subEl = $('bannedOverlaySubText');
     const reasonText = String(info?.reason || '').trim();
@@ -1473,7 +1493,7 @@
   }
 
   function hideBanBlockedScreen() {
-    $('bannedOverlay')?.classList.add('hidden');
+    $('bannedOverlay')?.remove();
   }
 
   function formatRemainingMmSs(ms) {
@@ -1703,6 +1723,7 @@
     ['modReasonModal', 'rankPickerModal', 'roomSettingsModal', 'topRoomGearBtn', 'roomSettingsBtn'].forEach((id) => {
       $(id)?.remove();
     });
+    if (typeof teardownNewsPublisherUi === 'function') teardownNewsPublisherUi();
   }
 
   function syncConditionalModerationAndRoomUi() {
@@ -1716,6 +1737,9 @@
       $('roomSettingsModal')?.remove();
       $('topRoomGearBtn')?.remove();
       $('roomSettingsBtn')?.remove();
+    }
+    if (typeof canPublishNewsUi === 'function' && !canPublishNewsUi()) {
+      if (typeof teardownNewsPublisherUi === 'function') teardownNewsPublisherUi();
     }
   }
 
@@ -1739,6 +1763,7 @@
       'drawerAdminBtn',
       'custStealthCard'
     ].forEach((id) => $(id)?.remove());
+    if (typeof teardownNewsPublisherUi === 'function') teardownNewsPublisherUi();
   }
 
   const STEALTH_SESSION_KEY = 'asil_stealth_state_v1';
@@ -2890,7 +2915,7 @@
       state.soundMuted = defSiteVol === 0;
       syncMemberSoundVolumeUI();
     }
-    if (!$('emojiPopover')?.classList.contains('hidden')) {
+    if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) {
       renderEmojiPopoverGrid();
     }
     if ($('dynamicCmsCss') && $('dynamicCmsCss').textContent !== (s.custom_css || '')) {
@@ -2987,7 +3012,7 @@
     }
 
     syncChatComposerLockState();
-    if (!$('inlineMsgStyleBar')?.classList.contains('hidden')) {
+    if ($('inlineMsgStyleBar') && !$('inlineMsgStyleBar').classList.contains('hidden')) {
       renderInlineMsgStyleBar();
     }
     if (!skipMirror) syncLocalMirror();
@@ -3069,11 +3094,44 @@
     }
   }
 
+  function ensureGlobalBroadcastPopupMounted() {
+    if (!state.token || !state.user) return null;
+    let overlay = $('globalBroadcastPopupOverlay');
+    if (overlay) return overlay;
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gbPopupTitle">
+        <div id="globalBroadcastPopupCard" class="broadcast-popup-card broadcast-style-gold_3d">
+          <div class="broadcast-popup-glow" aria-hidden="true"></div>
+          <div class="broadcast-popup-header">
+            <div class="broadcast-popup-badge"><i class="fa-solid fa-bullhorn"></i> إعلان إداري عاجل</div>
+            <button type="button" id="gbPopupCloseX" class="broadcast-popup-x" title="إغلاق" aria-label="إغلاق">✕</button>
+          </div>
+          <h2 id="gbPopupTitle" class="broadcast-popup-title">إعلان عام</h2>
+          <div id="gbPopupContent" class="broadcast-popup-content"></div>
+          <div class="broadcast-popup-meta">
+            <span id="gbPopupSender"><i class="fa-solid fa-crown"></i> الإدارة العليا</span>
+            <span id="gbPopupTime">الآن</span>
+          </div>
+          <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
+            <i class="fa-solid fa-check"></i> إغلاق
+          </button>
+        </div>
+      </div>
+    `.trim();
+    overlay = host.firstElementChild;
+    const anchor = $('toastContainer');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(overlay, anchor);
+    else document.body.appendChild(overlay);
+    return overlay;
+  }
+
   function hideGlobalBroadcastPopup() {
-    $('globalBroadcastPopupOverlay')?.classList.add('hidden');
+    $('globalBroadcastPopupOverlay')?.remove();
   }
 
   function showGlobalBroadcastPopup(payload) {
+    if (!state.token || !state.user) return;
     if (!payload || !payload.content) return;
     const bcTs = Number(payload.ts || 0);
     const bcId = String(payload.id || (bcTs > 0 ? `bc_${bcTs}_${String(payload.content).slice(0, 20)}` : ''));
@@ -3093,14 +3151,13 @@
     markBroadcastSeen(bcId);
     state.dismissedBroadcastTs = bcTs || Date.now();
 
-    const overlay = $('globalBroadcastPopupOverlay');
+    const overlay = ensureGlobalBroadcastPopupMounted();
     const card = $('globalBroadcastPopupCard');
     const titleEl = $('gbPopupTitle');
     const contentEl = $('gbPopupContent');
     const senderEl = $('gbPopupSender');
     const timeEl = $('gbPopupTime');
     if (!overlay || !card || !contentEl) {
-      renderUrgentBroadcastBanner(payload);
       return;
     }
 
@@ -3425,6 +3482,7 @@
       effectiveFrame = isOwner ? 'gold_royal' : 'none';
     }
     const wrap = $('topAvatarWrap');
+    if (!wrap) return;
     wrap.className = `avatar-wrap frame-${effectiveFrame}`;
     syncFrameOrnament(wrap, effectiveFrame, isOwnerGalaxy);
     if (u.avatarUrl) {
@@ -3494,13 +3552,13 @@
 
   function renderRoomBanner() {
     const r = state.currentRoom;
-    if (!r) return;
+    if (!r || !$('roomBannerName')) return;
     const roomTitle = `${r.name}${r.is_frozen ? ' ❄️' : ''}`;
     $('roomBannerName').textContent = roomTitle;
     if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = roomTitle;
-    $('roomBannerDesc').textContent = r.description || '';
-    $('roomBannerImg').src = r.image_url || DEFAULT_ROOM_SVG;
-    $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
+    if ($('roomBannerDesc')) $('roomBannerDesc').textContent = r.description || '';
+    if ($('roomBannerImg')) $('roomBannerImg').src = r.image_url || DEFAULT_ROOM_SVG;
+    if ($('roomActivityBadge')) $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
     const canManageCurRoom = canManageSpecificRoom(r);
     if (canManageCurRoom) {
       if (!$('topRoomGearBtn') && $('topRoomChip')) {
@@ -3605,6 +3663,7 @@
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
 
     const stage = $('chatStage');
+    if (!stage) return;
     const rawTheme = r.bg_theme || 'classic_light';
     const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
     const isDarkStage = Boolean(nightOn || rawTheme === 'royal_night' || r.wallpaper_url || r.bg_custom);
@@ -5787,9 +5846,7 @@
     }
   }
 
-  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-    btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
-  });
+  // Modal close handlers for dynamic chat modals are wired in bindChatShellEvents()
 
   function computeUserRanks(userKey) {
     const members = [...(state.persistentMembers || [])];
@@ -7968,6 +8025,88 @@
   // ==========================================
   // NEWS MODAL & PUBLISHER
   // ==========================================
+  function canPublishNewsUi(userObj = state.user) {
+    if (!userObj || userObj.isGuest) return false;
+    if (isExclusiveOwnerObj(userObj)) return true;
+    return Boolean(hasPerm('publish_news'));
+  }
+
+  function teardownNewsPublisherUi() {
+    $('newsPublishBar')?.remove();
+    $('newsComposerForm')?.remove();
+  }
+
+  function ensureNewsPublisherUiMounted() {
+    if (!canPublishNewsUi()) {
+      teardownNewsPublisherUi();
+      return false;
+    }
+    const modalBody = document.querySelector('#newsModal .modal-body');
+    const feedList = $('newsFeedList');
+    if (!modalBody || !feedList) return false;
+
+    if (!$('newsPublishBar')) {
+      const barHost = document.createElement('div');
+      barHost.innerHTML = `
+        <div id="newsPublishBar" class="news-publish-bar">
+          <button type="button" id="toggleNewsComposerBtn" class="btn-primary btn-sm"><i class="fa-solid fa-plus"></i> نشر خبر جديد</button>
+        </div>
+      `.trim();
+      modalBody.insertBefore(barHost.firstElementChild, feedList);
+    }
+
+    if (!$('newsComposerForm')) {
+      const formHost = document.createElement('div');
+      formHost.innerHTML = `
+        <div id="newsComposerForm" class="news-composer hidden">
+          <input type="text" id="newsTitleInput" placeholder="عنوان الخبر..." maxlength="120" />
+          <textarea id="newsContentInput" rows="3" placeholder="تفاصيل الخبر أو الإعلان..." maxlength="2000"></textarea>
+          <div class="inline-row">
+            <input type="file" id="newsImageFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" />
+            <input type="text" id="newsImageUrl" placeholder="أو رابط صورة الخبر (اختياري)" />
+          </div>
+          <button type="button" id="submitNewsBtn" class="btn-primary"><i class="fa-solid fa-rocket"></i> نشر الخبر للجميع</button>
+        </div>
+      `.trim();
+      modalBody.insertBefore(formHost.firstElementChild, feedList);
+
+      $('toggleNewsComposerBtn')?.addEventListener('click', () => {
+        $('newsComposerForm')?.classList.toggle('hidden');
+      });
+      $('submitNewsBtn')?.addEventListener('click', async () => {
+        const btn = $('submitNewsBtn');
+        if (btn) btn.disabled = true;
+        try {
+          let imageUrl = $('newsImageUrl')?.value.trim() || '';
+          const file = $('newsImageFile')?.files?.[0];
+          if (file) {
+            const processed = await processAppImageFile(file, 'news');
+            const fd = new FormData();
+            fd.append('file', processed.file);
+            const up = await api('/api/upload/news', { method: 'POST', body: fd });
+            imageUrl = up.url;
+          }
+          await api('/api/news', {
+            method: 'POST',
+            body: { title: $('newsTitleInput')?.value || '', content: $('newsContentInput')?.value || '', imageUrl }
+          });
+          if ($('newsTitleInput')) $('newsTitleInput').value = '';
+          if ($('newsContentInput')) $('newsContentInput').value = '';
+          if ($('newsImageUrl')) $('newsImageUrl').value = '';
+          if ($('newsImageFile')) $('newsImageFile').value = '';
+          $('newsComposerForm')?.classList.add('hidden');
+          showToast('تم نشر الخبر للجميع!');
+          openNewsModal();
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+    }
+    return true;
+  }
+
   async function openNewsModal() {
     try {
       const res = await api('/api/news');
@@ -7975,18 +8114,19 @@
     } catch {
       // fallback
     }
-    const canPublish = state.user?.role === 'site_owner' || hasPerm('publish_news');
-    $('newsPublishBar').classList.toggle('hidden', !canPublish);
+    ensureNewsPublisherUiMounted();
     renderNewsFeed();
     openModal('newsModal');
     markNewsSeenNow();
   }
 
   function renderNewsFeed() {
+    const listEl = $('newsFeedList');
+    if (!listEl) return;
     const canDel = state.user?.role === 'site_owner' || hasPerm('publish_news') || hasPerm('access_panel');
     const myKey = state.user?.key || '';
     const isGuestUser = !state.user || state.user.isGuest;
-    $('newsFeedList').innerHTML = state.news.length
+    listEl.innerHTML = state.news.length
       ? state.news.map((n) => {
           const likedBy = Array.isArray(n.liked_by) ? n.liked_by : [];
           const isLiked = Boolean(myKey && likedBy.includes(myKey));
@@ -8612,7 +8752,7 @@
       </div>
     `.trim();
     modal = host.firstElementChild;
-    const anchor = $('globalBroadcastPopupOverlay');
+    const anchor = $('toastContainer');
     if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(modal, anchor);
     else document.body.appendChild(modal);
     modal.querySelector('[data-close-modal="rankPickerModal"]')?.addEventListener('click', () => closeModal('rankPickerModal'));
@@ -9304,7 +9444,7 @@
       </div>
     `.trim();
     modal = host.firstElementChild;
-    const anchor = $('globalBroadcastPopupOverlay');
+    const anchor = $('toastContainer');
     if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(modal, anchor);
     else document.body.appendChild(modal);
 
@@ -9489,7 +9629,7 @@
           state.shopItems.frames = catalog;
           renderUserIdentity();
           renderRoomUsers();
-          if (!$('customizeModal')?.classList.contains('hidden')) {
+          if ($('customizeModal') && !$('customizeModal').classList.contains('hidden')) {
             updateCustomizePreview();
           }
         }
@@ -10031,7 +10171,7 @@
         onEmojis(emojis) {
           state.emojis = Array.isArray(emojis) ? emojis : [];
           syncLocalMirror();
-          if (!$('emojiPopover')?.classList.contains('hidden')) {
+          if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) {
             renderEmojiPopoverGrid();
           }
         },
@@ -10041,7 +10181,7 @@
           if ($('storeModal') && !$('storeModal').classList.contains('hidden')) {
             renderStoreTab(state.activeStoreTab || 'store');
           }
-          if (!$('customizeModal')?.classList.contains('hidden')) {
+          if ($('customizeModal') && !$('customizeModal').classList.contains('hidden')) {
             const isGuestUser = !state.user || state.user.isGuest;
             const isOwnerSelf = state.user?.role === 'site_owner';
             const canAddons = !isGuestUser && (isOwnerSelf || hasPerm('use_addons'));
@@ -10139,7 +10279,7 @@
           if (payload.latestNews && actorIsOther) {
             playNotificationChime('news_wall', { dedupKey: `news:${payload.latestNews.id || Date.now()}` });
           }
-          const newsModalOpen = !$('newsModal')?.classList.contains('hidden');
+          const newsModalOpen = Boolean($('newsModal') && !$('newsModal').classList.contains('hidden'));
           if (newsModalOpen) {
             renderNewsFeed();
             markNewsSeenNow();
@@ -10328,6 +10468,7 @@
     }
 
     persistSessionState(state.user, token, state.sessionId);
+    ensureChatAppShellMounted();
     ensureStoreUiMounted();
     syncConditionalModerationAndRoomUi();
     $('authView')?.classList.add('hidden');
@@ -10379,7 +10520,8 @@
     }
     teardownStoreUi();
     teardownModerationUi();
-    $('appView')?.classList.add('hidden');
+    hideGlobalBroadcastPopup();
+    teardownChatAppShell();
     $('authView')?.classList.remove('hidden');
   }
 
@@ -10558,174 +10700,1001 @@
   // ==========================================
   // EVENT WIRING
   // ==========================================
-  let eventsBound = false;
-  function bindEvents() {
-    if (eventsBound) return;
-    eventsBound = true;
+  function revokeBlobUrlSafe(url) {
+    if (typeof url === 'string' && url.startsWith('blob:')) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+  }
 
-    const showAuthError = (msg) => {
-      const box = $('authError');
-      if (!box) return;
-      if (!msg) {
-        box.textContent = '';
-        box.classList.add('hidden');
-      } else {
-        box.textContent = msg;
-        box.classList.remove('hidden');
+  function clearPendingProfileMediaPreviews() {
+    revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+    revokeBlobUrlSafe(state.pendingCoverDataUrl);
+    state.pendingAvatarDataUrl = undefined;
+    state.pendingCoverDataUrl = undefined;
+    state.pendingAvatarBlob = null;
+    state.pendingCoverBlob = null;
+  }
+
+  async function isGifUploadFile(file) {
+    if (window.AsilMediaResizer?.isGifFile) {
+      return window.AsilMediaResizer.isGifFile(file);
+    }
+    if (!file) return false;
+    return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
+  }
+
+  async function processAppImageFile(file, preset = 'chat_image') {
+    if (!file) throw new Error('لم يتم اختيار صورة.');
+    if (window.AsilMediaResizer?.processImage) {
+      return window.AsilMediaResizer.processImage(file, preset);
+    }
+    if (preset === 'frame' && file.size > 5 * 1024 * 1024) {
+      throw new Error('حجم الإطار يجب ألا يتجاوز 5 ميجابايت.');
+    }
+    const isGif = await isGifUploadFile(file);
+    const gifCap = preset === 'frame'
+      ? 5 * 1024 * 1024
+      : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
+    if (isGif && file.size > gifCap) {
+      throw new Error(
+        preset === 'frame'
+          ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 5 ميجابايت.'
+          : 'حجم الصورة المتحركة يجب ألا يتجاوز الحد المسموح.'
+      );
+    }
+    return { file, blob: file, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
+  }
+
+  function closeChatPlusMenu() {
+    $('chatPlusPopover')?.classList.add('hidden');
+    $('chatPlusMenuBtn')?.classList.remove('is-open');
+    $('chatPlusMenuBtn')?.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeChatYoutubePopover() {
+    $('chatYtSearchPopover')?.classList.add('hidden');
+  }
+
+  let chatShellBound = false;
+
+  function teardownChatAppShell() {
+    chatShellBound = false;
+    const mount = $('chatAppMountPoint');
+    if (mount) mount.innerHTML = '';
+  }
+
+  function ensureChatAppShellMounted() {
+    if (!state.token || !state.user) return false;
+    const mount = $('chatAppMountPoint');
+    if (!mount) return false;
+    if ($('appView')) {
+      if (!chatShellBound) bindChatShellEvents();
+      return true;
+    }
+
+    mount.innerHTML = `
+      <div id="appView" class="app-view hidden">
+        <header id="topBar" class="cody-topbar">
+          <div class="topbar-right">
+            <div class="profile-trigger-wrap">
+              <button type="button" id="profileMenuBtn" class="avatar-btn" title="ملفي وحسابي" aria-label="ملفي وحسابي">
+                <span id="topAvatarWrap" class="avatar-wrap frame-none">
+                  <span class="avatar-core-circle">
+                    <img id="topAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                    <span id="topAvatarLetter">ع</span>
+                  </span>
+                </span>
+                <span class="online-dot"></span>
+              </button>
+              <div id="profileDropdown" class="profile-dropdown hidden">
+                <div class="dropdown-header">
+                  <strong id="dropUserName">عضو</strong>
+                  <span id="dropUserRole" class="muted">عضو</span>
+                  <span id="dropUserCoins" class="coins-pill"><i class="fa-solid fa-gem"></i> 0 روبي</span>
+                </div>
+                <button type="button" id="dropProfileBtn" class="drop-item"><i class="fa-solid fa-id-card"></i> ملفي الشخصي</button>
+                <button type="button" id="dropCustomizeBtn" class="drop-item"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص الاسم والخط</button>
+                <button type="button" id="dropGiftsTabBtn" class="drop-item"><i class="fa-solid fa-gift"></i> الهدايا والأصدقاء</button>
+                <button type="button" id="dropGuestRegisterBtn" class="drop-item hidden"><i class="fa-solid fa-user-plus"></i> تسجيل عضوية دائمة</button>
+                <button type="button" id="dropLuckyBoxBtn" class="drop-item"><i class="fa-solid fa-box-open"></i> صندوق الحظ اليومي</button>
+                <button type="button" id="dropLogoutBtn" class="drop-item danger"><i class="fa-solid fa-right-from-bracket"></i> تسجيل خروج</button>
+              </div>
+            </div>
+            <button type="button" id="goldRichBtn" class="top-icon-btn gold-tint" title="الأثرياء" aria-label="الأثرياء">
+              <i class="fa-solid fa-coins"></i>
+            </button>
+            <button type="button" id="goldVipsBtn" class="top-icon-btn gold-tint" title="المتفاعلون والشخصيات" aria-label="المتفاعلون">
+              <i class="fa-solid fa-crown"></i>
+            </button>
+          </div>
+          <div class="topbar-spacer"></div>
+          <div class="topbar-left">
+            <div id="topRoomChip" class="top-room-chip">
+              <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
+                <i class="fa-solid fa-door-open"></i>
+                <span id="topRoomNameLabel">الغرفة الرئيسية</span>
+              </button>
+            </div>
+            <button type="button" id="topNotifBtn" class="top-icon-btn badge-host" title="الإشعارات" aria-label="الإشعارات">
+              <i class="fa-solid fa-bell"></i>
+              <span id="notifBadge" class="badge-count hidden">0</span>
+            </button>
+            <button type="button" id="topFriendsBtn" class="top-icon-btn badge-host" title="الأصدقاء" aria-label="الأصدقاء">
+              <i class="fa-solid fa-user-group"></i>
+              <span id="friendBadge" class="badge-count hidden">0</span>
+            </button>
+            <button type="button" id="topPmBtn" class="top-icon-btn badge-host" title="الرسائل الخاصة" aria-label="الرسائل الخاصة">
+              <i class="fa-solid fa-envelope"></i>
+              <span id="pmBadge" class="badge-count hidden">0</span>
+            </button>
+            <button type="button" id="menuDrawerBtn" class="top-icon-btn badge-host" title="القائمة الرئيسية" aria-label="القائمة الرئيسية">
+              <i class="fa-solid fa-bars"></i>
+              <span id="drawerMenuRedDot" class="topbar-red-dot hidden"></span>
+            </button>
+            <button type="button" id="toggleUsersDrawerBtn" class="top-icon-btn users-pill-btn" title="المتواجدون في الغرفة" aria-label="المتواجدون">
+              <i class="fa-solid fa-users"></i>
+              <span id="roomOnlineCounter" class="badge-count">0</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="urgentBroadcastBar" class="urgent-broadcast-bar hidden"></div>
+        <div id="topicBannerBar" class="topic-banner-bar hidden">
+          <div class="topic-banner-content">
+            <i class="fa-solid fa-bullhorn"></i>
+            <span id="topicBannerText" class="topic-text-val"></span>
+          </div>
+          <button type="button" id="closeTopicBannerBtn" class="topic-close-btn" title="إخفاء" aria-label="إخفاء"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="ownerModAlertBanner" class="owner-mod-alert-banner hidden"></div>
+
+        <section class="mics-and-room-strip">
+          <div id="micsCollapsibleWrap">
+            <div class="mics-bar-row">
+              <div id="micSlotsContainer" class="mic-slots-row"></div>
+              <div id="micSelfFloating" class="mic-self-floating hidden">
+                <button type="button" id="toggleSelfMicMuteBtn" class="mic-float-btn" title="كتم / فتح المايك" aria-label="كتم المايك">
+                  <i class="fa-solid fa-microphone"></i>
+                </button>
+                <button type="button" id="leaveMicBtn" class="mic-float-btn danger" title="نزول من المايك" aria-label="نزول من المايك">
+                  <i class="fa-solid fa-phone-slash"></i>
+                </button>
+              </div>
+            </div>
+            <div class="listener-audio-ctrl-bar">
+              <button type="button" id="listenerMuteMicsBtn" class="listener-audio-btn" title="كتم أو فتح صوت المايكات على جهازك">
+                <i class="fa-solid fa-headphones"></i> <span>صوت المايكات: مفتوح</span>
+              </button>
+              <button type="button" id="listenerMuteYtBtn" class="listener-audio-btn yt-btn" title="كتم أو فتح صوت اليوتيوب على جهازك">
+                <i class="fa-brands fa-youtube"></i> <span>صوت اليوتيوب: مفتوح</span>
+              </button>
+            </div>
+            <div id="micMiniYoutubeBar" class="mic-mini-yt-bar hidden">
+              <div class="mini-yt-eq"><span></span><span></span><span></span></div>
+              <span id="micMiniYtTitle" class="mini-yt-title">يوتيوب الغرفة</span>
+              <div class="mini-yt-actions">
+                <button type="button" id="micMiniYtPlayPauseBtn" class="mini-yt-btn" title="تشغيل / إيقاف مؤقت"><i class="fa-solid fa-pause"></i></button>
+                <button type="button" id="micMiniYtStopBtn" class="mini-yt-btn danger" title="إيقاف البث"><i class="fa-solid fa-stop"></i></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mics-blue-divider">
+            <span class="blue-divider-line"></span>
+            <div class="blue-divider-btns">
+              <button type="button" id="toggleMicsCollapseBtn" class="divider-circle-btn" title="إظهار / إخفاء المايكات" aria-label="إظهار أو إخفاء المايكات"><i class="fa-solid fa-chevron-up"></i></button>
+              <button type="button" id="micsAndYtSettingsBtn" class="divider-circle-btn" title="بطاقة الغرفة" aria-label="بطاقة الغرفة"><i class="fa-solid fa-circle-info"></i></button>
+            </div>
+            <span class="blue-divider-line"></span>
+          </div>
+
+          <div id="roomBannerCard" class="room-banner-card hidden">
+            <img id="roomBannerImg" class="room-banner-thumb" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة الغرفة" />
+            <div class="room-banner-info">
+              <div class="room-banner-title-row">
+                <strong id="roomBannerName">الغرفة</strong>
+                <span id="roomActivityBadge" class="room-activity-pill"><i class="fa-solid fa-fire"></i> 0 تفاعل</span>
+              </div>
+              <div id="roomBannerDesc" class="room-banner-desc"></div>
+            </div>
+            <button type="button" id="switchRoomsBtn" class="mini-ctrl-btn" title="تبديل الغرفة"><i class="fa-solid fa-door-open"></i> الغرف</button>
+            <button type="button" id="toggleNightAtmosBtn" class="mini-ctrl-btn" title="تبديل الوضع الليلي والنهاري"><i class="fa-solid fa-moon"></i> ليلي</button>
+            <button type="button" id="toggleYoutubeBarBtn" class="mini-ctrl-btn hidden" title="يوتيوب الغرفة"><i class="fa-brands fa-youtube"></i> يوتيوب</button>
+          </div>
+
+          <div id="roomYoutubeBar" class="room-yt-bar hidden">
+            <div class="yt-bar-head">
+              <span id="ytNowPlayingLabel"><i class="fa-brands fa-youtube" style="color:#ef4444"></i> بحث وتشغيل يوتيوب (لحامل المايك)</span>
+              <div class="yt-bar-controls">
+                <button type="button" id="ytMuteLocalBtn" class="yt-mini-btn"><i class="fa-solid fa-volume-high"></i></button>
+                <button type="button" id="ytCloseViewBtn" class="yt-mini-btn" title="إغلاق لوحة البحث"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+            </div>
+            <div class="yt-manager-wrap">
+              <form id="ytManagerForm" class="yt-manager-form" onsubmit="return false;">
+                <input type="text" id="ytSearchInput" placeholder="اكتب اسم الأغنية أو المقطع للبحث..." autocomplete="off" />
+                <button type="button" id="ytSearchBtn" class="yt-mini-btn"><i class="fa-solid fa-magnifying-glass"></i> بحث</button>
+                <button type="button" id="ytStopBtn" class="yt-mini-btn danger"><i class="fa-solid fa-stop"></i> إيقاف</button>
+              </form>
+              <div id="ytSearchResults" class="yt-search-results hidden"></div>
+            </div>
+            <div id="ytPlayerContainer" class="yt-player-wrap hidden">
+              <button type="button" id="ytCompactCloseBtn" class="yt-compact-close-btn" title="إغلاق المشغل"><i class="fa-solid fa-xmark"></i></button>
+              <iframe id="ytIframe" src="about:blank" title="YouTube Player" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+            </div>
+          </div>
+        </section>
+
+        <main class="chat-workspace-body">
+          <section id="chatStage" class="chat-stage">
+            <div id="nightStarsLayer" class="night-stars-layer hidden" aria-hidden="true"></div>
+            <div id="pinnedRoyalBanner" class="pinned-royal-banner hidden"></div>
+            <div id="roomWelcomeBarTop" class="room-welcome-bar hidden"></div>
+            <div id="quizBotRoomBar" class="quiz-bot-room-bar hidden">
+              <div class="quiz-bot-pill">
+                <i class="fa-solid fa-trophy"></i>
+                <span id="quizBotStatusText">بوت المسابقات جاهز</span>
+              </div>
+              <button type="button" id="roomQuizToggleBtn" class="quiz-bot-toggle-btn hidden">
+                <i class="fa-solid fa-power-off"></i> <span id="roomQuizToggleLbl">تشغيل</span>
+              </button>
+            </div>
+            <div id="chatFeed" class="chat-feed"></div>
+            <div id="typingIndicator" class="typing-indicator hidden"></div>
+          </section>
+
+          <aside id="usersSidePanel" class="users-side-panel">
+            <div class="users-panel-head">
+              <div>
+                <strong><i class="fa-solid fa-users"></i> المتواجدون (<span id="sideOnlineCount">0</span>)</strong>
+                <div class="muted" style="font-size:11px;">إجمالي الأعضاء: <span id="sideTotalCount">0</span></div>
+              </div>
+              <button type="button" id="closeUsersSideBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="roomUsersList" class="users-list"></div>
+          </aside>
+
+          <aside id="slideSheetDrawer" class="slide-sheet-drawer">
+            <div class="slide-sheet-head">
+              <strong id="slideSheetTitle">القائمة</strong>
+              <button type="button" id="closeSlideSheetBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="slideSheetBody" class="slide-sheet-body"></div>
+          </aside>
+        </main>
+
+        <div id="frozenUserBanner" class="frozen-banner hidden"></div>
+        <div id="mutedAlertBanner" class="muted-alert-banner hidden"></div>
+
+        <div id="inlineMsgStyleBar" class="inline-msg-style-bar hidden">
+          <div class="inline-msg-style-head">
+            <span><i class="fa-solid fa-palette"></i> تنسيق خط رسائلك الفوري</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" id="inlineMsgNameCustBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-wand-magic-sparkles"></i> زخرفة الاسم</button>
+              <button type="button" id="inlineMsgCloseBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+          </div>
+          <div id="inlineMsgLockNote" class="muted hidden"></div>
+          <div class="inline-msg-style-controls">
+            <input type="color" id="inlineMsgColorPicker" class="inline-msg-color-picker" value="#0f172a" title="لون الخط" />
+            <div id="inlineMsgColorSwatches" class="inline-msg-swatches"></div>
+            <div class="inline-msg-sizes">
+              <button type="button" class="inline-mini-btn" data-msg-size="13">13</button>
+              <button type="button" class="inline-mini-btn" data-msg-size="14">14</button>
+              <button type="button" class="inline-mini-btn" data-msg-size="16">16</button>
+              <button type="button" class="inline-mini-btn" data-msg-size="18">18</button>
+            </div>
+            <div class="inline-msg-styles">
+              <button type="button" class="inline-mini-btn" data-msg-style="Normal">عادي</button>
+              <button type="button" class="inline-mini-btn" data-msg-style="Bold">عريض</button>
+              <button type="button" class="inline-mini-btn" data-msg-style="Italic">مائل</button>
+              <button type="button" class="inline-mini-btn" data-msg-style="BoldItalic">عريض مائل</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="roomWelcomeBarBottom" class="room-welcome-bar is-bottom hidden"></div>
+
+        <div id="chatReplyBar" class="chat-reply-bar hidden">
+          <div class="chat-reply-bar-main">
+            <strong id="chatReplySender">العضو</strong>
+            <span id="chatReplySnippet" class="chat-reply-snippet">...</span>
+          </div>
+          <button type="button" id="cancelReplyBtn" class="chat-reply-cancel-btn" aria-label="إلغاء الرد"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <footer id="bottomBar" class="cody-bottom-bar">
+          <div class="cody-input-bar">
+            <button type="button" id="adminNoticeModePill" class="admin-mode-pill hidden" title="اضغط لإلغاء وضع إشعار الإدارة">
+              <i class="fa-solid fa-bullhorn"></i> إشعار إدارة ×
+            </button>
+            <div id="chatPlusWrap" class="plus-menu-wrap">
+              <button type="button" id="chatPlusMenuBtn" class="input-tool-btn" title="المرفقات واليوتيوب" aria-label="إضافة مرفق" aria-expanded="false">
+                <i class="fa-solid fa-plus"></i>
+              </button>
+            </div>
+            <div class="input-pill-wrap">
+              <input type="text" id="messageInput" placeholder="اكتب رسالتك هنا..." maxlength="900" autocomplete="off" />
+              <button type="button" id="emojiPickerBtn" class="inside-emoji-btn" title="الرموز والملصقات" aria-label="الرموز والملصقات">
+                <i class="fa-regular fa-face-smile"></i>
+              </button>
+            </div>
+            <div class="input-left-tools">
+              <button type="button" id="quickImageUploadBtn" class="input-tool-btn" title="رفع صورة" aria-label="رفع صورة"><i class="fa-regular fa-image"></i></button>
+              <button type="button" id="quickTextStyleBtn" class="input-tool-btn" title="لون وحجم الخط" aria-label="تنسيق الخط"><i class="fa-solid fa-palette"></i></button>
+              <button type="button" id="voiceRecordBtn" class="input-tool-btn" title="رسالة صوتية" aria-label="تسجيل صوتي"><i class="fa-solid fa-microphone"></i></button>
+              <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
+            </div>
+            <input type="file" id="chatImageFileInput" accept="image/*" class="hidden" />
+          </div>
+
+          <nav id="codyFooterBar" class="cody-footerbar">
+            <button type="button" id="footerRefreshBtn" class="footer-nav-btn" title="تحديث الغرفة">
+              <i class="fa-solid fa-arrows-rotate fn-ico"></i>
+              <span class="fn-lbl">تحديث</span>
+            </button>
+            <button type="button" id="footerWallBtn" class="footer-nav-btn badge-host" title="الحائط الاجتماعي">
+              <i class="fa-solid fa-newspaper fn-ico"></i>
+              <span class="fn-lbl">الحائط</span>
+              <span id="wallRedDot" class="footer-red-dot hidden"></span>
+            </button>
+            <div class="radio-ctrl-wrap">
+              <button type="button" id="footerRadioBtn" class="footer-nav-btn radio-nav-btn" title="تشغيل / إيقاف الراديو">
+                <i class="fa-solid fa-radio fn-ico"></i>
+                <span id="footerRadioStationName" class="fn-lbl">الراديو</span>
+              </button>
+              <button type="button" id="footerRadioSwitchBtn" class="radio-switch-mini" title="تغيير المحطة" aria-label="تغيير محطة الراديو">
+                <i class="fa-solid fa-chevron-up"></i>
+              </button>
+            </div>
+          </nav>
+        </footer>
+      </div>
+
+      <div id="radioPopover" class="radio-popover hidden">
+        <div class="radio-pop-head">
+          <strong><i class="fa-solid fa-radio"></i> محطات الراديو</strong>
+          <button type="button" id="closeRadioPopoverBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="radioStationsList" class="radio-stations-list"></div>
+      </div>
+
+      <div id="emojiPopover" class="emoji-popover hidden">
+        <div class="emoji-pop-tabs">
+          <button type="button" class="ep-tab active" data-ep-tab="faces" title="وجوه"><i class="fa-regular fa-face-smile"></i></button>
+          <button type="button" class="ep-tab" data-ep-tab="hearts" title="قلوب وحب"><i class="fa-solid fa-heart"></i></button>
+          <button type="button" class="ep-tab" data-ep-tab="arabic_stickers" title="ملصقات عربية"><i class="fa-solid fa-star"></i></button>
+          <button type="button" class="ep-tab" data-ep-tab="animated" title="متحركة"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
+          <button type="button" class="ep-tab" data-ep-tab="custom" title="سمايلات الموقع"><i class="fa-solid fa-crown"></i></button>
+        </div>
+        <div id="emojiPopoverGrid" class="emoji-pop-grid"></div>
+      </div>
+
+      <div id="chatPlusPopover" class="plus-dropdown hidden">
+        <button type="button" id="plusImageBtn" class="plus-drop-item"><i class="fa-regular fa-image" style="color:#38bdf8;"></i> إرسال صورة من الجهاز</button>
+        <button type="button" id="plusYoutubeBtn" class="plus-drop-item"><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> بحث ومشاركة يوتيوب</button>
+      </div>
+
+      <div id="chatYtSearchPopover" class="chat-yt-popover hidden">
+        <div class="chat-yt-pop-head">
+          <strong><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> مشاركة فيديو يوتيوب</strong>
+          <button type="button" id="chatYtSearchCloseBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="chat-yt-search-row">
+          <input type="text" id="chatYtSearchInput" placeholder="ابحث عن فيديو يوتيوب..." autocomplete="off" />
+          <button type="button" id="chatYtSearchGoBtn" class="btn-primary btn-xs"><i class="fa-solid fa-magnifying-glass"></i> بحث</button>
+        </div>
+        <div id="chatYtSearchResults" class="chat-yt-results">
+          <div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>
+        </div>
+      </div>
+
+      <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+      <aside id="mainDrawer" class="main-drawer hidden">
+        <div class="drawer-header">
+          <strong id="drawerSiteTitle">شات العرب الاصيل</strong>
+          <button type="button" id="closeMainDrawerBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="drawer-nav">
+          <button type="button" class="drawer-item" data-drawer="online"><i class="fa-solid fa-users"></i> المتواجدون والبحث</button>
+          <button type="button" class="drawer-item" data-drawer="rooms"><i class="fa-solid fa-door-open"></i> قائمة الغرف</button>
+          <button type="button" class="drawer-item" data-drawer="room_activity"><i class="fa-solid fa-fire"></i> تفاعل الغرف</button>
+          <button type="button" class="drawer-item" data-drawer="member_activity"><i class="fa-solid fa-chart-line"></i> المتفاعلون</button>
+          <button type="button" class="drawer-item" data-drawer="news"><i class="fa-solid fa-bullhorn"></i> الأخبار والإعلانات <span id="newsRedDot" class="menu-red-dot hidden"></span></button>
+          <button type="button" class="drawer-item" data-drawer="wall"><i class="fa-solid fa-newspaper"></i> حائط الأعضاء <span id="drawerWallRedDot" class="menu-red-dot hidden"></span></button>
+          <button type="button" class="drawer-item" data-drawer="leaderboards"><i class="fa-solid fa-ranking-star"></i> قائمة المتصدرين</button>
+          <button type="button" class="drawer-item" data-drawer="admin_activity"><i class="fa-solid fa-user-shield"></i> نشاط المشرفين</button>
+          <button type="button" class="drawer-item" data-drawer="quiz_points"><i class="fa-solid fa-trophy"></i> نقاط المسابقات</button>
+          <button type="button" class="drawer-item" data-drawer="report"><i class="fa-solid fa-flag"></i> تقديم بلاغ للإدارة</button>
+          <button type="button" class="drawer-item" data-drawer="download_app"><i class="fa-solid fa-mobile-screen-button"></i> تثبيت التطبيق</button>
+          <button type="button" class="drawer-item danger" data-drawer="logout"><i class="fa-solid fa-right-from-bracket"></i> تسجيل خروج</button>
+        </div>
+        <div id="drawerAdsSlot" class="ads-slot-container drawer-ads-slot hidden"></div>
+        <div id="drawerBodyContent" class="drawer-body-content"></div>
+      </aside>
+
+      <div id="micSlotActionMenu" class="mic-slot-action-menu hidden"></div>
+
+      <div id="giftOverlay" class="gift-overlay hidden">
+        <div class="gift-overlay-card">
+          <div id="giftOverlayEmoji" class="gift-overlay-emoji">🎁</div>
+          <h3 id="giftOverlayTitle">هدية ملكية!</h3>
+          <p id="giftOverlaySubtitle"></p>
+        </div>
+      </div>
+
+      <div id="cinematicEntranceHost" class="cinematic-entrance-host" aria-hidden="true"></div>
+
+      <div id="customizeModal" class="modal-backdrop modal-floating-profile hidden">
+        <div class="modal-card modal-card-md profile-luxury-card" data-has-bg-effect="0">
+          <div id="custBgEffectLayer" class="profile-bg-effect-layer bg-effect-none" aria-hidden="true"></div>
+          <div id="custCoverHero" class="profile-cover-hero">
+            <img id="custCoverImg" class="profile-cover-img hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="غلاف الحساب" />
+            <div class="profile-cover-overlay"></div>
+            <div class="profile-cover-top-actions cover-actions-left">
+              <button type="button" class="hero-circle-glass-btn" data-close-modal="customizeModal" title="إغلاق" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+              <button type="button" id="custCoverPreviewToggleBtn" class="hero-circle-glass-btn" title="معاينة كاملة للبطاقة" aria-label="معاينة"><i class="fa-solid fa-eye"></i></button>
+            </div>
+            <div class="profile-cover-top-right">
+              <label for="custCoverFile" id="custUploadCoverBtn" class="hero-circle-glass-btn cover-cam-icon-btn" tabindex="0" role="button" title="رفع غلاف الحساب" aria-label="رفع غلاف"><i class="fa-solid fa-camera"></i></label>
+              <button type="button" id="custDeleteCoverBtn" class="hero-circle-glass-btn hidden" title="حذف الغلاف" aria-label="حذف الغلاف"><i class="fa-solid fa-trash"></i></button>
+              <input type="file" id="custCoverFile" accept="image/*" class="sr-file-input" />
+            </div>
+            <div class="profile-cover-bottom-bar">
+              <div class="profile-avatar-85-stage">
+                <span id="custPreviewAvatarWrap" class="avatar-wrap profile-avatar-85 frame-none">
+                  <span class="avatar-core-circle">
+                    <img id="custPreviewAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                    <span id="custPreviewAvatarLetter">ع</span>
+                  </span>
+                </span>
+                <div class="avatar-inner-actions">
+                  <label for="custAvatarFile" id="custUploadAvatarBtn" class="avatar-cam-pill-btn" tabindex="0" role="button" title="تغيير الصورة الشخصية" aria-label="تغيير الصورة"><i class="fa-solid fa-camera"></i></label>
+                  <button type="button" id="custDeleteAvatarBtn" class="hero-circle-glass-btn avatar-inner-circle-btn hidden" title="حذف الصورة" aria-label="حذف الصورة"><i class="fa-solid fa-trash"></i></button>
+                </div>
+                <input type="file" id="custAvatarFile" accept="image/*" class="sr-file-input" />
+              </div>
+              <div class="profile-cover-identity-meta">
+                <div id="custPreviewNameRow" class="cust-preview-name-row"></div>
+                <div id="custPreviewRoleLine" class="profile-role-subtitle">عضو</div>
+                <div class="profile-cover-stats-bar">
+                  <span class="hero-stat-pill"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <span id="custVisitorsCountVal">0</span></span>
+                  <span id="custRatingStatPill" class="hero-stat-pill"><i class="fa-solid fa-star" style="color:#f59e0b;"></i> <span id="custRatingAvgVal">5.0</span></span>
+                  <span id="custLikesStatPill" class="hero-stat-pill"><i class="fa-solid fa-heart" style="color:#f43f5e;"></i> <span id="custLikesCountVal">0</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="custBelowCoverActionsBar" class="profile-below-cover-bar">
+            <button type="button" id="custSwitchToMoreBtn" class="below-cover-pill-btn"><i class="fa-solid fa-wand-magic-sparkles"></i> زخرفة الاسم والخط</button>
+            <button type="button" id="custQuickBgEffectsBtn" class="below-cover-pill-btn"><i class="fa-solid fa-circle-dot"></i> الإطارات والمؤثرات</button>
+          </div>
+
+          <div class="profile-centered-identity">
+            <div id="custMiniMusicPlayer" class="profile-mini-music-bar">
+              <button type="button" id="custMiniMusicPlayBtn" class="mini-music-play-btn" title="تشغيل / إيقاف" aria-label="تشغيل أغنية البروفايل"><i class="fa-solid fa-play"></i></button>
+              <span id="custMiniMusicLabel" class="mini-music-title">أغنية البروفايل: بدون أغنية</span>
+              <button type="button" id="custMiniMusicEditBtn" class="mini-music-edit-btn" title="تغيير الأغنية" aria-label="تغيير الأغنية"><i class="fa-solid fa-pen"></i></button>
+            </div>
+            <div id="custPreviewStatus" class="cust-preview-status hidden"></div>
+            <div id="custPreviewBio" class="cust-preview-bio"></div>
+          </div>
+
+          <div class="profile-lower-dark-stage">
+            <div class="cust-tabs-nav six-tabs">
+              <button type="button" class="cust-tab active" data-cust-tab="info"><i class="fa-solid fa-user"></i><span>المعلومات</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="appearance"><i class="fa-solid fa-palette"></i><span>المظهر</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="frames_bg"><i class="fa-solid fa-crown"></i><span>الإطارات</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="friends_gifts"><i class="fa-solid fa-gift"></i><span>الهدايا</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="posts"><i class="fa-solid fa-newspaper"></i><span>المنشورات</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="account_privacy"><i class="fa-solid fa-shield-halved"></i><span>الحساب</span></button>
+            </div>
+
+            <div class="modal-body profile-modal-body">
+              <div id="custPane_info" class="profile-tab-content">
+                <div id="custGuestUpgradeCard" class="stealth-box hidden" style="margin-bottom:10px;">
+                  <div>
+                    <strong><i class="fa-solid fa-user-plus"></i> ترقية حساب الزائر</strong>
+                    <p>سجّل عضوية دائمة للحصول على النقاط والروبي والهدايا والتخصيص الكامل.</p>
+                  </div>
+                  <button type="button" id="custGuestRegisterBtn" class="btn-primary btn-xs">إنشاء عضوية الآن</button>
+                </div>
+
+                <div class="stats-grid" style="margin-bottom:10px;">
+                  <div class="stat-mini"><span>ترتيب التفاعل</span><strong id="custInteractionRankNum">-</strong></div>
+                  <div class="stat-mini"><span>ترتيب الثراء</span><strong id="custRichRankNum">-</strong></div>
+                </div>
+
+                <div id="custDisplayNameWrap" class="info-kv-row" style="flex-direction:column;align-items:stretch;gap:4px;margin-bottom:8px;">
+                  <label for="custDisplayName" class="muted">الاسم المستعار</label>
+                  <input type="text" id="custDisplayName" maxlength="32" placeholder="اسمك داخل الشات" />
+                </div>
+
+                <div id="custInfoIdentityGrid" class="admin-form-grid" style="margin-bottom:8px;">
+                  <div>
+                    <label for="custVipFamily" class="muted">العائلة الملكية / القبيلة</label>
+                    <input type="text" id="custVipFamily" maxlength="40" placeholder="اسم العائلة (اختياري)" />
+                  </div>
+                  <div>
+                    <label for="custStatusInput" class="muted">الحالة الشخصية</label>
+                    <input type="text" id="custStatusInput" maxlength="90" placeholder="اكتب حالتك..." />
+                  </div>
+                </div>
+
+                <div id="custInfoLocationGrid" class="admin-form-grid" style="margin-bottom:8px;">
+                  <div>
+                    <label for="custAgeInput" class="muted">العمر</label>
+                    <input type="number" id="custAgeInput" min="13" max="99" placeholder="العمر" />
+                  </div>
+                  <div>
+                    <label for="custGenderSelect" class="muted">الجنس</label>
+                    <select id="custGenderSelect">
+                      <option value="">غير محدد</option>
+                      <option value="ذكر">ذكر</option>
+                      <option value="أنثى">أنثى</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="custCountryInput" class="muted">الدولة</label>
+                    <input type="text" id="custCountryInput" maxlength="40" placeholder="مثال: السعودية" />
+                  </div>
+                  <div>
+                    <label for="custLanguageSelect" class="muted">اللغة</label>
+                    <select id="custLanguageSelect">
+                      <option value="العربية">العربية</option>
+                      <option value="English">English</option>
+                      <option value="Français">Français</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="custBioWrap" style="margin-bottom:8px;">
+                  <label for="custBioInput" class="muted">النبذة التعريفية</label>
+                  <textarea id="custBioInput" rows="2" maxlength="220" placeholder="اكتب نبذة مختصرة عنك..."></textarea>
+                </div>
+
+                <div id="custDynamicProfileFieldsWrap" class="admin-form-grid hidden" style="margin-bottom:8px;"></div>
+
+                <div id="custProfileLinkWrap" class="info-kv-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-bottom:8px;">
+                  <strong class="muted"><i class="fa-solid fa-link"></i> رابط ملفك الشخصي</strong>
+                  <div class="profile-link-box">
+                    <input type="text" id="custProfileLinkInput" readonly />
+                    <button type="button" id="custCopyLinkBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-copy"></i> نسخ</button>
+                  </div>
+                </div>
+
+                <div id="custReferralBox" class="referral-invite-box hidden"></div>
+              </div>
+
+              <div id="custPane_appearance" class="profile-tab-content hidden">
+                <div id="custNameStyleSection">
+                  <div class="namestyle-sticky-preview">
+                    <span class="namestyle-live-label"><i class="fa-solid fa-eye"></i> معاينة حية لاسمك وخط رسائلك</span>
+                    <div id="custNameStyleLivePreview" class="namestyle-live-preview"></div>
+                    <div id="custContrastHint" class="muted hidden"></div>
+                  </div>
+
+                  <div id="nameStyleSubTabs" class="sub-pill-tabs" style="margin-bottom:8px;">
+                    <button type="button" class="sub-pill-tab active" data-namestyle-tab="color">لون عادي</button>
+                    <button type="button" class="sub-pill-tab" data-namestyle-tab="gradient">تدرج لوني</button>
+                    <button type="button" class="sub-pill-tab" data-namestyle-tab="neon">توهج نيون</button>
+                    <button type="button" class="sub-pill-tab" data-namestyle-tab="bg">خلفية الاسم</button>
+                  </div>
+
+                  <div id="nameStylePane_color" style="margin-bottom:8px;">
+                    <label for="custNameColor" class="muted">لون الاسم الأساسي</label>
+                    <input type="color" id="custNameColor" value="#f8fafc" />
+                  </div>
+                  <div id="nameStylePane_gradient" class="hidden" style="margin-bottom:8px;">
+                    <label for="custNameGradient" class="muted">اختر تدرج الاسم الملكي</label>
+                    <select id="custNameGradient">
+                      <option value="gold_royal">ذهبي ملكي فخم</option>
+                      <option value="cyan_neon">أزرق سماوي نيون</option>
+                      <option value="rose_fire">ياقوتي ناري متوهج</option>
+                      <option value="emerald_aurora">زمردي شفق أخضر</option>
+                      <option value="violet_galaxy">بنفسجي مجري ملكي</option>
+                    </select>
+                  </div>
+                  <div id="nameStylePane_neon" class="hidden" style="margin-bottom:8px;">
+                    <label for="custNeonColor" class="muted">لون توهج النيون</label>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <input type="color" id="custNeonColor" value="#38bdf8" data-cleared="1" />
+                      <button type="button" id="custClearNeonBtn" class="btn-secondary btn-xs">إزالة التوهج</button>
+                    </div>
+                  </div>
+                  <div id="nameStylePane_bg" class="hidden" style="margin-bottom:8px;">
+                    <label for="custNameBgColor" class="muted">لون خلفية الاسم</label>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <input type="color" id="custNameBgColor" value="#1e293b" data-cleared="1" />
+                      <button type="button" id="custClearNameBgBtn" class="btn-secondary btn-xs">إزالة الخلفية</button>
+                    </div>
+                  </div>
+
+                  <div id="nameColorSwatches" class="swatch-grid-boxes" style="margin-bottom:10px;"></div>
+
+                  <div id="custNameAnimSection" class="name-anim-control-box" style="margin-bottom:10px;">
+                    <div class="name-anim-box-head">
+                      <label><i class="fa-solid fa-sparkles"></i> حركة الاسم</label>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <select id="custNameAnimSpeed">
+                          <option value="slow">بطيء</option>
+                          <option value="normal" selected>عادي</option>
+                          <option value="fast">سريع</option>
+                        </select>
+                        <button type="button" id="custNameAnimOffBtn" class="btn-secondary btn-xs">إيقاف</button>
+                      </div>
+                    </div>
+                    <input type="hidden" id="custNameAnim" value="none" />
+                    <div id="custNameAnimPills" class="name-anim-pills-row"></div>
+                  </div>
+
+                  <div id="custFontColorsGrid" class="admin-form-grid" style="margin-bottom:8px;">
+                    <div id="custTextColorWrap">
+                      <label for="custTextColor" class="muted">لون خط رسائلك</label>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <input type="color" id="custTextColor" value="#e2e8f0" />
+                        <button type="button" id="custResetTextColorBtn" class="btn-secondary btn-xs">افتراضي</button>
+                      </div>
+                    </div>
+                    <div id="custFontFamilyWrap">
+                      <label for="custFontFamily" class="muted">نوع الخط</label>
+                      <select id="custFontFamily">
+                        <option value="Cairo">Cairo</option>
+                        <option value="Tajawal">Tajawal</option>
+                        <option value="Amiri">Amiri</option>
+                        <option value="Changa">Changa</option>
+                        <option value="Almarai">Almarai</option>
+                        <option value="Readex Pro">Readex Pro</option>
+                        <option value="El Messiri">El Messiri</option>
+                        <option value="Scheherazade New">Scheherazade New</option>
+                        <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic</option>
+                        <option value="Reem Kufi">Reem Kufi</option>
+                        <option value="Lateef">Lateef</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div id="custFontStylesGrid" class="admin-form-grid" style="margin-bottom:8px;">
+                    <div id="custNameFontStyleWrap">
+                      <label for="custNameFontStyle" class="muted">نمط خط الاسم</label>
+                      <select id="custNameFontStyle">
+                        <option value="Normal">عادي</option>
+                        <option value="Bold">عريض</option>
+                        <option value="Italic">مائل</option>
+                        <option value="BoldItalic">عريض ومائل</option>
+                      </select>
+                    </div>
+                    <div id="custMsgFontStyleWrap">
+                      <label for="custFontStyle" class="muted">نمط خط الرسالة</label>
+                      <select id="custFontStyle">
+                        <option value="Normal">عادي</option>
+                        <option value="Bold">عريض</option>
+                        <option value="Italic">مائل</option>
+                        <option value="BoldItalic">عريض ومائل</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div id="custFontSizesGrid" class="admin-form-grid" style="margin-bottom:10px;">
+                    <div id="custNameFontSizeWrap">
+                      <label for="custNameFontSize" class="muted">حجم خط الاسم (<span id="custNameFontSizeVal">14</span>px)</label>
+                      <input type="range" id="custNameFontSize" min="13" max="18" step="1" value="14" />
+                    </div>
+                    <div id="custFontSizeWrap">
+                      <label for="custFontSize" class="muted">حجم خط الرسالة (<span id="custFontSizeVal">14</span>px)</label>
+                      <input type="range" id="custFontSize" min="13" max="18" step="1" value="14" />
+                    </div>
+                  </div>
+                </div>
+
+                <div id="custProfileMusicSection" class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:8px;">
+                  <div>
+                    <strong><i class="fa-solid fa-music"></i> أغنية البروفايل (MP3)</strong>
+                    <p id="custMusicFileLabel" class="muted">لا توجد أغنية مرفوعة حالياً (الحد الأقصى: MP3 حتى 40 ثانية و 2MB).</p>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                    <label for="custMusicFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> رفع ملف صوتي</label>
+                    <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" class="sr-file-input" />
+                    <button type="button" id="custMusicPreviewBtn" class="btn-primary btn-xs hidden"><i class="fa-solid fa-play"></i> تجربة</button>
+                    <button type="button" id="custDeleteMusicBtn" class="btn-danger btn-xs hidden"><i class="fa-solid fa-trash"></i> حذف الأغنية</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="custPane_frames_bg" class="profile-tab-content hidden">
+                <div id="custAddonsLockNotice" class="muted hidden"></div>
+                <label class="switch-label" style="margin-bottom:10px;">
+                  <input type="checkbox" id="custVipWingsToggle" />
+                  <span><i class="fa-solid fa-feather-pointed" style="color:#f59e0b;"></i> تفعيل الأجنحة الملكية بجانب الاسم</span>
+                </label>
+
+                <div class="unified-addons-block">
+                  <div class="unified-section-subhead"><i class="fa-solid fa-circle-dot" style="color:#38bdf8;"></i> إطارات الصورة الشخصية</div>
+                  <div id="custFramesGrid" class="unified-addons-grid"></div>
+
+                  <div class="unified-section-subhead"><i class="fa-solid fa-sparkles" style="color:#a78bfa;"></i> مؤثرات خلفية البطاقة</div>
+                  <div id="custBgEffectsGrid" class="unified-addons-grid"></div>
+
+                  <div class="unified-section-subhead"><i class="fa-solid fa-wand-magic-sparkles" style="color:#f59e0b;"></i> لمعة الاسم</div>
+                  <div id="custShineGrid" class="unified-addons-grid"></div>
+
+                  <div class="unified-section-subhead"><i class="fa-solid fa-tag" style="color:#34d399;"></i> لوحات الاسم المزخرفة</div>
+                  <div id="custNameplatesGrid" class="unified-addons-grid"></div>
+                </div>
+              </div>
+
+              <div id="custPane_friends_gifts" class="profile-tab-content hidden">
+                <div class="separated-stat-cards" style="margin-bottom:10px;">
+                  <div class="stat-mini stat-card-ruby"><span>رصيد الروبي</span><strong id="custCoinsBalance">0</strong></div>
+                  <div class="stat-mini stat-card-received"><span>الهدايا المستلمة</span><strong id="custGiftsReceivedCount">0</strong></div>
+                  <div class="stat-mini stat-card-sent"><span>الهدايا المرسلة</span><strong id="custGiftsSentCount">0</strong></div>
+                  <div class="stat-mini stat-card-activity"><span>نقاط التفاعل</span><strong id="custActivityPoints">0</strong></div>
+                </div>
+                <div id="custRelationsBox" style="margin-bottom:10px;"></div>
+                <strong style="display:block;margin-bottom:6px;font-size:12.5px;"><i class="fa-solid fa-user-group"></i> قائمة الأصدقاء</strong>
+                <div id="custFriendsList" style="margin-bottom:10px;"></div>
+                <strong style="display:block;margin-bottom:6px;font-size:12.5px;"><i class="fa-solid fa-gift"></i> آخر الهدايا المستلمة</strong>
+                <div id="custReceivedGiftsList" class="gifts-grid"></div>
+              </div>
+
+              <div id="custPane_posts" class="profile-tab-content hidden">
+                <div id="custWallComposerBox" style="margin-bottom:10px;">
+                  <textarea id="custWallInput" rows="2" maxlength="300" placeholder="اكتب منشوراً جديداً على حائطك..."></textarea>
+                  <button type="button" id="custWallSubmitBtn" class="btn-primary btn-xs" style="margin-top:6px;"><i class="fa-solid fa-paper-plane"></i> نشر على الحائط</button>
+                </div>
+                <div id="custUserPostsList"></div>
+              </div>
+
+              <div id="custPane_account_privacy" class="profile-tab-content hidden">
+                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
+                  <strong><i class="fa-solid fa-volume-high"></i> إعدادات الصوت والإشعارات</strong>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custMuteSoundsToggle" />
+                    <span>كتم جميع أصوات التنبيهات</span>
+                  </label>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="muted" style="min-width:95px;">مستوى الصوت (<span id="custSoundVolumeVal">8 / 10</span>)</span>
+                    <input type="range" id="custSoundVolumeRange" min="0" max="10" step="1" value="8" style="flex:1;" />
+                    <button type="button" id="custSoundVolumeTestBtn" class="btn-secondary btn-xs">تجربة</button>
+                  </div>
+                  <button type="button" id="custEnableWebPushBtn" class="btn-secondary btn-xs">تفعيل الإشعارات</button>
+                </div>
+
+                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
+                  <strong><i class="fa-solid fa-shield-halved"></i> الخصوصية والرسائل</strong>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custAllowPmToggle" checked />
+                    <span>استقبال الرسائل الخاصة</span>
+                  </label>
+                  <label class="switch-label">
+                    <input type="checkbox" id="custAllowCallsToggle" checked />
+                    <span>السماح بطلبات المايك والمكالمات</span>
+                  </label>
+                </div>
+
+                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
+                  <strong><i class="fa-solid fa-key"></i> البريد الإلكتروني وكلمة المرور</strong>
+                  <input type="email" id="custCredEmail" placeholder="البريد الإلكتروني" />
+                  <input type="password" id="custCredCurrentPass" placeholder="كلمة المرور الحالية" />
+                  <input type="password" id="custCredNewPass" placeholder="كلمة المرور الجديدة" />
+                  <button type="button" id="custSaveCredsBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> تحديث بيانات الدخول</button>
+                </div>
+
+                <div id="custMoreLogoutWrap" style="margin-top:8px;">
+                  <button type="button" id="custMoreLogoutBtn" class="btn-danger" style="width:100%;"><i class="fa-solid fa-right-from-bracket"></i> تسجيل الخروج من الحساب</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="custModalFooter" class="profile-sticky-footer">
+              <button type="button" id="saveCustomizeBtn" class="btn-primary" style="width:100%;"><i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="quickUserModal" class="modal-backdrop hidden">
+        <div class="modal-card modal-card-md profile-luxury-card" data-has-bg-effect="0">
+          <div id="quickUserBody" class="modal-body" style="padding:0;"></div>
+        </div>
+      </div>
+
+      <div id="giftModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-md">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-gift" style="color:#f43f5e;"></i> إرسال هدية إلى <span id="giftTargetName">العضو</span></h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="giftModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <div class="info-kv-row" style="margin-bottom:10px;">
+              <span>رصيدك الحالي</span>
+              <strong><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> <span id="giftModalCoins">0</span> روبي</strong>
+            </div>
+            <div id="giftCatalogGrid" class="gifts-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="newsModal" class="modal-backdrop modal-slideover hidden">
+        <div class="modal-card modal-card-md">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-bullhorn" style="color:#f59e0b;"></i> الأخبار والإعلانات</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="newsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <div id="newsFeedList"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="leaderboardsModal" class="modal-backdrop modal-slideover hidden">
+        <div class="modal-card modal-card-md">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-ranking-star" style="color:#f59e0b;"></i> قائمة المتصدرين</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="leaderboardsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="cust-tabs-nav">
+            <button type="button" class="lb-tab active" data-lb-tab="rich">الأثرياء</button>
+            <button type="button" class="lb-tab" data-lb-tab="activeMembers">المتفاعلون</button>
+            <button type="button" class="lb-tab" data-lb-tab="activeRooms">تفاعل الغرف</button>
+            <button type="button" class="lb-tab" data-lb-tab="adminActivity">المشرفون</button>
+            <button type="button" class="lb-tab" data-lb-tab="quizLeaders">المسابقات</button>
+            <button type="button" class="lb-tab" data-lb-tab="families">العائلات</button>
+            <button type="button" class="lb-tab" data-lb-tab="vips">كبار الشخصيات</button>
+          </div>
+          <div class="modal-body">
+            <div id="leaderboardsBody"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="socialModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-md">
+          <div class="modal-header">
+            <h3 id="socialModalTitle">الإشعارات</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="socialModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <div id="socialModalBody"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="downloadAppModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-sm">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-mobile-screen-button"></i> تثبيت التطبيق</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="downloadAppModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <div id="downloadAppBody"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    bindChatShellEvents();
+    if (state.settings && Object.keys(state.settings).length) {
+      renderDynamicDrawerSections(state.settings);
+      mountAdSlots(state.settings);
+    }
+    return true;
+  }
+
+  function bindChatShellEvents() {
+    if (chatShellBound || !$('appView')) return;
+    chatShellBound = true;
+
+    async function performChatYoutubeSearch(rawQ) {
+      const q = String(rawQ || '').trim();
+      const resBox = $('chatYtSearchResults');
+      if (!resBox) return;
+      if (!q) {
+        resBox.innerHTML = '<div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>';
+        return;
       }
-    };
+      resBox.innerHTML = '<div class="chat-yt-empty"><i class="fa-solid fa-spinner fa-spin"></i> جاري البحث في يوتيوب...</div>';
+      try {
+        const data = await api(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+        const results = Array.isArray(data?.results) ? data.results : [];
+        if (!results.length) {
+          resBox.innerHTML = '<div class="chat-yt-empty">لم يتم العثور على نتائج مطابقة.</div>';
+          return;
+        }
+        resBox.innerHTML = results.map((v, idx) => `
+          <button type="button" class="chat-yt-result-item" data-yt-idx="${idx}">
+            <img src="${escapeHtml(v.thumbnail)}" class="chat-yt-result-thumb" loading="lazy" decoding="async" alt="" />
+            <div class="chat-yt-result-meta">
+              <div class="chat-yt-result-title">${escapeHtml(v.title)}</div>
+              <div class="chat-yt-result-sub">${escapeHtml(v.author)} • ${escapeHtml(v.duration)}</div>
+            </div>
+            <i class="fa-solid fa-paper-plane" style="color:#ef4444;font-size:15px;"></i>
+          </button>
+        `).join('');
+        resBox.querySelectorAll('.chat-yt-result-item').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const v = results[Number(btn.dataset.ytIdx)];
+            if (!v || !v.videoId || !state.currentRoom?.id) return;
+            btn.disabled = true;
+            try {
+              const ytPayload = {
+                roomId: state.currentRoom.id,
+                msgType: 'youtube',
+                content: v.title,
+                videoMeta: {
+                  videoId: v.videoId,
+                  title: v.title,
+                  author: v.author,
+                  duration: v.duration,
+                  thumbnail: v.thumbnail
+                },
+                clientMsgId: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+              };
+              const res = typeof window.AsilRealtime?.sendMessage === 'function'
+                ? await window.AsilRealtime.sendMessage(ytPayload)
+                : await api('/api/chat/messages', { method: 'POST', body: ytPayload });
+              if (res?.error) throw new Error(res.error);
+              const savedMsg = res?.message || res?.msg;
+              if (savedMsg) appendOrReconcileMessage(savedMsg);
+              if ($('chatYtSearchInput')) $('chatYtSearchInput').value = '';
+              closeChatYoutubePopover();
+              showToast('تمت مشاركة فيديو يوتيوب في الدردشة 📺');
+            } catch (err) {
+              showToast(err.message || 'تعذر إرسال فيديو يوتيوب.', true);
+              btn.disabled = false;
+            }
+          });
+        });
+      } catch (err) {
+        resBox.innerHTML = `<div class="chat-yt-empty" style="color:#fca5a5;">${escapeHtml(err.message || 'فشل البحث في يوتيوب.')}</div>`;
+      }
+    }
 
-    document.querySelectorAll('.auth-tab').forEach((btn) => {
+    const mountRoot = $('chatAppMountPoint');
+    mountRoot?.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tab = btn.dataset.authTab || 'login';
-        document.querySelectorAll('.auth-tab').forEach((b) => b.classList.toggle('active', b === btn));
-        $('loginForm')?.classList.toggle('hidden', tab !== 'login');
-        $('registerForm')?.classList.toggle('hidden', tab !== 'register');
-        $('guestForm')?.classList.toggle('hidden', tab !== 'guest');
-        showAuthError('');
+        const targetId = btn.dataset.closeModal;
+        if (targetId) closeModal(targetId);
+      });
+    });
+    mountRoot?.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop && backdrop.id) {
+          closeModal(backdrop.id);
+        }
       });
     });
 
-    $('loginForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      showAuthError('');
-      const identifier = String($('loginIdentifier')?.value || '').trim();
-      const password = String($('loginPassword')?.value || '');
-      if (!identifier || !password) {
-        showAuthError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
-        return;
-      }
-      const btn = $('loginForm')?.querySelector('button[type="submit"]');
-      if (btn) {
-        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
-      }
-      try {
-        const res = await api('/api/login', {
-          method: 'POST',
-          body: { identifier, password }
-        });
-        if (!res?.token || !res?.user) throw new Error('تعذر إتمام تسجيل الدخول.');
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        showAuthError(err?.message || 'فشل تسجيل الدخول.');
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
-        }
-      }
-    });
-
-    $('registerForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      showAuthError('');
-      const username = String($('regUsername')?.value || '').trim();
-      const email = String($('regEmail')?.value || '').trim();
-      const password = String($('regPassword')?.value || '');
-      const invitedBy = String(localStorage.getItem(REF_KEY) || '').trim();
-      if (!username || !email || !password) {
-        showAuthError('يرجى إكمال جميع الحقول المطلوبة.');
-        return;
-      }
-      const btn = $('registerForm')?.querySelector('button[type="submit"]');
-      if (btn) {
-        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري إنشاء الحساب...';
-      }
-      try {
-        const res = await api('/api/register', {
-          method: 'POST',
-          body: { username, email, password, invitedBy }
-        });
-        if (!res?.token || !res?.user) throw new Error('تعذر إنشاء الحساب.');
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        showAuthError(err?.message || 'فشل إنشاء الحساب.');
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
-        }
-      }
-    });
-
-    $('guestForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      showAuthError('');
-      const name = String($('guestName')?.value || '').trim();
-      if (name.length < 2) {
-        showAuthError('يرجى إدخال اسم مستعار لا يقل عن حرفين.');
-        return;
-      }
-      let guestKey = '';
-      try {
-        const savedGuest = JSON.parse(localStorage.getItem(GUEST_PROFILE_KEY) || 'null');
-        if (savedGuest?.key) guestKey = String(savedGuest.key);
-      } catch {
-        // ignore
-      }
-      const btn = $('guestForm')?.querySelector('button[type="submit"]');
-      if (btn) {
-        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
-      }
-      try {
-        const res = await api('/api/guest', {
-          method: 'POST',
-          body: { name, guestKey }
-        });
-        if (!res?.token || !res?.user) throw new Error('تعذر دخول الزائر.');
-        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
-      } catch (err) {
-        showAuthError(err?.message || 'تعذر دخول الزائر.');
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
-        }
-      }
-    });
-
-    $('profileMenuBtn').addEventListener('click', (e) => {
+    $('profileMenuBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      $('profileDropdown').classList.toggle('hidden');
+      $('profileDropdown')?.classList.toggle('hidden');
     });
 
     $('dropProfileBtn')?.addEventListener('click', () => {
-      $('profileDropdown').classList.add('hidden');
+      $('profileDropdown')?.classList.add('hidden');
       openCustomizeModal('info');
     });
 
-    $('dropCustomizeBtn').addEventListener('click', () => {
-      $('profileDropdown').classList.add('hidden');
+    $('dropCustomizeBtn')?.addEventListener('click', () => {
+      $('profileDropdown')?.classList.add('hidden');
       openCustomizeModal('appearance');
     });
 
-    $('dropGiftsTabBtn').addEventListener('click', () => {
-      $('profileDropdown').classList.add('hidden');
+    $('dropGiftsTabBtn')?.addEventListener('click', () => {
+      $('profileDropdown')?.classList.add('hidden');
       openCustomizeModal('friends_gifts');
     });
 
-    $('authBackToChatBtn')?.addEventListener('click', () => {
-      if (state.token && state.user) {
-        $('authView')?.classList.add('hidden');
-        $('appView')?.classList.remove('hidden');
-        state.guestRegisterReturnToChat = false;
-      }
-    });
     $('dropGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
     $('custGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
 
     $('dropLuckyBoxBtn')?.addEventListener('click', () => {
-      $('profileDropdown').classList.add('hidden');
+      $('profileDropdown')?.classList.add('hidden');
       claimDailyLuckyBox();
     });
 
-    $('dropLogoutBtn').addEventListener('click', () => logoutUser({ explicit: true }));
+    $('dropLogoutBtn')?.addEventListener('click', () => logoutUser({ explicit: true }));
 
     // Top quick icons
     $('topNotifBtn')?.addEventListener('click', () => openSocialModal('notifications'));
@@ -10744,21 +11713,6 @@
     });
     $('closeUsersSideBtn')?.addEventListener('click', () => $('usersSidePanel')?.classList.remove('open'));
     $('closeSlideSheetBtn')?.addEventListener('click', closeSlideSheetDrawer);
-    document.addEventListener('click', (e) => {
-      if (state.activeSlideDrawer !== 'pm') return;
-      const drawer = $('slideSheetDrawer');
-      if (!drawer || !drawer.classList.contains('open')) return;
-      const t = e.target;
-      if (
-        drawer.contains(t) ||
-        t.closest('#topPmBtn, #quPmBtn, #quickUserModal, .compact-pm-alert-card, .pm-conv-card, #backToPmListBtn, #pmComposeSendBtn')
-      ) {
-        return;
-      }
-      if (t.closest('#messagesContainer, #chatStage, .chat-stage, .chat-composer-bar, #topHeaderBar, .top-header-bar')) {
-        closeSlideSheetDrawer();
-      }
-    });
     $('footerWallBtn')?.addEventListener('click', () => openSlideSheetDrawer('wall'));
     $('quickImageUploadBtn')?.addEventListener('click', () => $('chatImageFileInput')?.click());
     $('quickTextStyleBtn')?.addEventListener('click', () => {
@@ -10790,12 +11744,12 @@
     });
     $('menuDrawerBtn')?.addEventListener('click', () => {
       closeSlideSheetDrawer();
-      $('drawerBackdrop').classList.remove('hidden');
-      $('mainDrawer').classList.remove('hidden');
+      $('drawerBackdrop')?.classList.remove('hidden');
+      $('mainDrawer')?.classList.remove('hidden');
     });
     const closeMainDrawer = () => {
-      $('drawerBackdrop').classList.add('hidden');
-      $('mainDrawer').classList.add('hidden');
+      $('drawerBackdrop')?.classList.add('hidden');
+      $('mainDrawer')?.classList.add('hidden');
     };
     $('closeMainDrawerBtn')?.addEventListener('click', closeMainDrawer);
     $('drawerBackdrop')?.addEventListener('click', closeMainDrawer);
@@ -10805,37 +11759,39 @@
         const action = btn.dataset.drawer;
         if (action === 'online') {
           const allMembers = buildMergedMembersListForUi();
-          $('drawerBodyContent').innerHTML = allMembers.map((u) => `
-            <div class="user-row-card ${u.online ? 'is-online' : 'is-offline'}" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}">
-              <div class="user-row-avatar-btn" title="بطاقة العضو">
-                ${formatAvatarHTML(u, 'sm')}
-                <span class="member-presence-dot ${u.online ? 'online' : 'offline'}"></span>
+          if ($('drawerBodyContent')) {
+            $('drawerBodyContent').innerHTML = allMembers.map((u) => `
+              <div class="user-row-card ${u.online ? 'is-online' : 'is-offline'}" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}">
+                <div class="user-row-avatar-btn" title="بطاقة العضو">
+                  ${formatAvatarHTML(u, 'sm')}
+                  <span class="member-presence-dot ${u.online ? 'online' : 'offline'}"></span>
+                </div>
+                <div class="user-row-info">
+                  <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
+                  <div class="muted">${u.online ? '🟢 متصل' : '⚪ غير متصل'} ${u.roomName ? `• ${escapeHtml(u.roomName)}` : ''} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
+                </div>
+                <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
               </div>
-              <div class="user-row-info">
-                <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
-                <div class="muted">${u.online ? '🟢 متصل' : '⚪ غير متصل'} ${u.roomName ? `• ${escapeHtml(u.roomName)}` : ''} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
-              </div>
-              <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
-            </div>
-          `).join('') || '<div class="muted">لا يوجد أعضاء مسجلون.</div>';
-          $('drawerBodyContent').querySelectorAll('.user-row-card').forEach((c) => {
-            const found = allMembers.find((x) => x.key === c.dataset.uk);
-            if (!found) return;
-            c.querySelector('.user-row-name-btn')?.addEventListener('click', (e) => {
-              e.stopPropagation();
-              closeMainDrawer();
-              insertMention(found.name, found.key);
+            `).join('') || '<div class="muted">لا يوجد أعضاء مسجلون.</div>';
+            $('drawerBodyContent').querySelectorAll('.user-row-card').forEach((c) => {
+              const found = allMembers.find((x) => x.key === c.dataset.uk);
+              if (!found) return;
+              c.querySelector('.user-row-name-btn')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeMainDrawer();
+                insertMention(found.name, found.key);
+              });
+              c.querySelector('.user-mini-ping-btn')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeMainDrawer();
+                insertMention(found.name, found.key);
+              });
+              c.addEventListener('click', () => {
+                closeMainDrawer();
+                openQuickUserModal(found);
+              });
             });
-            c.querySelector('.user-mini-ping-btn')?.addEventListener('click', (e) => {
-              e.stopPropagation();
-              closeMainDrawer();
-              insertMention(found.name, found.key);
-            });
-            c.addEventListener('click', () => {
-              closeMainDrawer();
-              openQuickUserModal(found);
-            });
-          });
+          }
           return;
         }
         closeMainDrawer();
@@ -10854,11 +11810,6 @@
         else if (action === 'admin') openAdminPanel('stats');
         else if (action === 'logout') logoutUser({ explicit: true });
       });
-    });
-
-    // Global mobile audio autoplay unlock on user interaction
-    ['pointerdown', 'touchstart', 'click'].forEach((evt) => {
-      document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
     });
 
     // Listener Local Audio Control Bar (device-only)
@@ -10963,84 +11914,9 @@
       $('radioPopover')?.classList.add('hidden');
     });
 
-    // Room switch, Dedicated Room Settings Modal (Full Admin + Delegated Room Owners), Night Atmosphere toggle & YouTube
+    // Room switch, Night Atmosphere toggle & YouTube
     $('switchRoomsBtn')?.addEventListener('click', openRoomsModal);
     $('topRoomNameBtn')?.addEventListener('click', openRoomsModal);
-    $('topRoomGearBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openRoomSettingsModal(state.currentRoom);
-    });
-    $('roomSettingsBtn')?.addEventListener('click', () => openRoomSettingsModal(state.currentRoom));
-    $('rmSettingsAdvancedBtn')?.addEventListener('click', () => {
-      const targetId = state.editingTargetRoom?.id || state.currentRoom?.id || null;
-      closeModal('roomSettingsModal');
-      openAdminPanel('rooms', targetId);
-    });
-    $('rmSettingsWpUploadBtn')?.addEventListener('click', () => $('rmSettingsWpFile')?.click());
-    $('rmSettingsWpClearBtn')?.addEventListener('click', () => syncRoomWpPreview(''));
-    $('rmSettingsWpFile')?.addEventListener('change', async (e) => {
-      const rawFile = e.target.files?.[0];
-      const r = state.editingTargetRoom || state.currentRoom;
-      if (!rawFile || !r) return;
-      try {
-        const processed = await processAppImageFile(rawFile, 'wallpaper');
-        const fd = new FormData();
-        fd.append('file', processed.file);
-        const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(r.id)}`, {
-          method: 'POST',
-          body: fd
-        });
-        syncRoomWpPreview(up?.url || '');
-        showToast('تم رفع الخلفية؛ اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
-      } catch (err) {
-        showToast(err.message, true);
-      } finally {
-        e.target.value = '';
-      }
-    });
-    $('rmSettingsSaveBtn')?.addEventListener('click', async () => {
-      const r = state.editingTargetRoom || state.currentRoom;
-      if (!r) return;
-      const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
-      const isFullAdmin = isOwner || hasPerm('manage_rooms');
-      const bgTheme = $('rmSettingsTheme')?.value || 'classic_light';
-      const welcomeMessage = $('rmSettingsWelcome')?.value?.trim() || '';
-      const wallpaperUrl = $('rmSettingsWpUrl')?.value?.trim() || '';
-      const micsEnabled = $('rmSettingsMicsEnabled')?.checked !== false;
-      const body = {
-        bgTheme,
-        welcomeMessage,
-        wallpaperUrl,
-        micsEnabled
-      };
-      if (isFullAdmin) {
-        body.name = $('rmSettingsName')?.value?.trim() || r.name;
-        body.description = $('rmSettingsDesc')?.value?.trim() || '';
-        body.password = $('rmSettingsPass')?.value || '';
-      }
-      try {
-        const res = await api(`/api/admin/rooms/${encodeURIComponent(r.id)}`, {
-          method: 'PUT',
-          body
-        });
-        if (res?.room) {
-          const idx = (state.rooms || []).findIndex((x) => x.id === res.room.id);
-          if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...res.room };
-          if (state.currentRoom?.id === res.room.id) {
-            state.currentRoom = { ...state.currentRoom, ...res.room };
-            renderRoomBanner();
-            renderAllMessages();
-            renderMics();
-          }
-          syncLocalMirror();
-        }
-        state.editingTargetRoom = null;
-        closeModal('roomSettingsModal');
-        showToast('تم حفظ إعدادات الغرفة وتطبيقها بنجاح.');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
 
     $('toggleNightAtmosBtn')?.addEventListener('click', () => {
       const globalMode = String(state.settings?.fx_night_atmosphere || 'off');
@@ -11184,36 +12060,16 @@
       }
     });
 
-    // Global broken-image SVG fallback protection
-    document.addEventListener('error', (e) => {
-      const img = e.target;
-      if (!img || img.tagName !== 'IMG' || img.dataset.fallbackApplied === '1') return;
-      img.dataset.fallbackApplied = '1';
-      if (img.classList.contains('avatar-frame-img-overlay')) {
-        img.classList.add('hidden');
-        return;
-      }
-      if (img.id === 'roomBannerImg' || img.closest('[data-drawer-room-id]') || img.src.includes('/assets/rooms/')) {
-        img.src = DEFAULT_ROOM_SVG;
-        return;
-      }
-      if (img.id === 'authSiteLogo') {
-        img.src = DEFAULT_LOGO_SVG;
-        return;
-      }
-      img.src = DEFAULT_AVATAR_SVG;
-    }, true);
-
     // Bottom bar & messaging
     $('cancelReplyBtn')?.addEventListener('click', clearReplyTarget);
-    $('sendMsgBtn').addEventListener('click', sendTextMessage);
-    $('messageInput').addEventListener('keydown', (e) => {
+    $('sendMsgBtn')?.addEventListener('click', sendTextMessage);
+    $('messageInput')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendTextMessage();
       }
     });
-    $('messageInput').addEventListener('input', () => {
+    $('messageInput')?.addEventListener('input', () => {
       if (state.mentionedUserId && state.mentionedUserName) {
         if (!doesInputContainCleanName($('messageInput').value, state.mentionedUserName)) {
           state.mentionedUserId = null;
@@ -11225,7 +12081,7 @@
       state.typingTimeout = setTimeout(() => window.AsilRealtime?.setTyping(false), 1500);
     });
 
-    $('chatImageFileInput').addEventListener('change', async (e) => {
+    $('chatImageFileInput')?.addEventListener('change', async (e) => {
       const rawFile = e.target.files[0];
       if (!rawFile) return;
       try {
@@ -11245,81 +12101,6 @@
         e.target.value = '';
       }
     });
-
-    // Bottom (+) Menu & Independent Chat YouTube (Search-only, NO URL input, independent of mics)
-    const closeChatPlusMenu = () => {
-      $('chatPlusPopover')?.classList.add('hidden');
-      $('chatPlusMenuBtn')?.classList.remove('is-open');
-      $('chatPlusMenuBtn')?.setAttribute('aria-expanded', 'false');
-    };
-    const closeChatYoutubePopover = () => {
-      $('chatYtSearchPopover')?.classList.add('hidden');
-    };
-
-    async function performChatYoutubeSearch(rawQ) {
-      const q = String(rawQ || '').trim();
-      const resBox = $('chatYtSearchResults');
-      if (!resBox) return;
-      if (!q) {
-        resBox.innerHTML = '<div class="chat-yt-empty">اكتب اسم المقطع في اليوتيوب واضغط بحث لمشاركته في الدردشة.</div>';
-        return;
-      }
-      resBox.innerHTML = '<div class="chat-yt-empty"><i class="fa-solid fa-spinner fa-spin"></i> جاري البحث في يوتيوب...</div>';
-      try {
-        const data = await api(`/api/youtube/search?q=${encodeURIComponent(q)}`);
-        const results = Array.isArray(data?.results) ? data.results : [];
-        if (!results.length) {
-          resBox.innerHTML = '<div class="chat-yt-empty">لم يتم العثور على نتائج مطابقة.</div>';
-          return;
-        }
-        resBox.innerHTML = results.map((v, idx) => `
-          <button type="button" class="chat-yt-result-item" data-yt-idx="${idx}">
-            <img src="${escapeHtml(v.thumbnail)}" class="chat-yt-result-thumb" loading="lazy" decoding="async" alt="" />
-            <div class="chat-yt-result-meta">
-              <div class="chat-yt-result-title">${escapeHtml(v.title)}</div>
-              <div class="chat-yt-result-sub">${escapeHtml(v.author)} • ${escapeHtml(v.duration)}</div>
-            </div>
-            <i class="fa-solid fa-paper-plane" style="color:#ef4444;font-size:15px;"></i>
-          </button>
-        `).join('');
-        resBox.querySelectorAll('.chat-yt-result-item').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const v = results[Number(btn.dataset.ytIdx)];
-            if (!v || !v.videoId || !state.currentRoom?.id) return;
-            btn.disabled = true;
-            try {
-              const ytPayload = {
-                roomId: state.currentRoom.id,
-                msgType: 'youtube',
-                content: v.title,
-                videoMeta: {
-                  videoId: v.videoId,
-                  title: v.title,
-                  author: v.author,
-                  duration: v.duration,
-                  thumbnail: v.thumbnail
-                },
-                clientMsgId: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-              };
-              const res = typeof window.AsilRealtime?.sendMessage === 'function'
-                ? await window.AsilRealtime.sendMessage(ytPayload)
-                : await api('/api/chat/messages', { method: 'POST', body: ytPayload });
-              if (res?.error) throw new Error(res.error);
-              const savedMsg = res?.message || res?.msg;
-              if (savedMsg) appendOrReconcileMessage(savedMsg);
-              if ($('chatYtSearchInput')) $('chatYtSearchInput').value = '';
-              closeChatYoutubePopover();
-              showToast('تمت مشاركة فيديو يوتيوب في الدردشة 📺');
-            } catch (err) {
-              showToast(err.message || 'تعذر إرسال فيديو يوتيوب.', true);
-              btn.disabled = false;
-            }
-          });
-        });
-      } catch (err) {
-        resBox.innerHTML = `<div class="chat-yt-empty" style="color:#fca5a5;">${escapeHtml(err.message || 'فشل البحث في يوتيوب.')}</div>`;
-      }
-    }
 
     $('chatPlusMenuBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -11377,13 +12158,13 @@
       }
     });
 
-    $('adminNoticeModePill').addEventListener('click', () => {
+    $('adminNoticeModePill')?.addEventListener('click', () => {
       state.adminNoticeMode = false;
-      $('adminNoticeModePill').classList.add('hidden');
+      $('adminNoticeModePill')?.classList.add('hidden');
     });
 
-    // Emoji Popover (positioned directly above bottomBar)
-    $('emojiPickerBtn').addEventListener('click', (e) => {
+    // Emoji Popover
+    $('emojiPickerBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       closeChatPlusMenu();
       closeChatYoutubePopover();
@@ -11396,9 +12177,6 @@
         renderEmojiPopoverGrid();
       }
     });
-    window.addEventListener('resize', () => {
-      if (!$('emojiPopover')?.classList.contains('hidden')) positionEmojiPopover();
-    });
     document.querySelectorAll('.ep-tab').forEach((b) => {
       b.addEventListener('click', () => {
         state.activeEmojiTab = b.dataset.epTab;
@@ -11408,11 +12186,11 @@
     });
 
     // Voice note recorder
-    $('voiceRecordBtn').addEventListener('click', async () => {
+    $('voiceRecordBtn')?.addEventListener('click', async () => {
       if (state.isRecordingAudio && state.mediaRecorder) {
         state.mediaRecorder.stop();
         state.isRecordingAudio = false;
-        $('voiceRecordBtn').classList.remove('recording');
+        $('voiceRecordBtn')?.classList.remove('recording');
         return;
       }
       try {
@@ -11442,7 +12220,7 @@
         };
         mr.start();
         state.isRecordingAudio = true;
-        $('voiceRecordBtn').classList.add('recording');
+        $('voiceRecordBtn')?.classList.add('recording');
         showToast('🎙️ جاري تسجيل الصوت... اضغط مجدداً للإرسال.');
       } catch {
         showToast('تعذر الوصول للميكروفون.', true);
@@ -11459,14 +12237,6 @@
     });
     $('custQuickBgEffectsBtn')?.addEventListener('click', () => {
       switchCustomizeTab('frames_bg');
-    });
-    $('custOpenStoreFromFramesBtn')?.addEventListener('click', () => {
-      closeModal('customizeModal');
-      openStoreModal('store');
-    });
-    $('storeHeroCustShortcutBtn')?.addEventListener('click', () => {
-      closeModal('storeModal');
-      openCustomizeModal('appearance');
     });
     $('custMiniMusicPlayBtn')?.addEventListener('click', () => {
       const ref = String(state.user?.profileMusic || '').trim();
@@ -11588,66 +12358,22 @@
       updateCustomizePreview();
       showToast('تم اختيار وضع الاسم الثابت (اضغط حفظ لتثبيت التعديل).');
     });
-    $('custNameBgColor').addEventListener('input', () => {
-      $('custNameBgColor').dataset.cleared = '0';
+    $('custNameBgColor')?.addEventListener('input', () => {
+      if ($('custNameBgColor')) $('custNameBgColor').dataset.cleared = '0';
       updateCustomizePreview();
     });
-    $('custClearNameBgBtn').addEventListener('click', () => {
-      $('custNameBgColor').dataset.cleared = '1';
+    $('custClearNameBgBtn')?.addEventListener('click', () => {
+      if ($('custNameBgColor')) $('custNameBgColor').dataset.cleared = '1';
       updateCustomizePreview();
     });
-    $('custNeonColor').addEventListener('input', () => {
-      $('custNeonColor').dataset.cleared = '0';
+    $('custNeonColor')?.addEventListener('input', () => {
+      if ($('custNeonColor')) $('custNeonColor').dataset.cleared = '0';
       updateCustomizePreview();
     });
-    $('custClearNeonBtn').addEventListener('click', () => {
-      $('custNeonColor').dataset.cleared = '1';
+    $('custClearNeonBtn')?.addEventListener('click', () => {
+      if ($('custNeonColor')) $('custNeonColor').dataset.cleared = '1';
       updateCustomizePreview();
     });
-    function revokeBlobUrlSafe(url) {
-      if (typeof url === 'string' && url.startsWith('blob:')) {
-        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
-      }
-    }
-
-    function clearPendingProfileMediaPreviews() {
-      revokeBlobUrlSafe(state.pendingAvatarDataUrl);
-      revokeBlobUrlSafe(state.pendingCoverDataUrl);
-      state.pendingAvatarDataUrl = undefined;
-      state.pendingCoverDataUrl = undefined;
-      state.pendingAvatarBlob = null;
-      state.pendingCoverBlob = null;
-    }
-
-    async function isGifUploadFile(file) {
-      if (window.AsilMediaResizer?.isGifFile) {
-        return window.AsilMediaResizer.isGifFile(file);
-      }
-      if (!file) return false;
-      return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
-    }
-
-    async function processAppImageFile(file, preset = 'chat_image') {
-      if (!file) throw new Error('لم يتم اختيار صورة.');
-      if (window.AsilMediaResizer?.processImage) {
-        return window.AsilMediaResizer.processImage(file, preset);
-      }
-      if (preset === 'frame' && file.size > 5 * 1024 * 1024) {
-        throw new Error('حجم الإطار يجب ألا يتجاوز 5 ميجابايت.');
-      }
-      const isGif = await isGifUploadFile(file);
-      const gifCap = preset === 'frame'
-        ? 5 * 1024 * 1024
-        : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
-      if (isGif && file.size > gifCap) {
-        throw new Error(
-          preset === 'frame'
-            ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 5 ميجابايت.'
-            : 'حجم الصورة المتحركة يجب ألا يتجاوز الحد المسموح.'
-        );
-      }
-      return { file, blob: file, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
-    }
 
     $('custUploadAvatarBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -11899,60 +12625,213 @@
       }
       playProfileMusic(ref);
     });
-    $('saveCustomizeBtn').addEventListener('click', () => saveCustomizeProfile(true));
+    $('saveCustomizeBtn')?.addEventListener('click', () => saveCustomizeProfile(true));
 
-    // News composer
-    $('toggleNewsComposerBtn').addEventListener('click', () => {
-      $('newsComposerForm').classList.toggle('hidden');
-    });
-    $('submitNewsBtn').addEventListener('click', async () => {
-      const btn = $('submitNewsBtn');
-      if (btn) btn.disabled = true;
-      try {
-        let imageUrl = $('newsImageUrl').value.trim();
-        const file = $('newsImageFile').files[0];
-        if (file) {
-          const processed = await processAppImageFile(file, 'news');
-          const fd = new FormData();
-          fd.append('file', processed.file);
-          const up = await api('/api/upload/news', { method: 'POST', body: fd });
-          imageUrl = up.url;
-        }
-        await api('/api/news', {
-          method: 'POST',
-          body: { title: $('newsTitleInput').value, content: $('newsContentInput').value, imageUrl }
-        });
-        $('newsTitleInput').value = '';
-        $('newsContentInput').value = '';
-        $('newsImageUrl').value = '';
-        if ($('newsImageFile')) $('newsImageFile').value = '';
-        $('newsComposerForm').classList.add('hidden');
-        showToast('تم نشر الخبر للجميع!');
-        openNewsModal();
-      } catch (err) {
-        showToast(err.message, true);
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
-
-    // Leaderboards & Store Tabs
+    // Leaderboards Tabs
     document.querySelectorAll('.lb-tab:not(.store-tab)').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('.lb-tab:not(.store-tab)').forEach((x) => x.classList.toggle('active', x === b));
         renderLeaderboardBody(b.dataset.lbTab);
       });
     });
-    document.querySelectorAll('.store-tab').forEach((b) => {
-      b.addEventListener('click', () => {
-        renderStoreTab(b.dataset.storeTab);
+
+    ensureStoreUiMounted();
+    syncConditionalModerationAndRoomUi();
+    refreshLucideIcons();
+  }
+
+  let eventsBound = false;
+  function bindEvents() {
+    if (eventsBound) return;
+    eventsBound = true;
+
+    const showAuthError = (msg) => {
+      const box = $('authError');
+      if (!box) return;
+      if (!msg) {
+        box.textContent = '';
+        box.classList.add('hidden');
+      } else {
+        box.textContent = msg;
+        box.classList.remove('hidden');
+      }
+    };
+
+    document.querySelectorAll('.auth-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.authTab || 'login';
+        document.querySelectorAll('.auth-tab').forEach((b) => b.classList.toggle('active', b === btn));
+        $('loginForm')?.classList.toggle('hidden', tab !== 'login');
+        $('registerForm')?.classList.toggle('hidden', tab !== 'register');
+        $('guestForm')?.classList.toggle('hidden', tab !== 'guest');
+        showAuthError('');
       });
+    });
+
+    $('loginForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showAuthError('');
+      const identifier = String($('loginIdentifier')?.value || '').trim();
+      const password = String($('loginPassword')?.value || '');
+      if (!identifier || !password) {
+        showAuthError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
+        return;
+      }
+      const btn = $('loginForm')?.querySelector('button[type="submit"]');
+      if (btn) {
+        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
+      }
+      try {
+        const res = await api('/api/login', {
+          method: 'POST',
+          body: { identifier, password }
+        });
+        if (!res?.token || !res?.user) throw new Error('تعذر إتمام تسجيل الدخول.');
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
+      } catch (err) {
+        showAuthError(err?.message || 'فشل تسجيل الدخول.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+        }
+      }
+    });
+
+    $('registerForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showAuthError('');
+      const username = String($('regUsername')?.value || '').trim();
+      const email = String($('regEmail')?.value || '').trim();
+      const password = String($('regPassword')?.value || '');
+      const invitedBy = String(localStorage.getItem(REF_KEY) || '').trim();
+      if (!username || !email || !password) {
+        showAuthError('يرجى إكمال جميع الحقول المطلوبة.');
+        return;
+      }
+      const btn = $('registerForm')?.querySelector('button[type="submit"]');
+      if (btn) {
+        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري إنشاء الحساب...';
+      }
+      try {
+        const res = await api('/api/register', {
+          method: 'POST',
+          body: { username, email, password, invitedBy }
+        });
+        if (!res?.token || !res?.user) throw new Error('تعذر إنشاء الحساب.');
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
+      } catch (err) {
+        showAuthError(err?.message || 'فشل إنشاء الحساب.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+        }
+      }
+    });
+
+    $('guestForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showAuthError('');
+      const name = String($('guestName')?.value || '').trim();
+      if (name.length < 2) {
+        showAuthError('يرجى إدخال اسم مستعار لا يقل عن حرفين.');
+        return;
+      }
+      let guestKey = '';
+      try {
+        const savedGuest = JSON.parse(localStorage.getItem(GUEST_PROFILE_KEY) || 'null');
+        if (savedGuest?.key) guestKey = String(savedGuest.key);
+      } catch {
+        // ignore
+      }
+      const btn = $('guestForm')?.querySelector('button[type="submit"]');
+      if (btn) {
+        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الدخول...';
+      }
+      try {
+        const res = await api('/api/guest', {
+          method: 'POST',
+          body: { name, guestKey }
+        });
+        if (!res?.token || !res?.user) throw new Error('تعذر دخول الزائر.');
+        enterApp(res.user, res.token, { freshLogin: true, sessionId: res.sessionId });
+      } catch (err) {
+        showAuthError(err?.message || 'تعذر دخول الزائر.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+        }
+      }
+    });
+
+    $('authBackToChatBtn')?.addEventListener('click', () => {
+      if (state.token && state.user) {
+        ensureChatAppShellMounted();
+        ensureStoreUiMounted();
+        syncConditionalModerationAndRoomUi();
+        $('authView')?.classList.add('hidden');
+        $('appView')?.classList.remove('hidden');
+        state.guestRegisterReturnToChat = false;
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (state.activeSlideDrawer !== 'pm') return;
+      const drawer = $('slideSheetDrawer');
+      if (!drawer || !drawer.classList.contains('open')) return;
+      const t = e.target;
+      if (
+        drawer.contains(t) ||
+        t.closest('#topPmBtn, #quPmBtn, #quickUserModal, .compact-pm-alert-card, .pm-conv-card, #backToPmListBtn, #pmComposeSendBtn')
+      ) {
+        return;
+      }
+      if (t.closest('#messagesContainer, #chatStage, .chat-stage, .chat-composer-bar, #topHeaderBar, .top-header-bar')) {
+        closeSlideSheetDrawer();
+      }
+    });
+
+    // Global mobile audio autoplay unlock on user interaction
+    ['pointerdown', 'touchstart', 'click'].forEach((evt) => {
+      document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
+    });
+
+    // Global broken-image SVG fallback protection
+    document.addEventListener('error', (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG' || img.dataset.fallbackApplied === '1') return;
+      img.dataset.fallbackApplied = '1';
+      if (img.classList.contains('avatar-frame-img-overlay')) {
+        img.classList.add('hidden');
+        return;
+      }
+      if (img.id === 'roomBannerImg' || img.closest('[data-drawer-room-id]') || img.src.includes('/assets/rooms/')) {
+        img.src = DEFAULT_ROOM_SVG;
+        return;
+      }
+      if (img.id === 'authSiteLogo') {
+        img.src = DEFAULT_LOGO_SVG;
+        return;
+      }
+      img.src = DEFAULT_AVATAR_SVG;
+    }, true);
+
+    window.addEventListener('resize', () => {
+      if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) positionEmojiPopover();
     });
 
     // Dismiss popovers on outside click
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.profile-trigger-wrap')) $('profileDropdown').classList.add('hidden');
-      if (!e.target.closest('#emojiPopover') && !e.target.closest('#emojiPickerBtn')) $('emojiPopover').classList.add('hidden');
+      if (!e.target.closest('.profile-trigger-wrap')) $('profileDropdown')?.classList.add('hidden');
+      if (!e.target.closest('#emojiPopover') && !e.target.closest('#emojiPickerBtn')) $('emojiPopover')?.classList.add('hidden');
       if (!e.target.closest('#chatPlusPopover') && !e.target.closest('#chatPlusWrap')) closeChatPlusMenu();
       if (!e.target.closest('#chatYtSearchPopover') && !e.target.closest('#plusYoutubeBtn')) closeChatYoutubePopover();
       if (!e.target.closest('#radioPopover') && !e.target.closest('#footerRadioSwitchBtn')) $('radioPopover')?.classList.add('hidden');
@@ -11972,7 +12851,7 @@
         _lastVersionCheckAt = now;
         checkServerVersionFresh({ immediateIfPersisted: Boolean(evt?.persisted) });
       }
-      if (!state.token || !state.user || $('appView')?.classList.contains('hidden')) return;
+      if (!state.token || !state.user || !$('appView') || $('appView').classList.contains('hidden')) return;
       if (now - _lastForegroundSyncAt < 1800) return;
       _lastForegroundSyncAt = now;
       if (!state.realtimeActive) {
@@ -12153,6 +13032,9 @@
       $('authView')?.classList.add('hidden');
       if (cachedUser && cachedUser.key) {
         state.user = cachedUser;
+        ensureChatAppShellMounted();
+        ensureStoreUiMounted();
+        syncConditionalModerationAndRoomUi();
         $('appView')?.classList.remove('hidden');
         renderUserIdentity();
       }
@@ -12168,6 +13050,10 @@
         clearPersistedSession();
         state.token = '';
         state.user = null;
+        teardownStoreUi();
+        teardownModerationUi();
+        teardownAdminUi();
+        teardownChatAppShell();
         showBanBlockedScreen(pub.deviceBan);
         return;
       }
@@ -12210,7 +13096,10 @@
           clearPersistedSession();
           state.token = '';
           state.user = null;
-          $('appView')?.classList.add('hidden');
+          teardownStoreUi();
+          teardownModerationUi();
+          teardownAdminUi();
+          teardownChatAppShell();
           showBanBlockedScreen({ reason: fbErr.banReason || fbErr.message, banType: fbErr.banType });
           return 'banned';
         }
@@ -12233,7 +13122,10 @@
             clearPersistedSession();
             state.token = '';
             state.user = null;
-            $('appView')?.classList.add('hidden');
+            teardownStoreUi();
+            teardownModerationUi();
+            teardownAdminUi();
+            teardownChatAppShell();
             showBanBlockedScreen({ reason: err.banReason || err.message, banType: err.banType });
             return false;
           }
@@ -12245,7 +13137,10 @@
           clearPersistedSession();
           state.token = '';
           state.user = null;
-          $('appView')?.classList.add('hidden');
+          teardownStoreUi();
+          teardownModerationUi();
+          teardownAdminUi();
+          teardownChatAppShell();
           if (err?.status === 403 && err?.message) {
             showToast(err.message, true);
             $('authView')?.classList.remove('hidden');
