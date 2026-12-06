@@ -10767,13 +10767,15 @@
     if (!state.token || !state.user) return false;
     const mount = $('chatAppMountPoint');
     if (!mount) return false;
+    mount.setAttribute('dir', 'rtl');
     if ($('appView')) {
+      $('appView').setAttribute('dir', 'rtl');
       if (!chatShellBound) bindChatShellEvents();
       return true;
     }
 
     mount.innerHTML = `
-      <div id="appView" class="app-view hidden">
+      <div id="appView" dir="rtl" class="app-view hidden">
         <header id="topBar" class="cody-topbar">
           <div class="topbar-right">
             <div class="profile-trigger-wrap">
@@ -10801,50 +10803,54 @@
               </div>
             </div>
             <button type="button" id="goldRichBtn" class="top-icon-btn gold-tint" title="الأثرياء" aria-label="الأثرياء">
-              <i class="fa-solid fa-coins"></i>
+              <i class="fa-solid fa-coins ti-ico"></i>
+              <span class="ti-lbl">الأثرياء</span>
             </button>
-            <button type="button" id="goldVipsBtn" class="top-icon-btn gold-tint" title="المتفاعلون والشخصيات" aria-label="المتفاعلون">
-              <i class="fa-solid fa-crown"></i>
+            <button type="button" id="goldVipsBtn" class="top-icon-btn gold-tint" title="الكبار" aria-label="الكبار">
+              <i class="fa-solid fa-crown ti-ico"></i>
+              <span class="ti-lbl">الكبار</span>
             </button>
           </div>
           <div class="topbar-spacer"></div>
           <div class="topbar-left">
-            <div id="topRoomChip" class="top-room-chip">
-              <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
-                <i class="fa-solid fa-door-open"></i>
-                <span id="topRoomNameLabel">الغرفة الرئيسية</span>
-              </button>
-            </div>
-            <button type="button" id="topNotifBtn" class="top-icon-btn badge-host" title="الإشعارات" aria-label="الإشعارات">
-              <i class="fa-solid fa-bell"></i>
-              <span id="notifBadge" class="badge-count hidden">0</span>
-            </button>
-            <button type="button" id="topFriendsBtn" class="top-icon-btn badge-host" title="الأصدقاء" aria-label="الأصدقاء">
-              <i class="fa-solid fa-user-group"></i>
-              <span id="friendBadge" class="badge-count hidden">0</span>
-            </button>
-            <button type="button" id="topPmBtn" class="top-icon-btn badge-host" title="الرسائل الخاصة" aria-label="الرسائل الخاصة">
-              <i class="fa-solid fa-envelope"></i>
+            <button type="button" id="topPmBtn" class="top-icon-btn badge-host" title="الرسائل الخاصة" aria-label="رسالة">
+              <i class="fa-solid fa-envelope ti-ico"></i>
+              <span class="ti-lbl">رسالة</span>
               <span id="pmBadge" class="badge-count hidden">0</span>
             </button>
-            <button type="button" id="menuDrawerBtn" class="top-icon-btn badge-host" title="القائمة الرئيسية" aria-label="القائمة الرئيسية">
-              <i class="fa-solid fa-bars"></i>
-              <span id="drawerMenuRedDot" class="topbar-red-dot hidden"></span>
+            <button type="button" id="topFriendsBtn" class="top-icon-btn badge-host" title="الأصدقاء" aria-label="الأصدقاء">
+              <i class="fa-solid fa-user-group ti-ico"></i>
+              <span class="ti-lbl">الأصدقاء</span>
+              <span id="friendBadge" class="badge-count hidden">0</span>
             </button>
-            <button type="button" id="toggleUsersDrawerBtn" class="top-icon-btn users-pill-btn" title="المتواجدون في الغرفة" aria-label="المتواجدون">
-              <i class="fa-solid fa-users"></i>
-              <span id="roomOnlineCounter" class="badge-count">0</span>
+            <button type="button" id="topNotifBtn" class="top-icon-btn badge-host" title="الإشعارات" aria-label="إشعار">
+              <i class="fa-solid fa-bell ti-ico"></i>
+              <span class="ti-lbl">إشعار</span>
+              <span id="notifBadge" class="badge-count hidden">0</span>
+            </button>
+            <button type="button" id="menuDrawerBtn" class="top-icon-btn menu-icon-btn badge-host" title="القائمة الرئيسية" aria-label="القائمة">
+              <i class="fa-solid fa-bars ti-ico"></i>
+              <span class="ti-lbl">القائمة</span>
+              <span id="drawerMenuRedDot" class="topbar-red-dot hidden"></span>
             </button>
           </div>
         </header>
 
         <div id="urgentBroadcastBar" class="urgent-broadcast-bar hidden"></div>
-        <div id="topicBannerBar" class="topic-banner-bar hidden">
-          <div class="topic-banner-content">
-            <i class="fa-solid fa-bullhorn"></i>
-            <span id="topicBannerText" class="topic-text-val"></span>
+        <div id="roomTopicSubbar" class="room-topic-subbar">
+          <div id="topRoomChip" class="top-room-chip">
+            <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
+              <i class="fa-solid fa-door-open"></i>
+              <span id="topRoomNameLabel">الغرفة العامة</span>
+            </button>
           </div>
-          <button type="button" id="closeTopicBannerBtn" class="topic-close-btn" title="إخفاء" aria-label="إخفاء"><i class="fa-solid fa-xmark"></i></button>
+          <div id="topicBannerBar" class="topic-banner-bar">
+            <div class="topic-banner-content">
+              <i class="fa-solid fa-bullhorn topic-warn-ico"></i>
+              <span id="topicBannerText" class="topic-text-val"></span>
+            </div>
+            <button type="button" id="closeTopicBannerBtn" class="topic-close-btn" title="إخفاء" aria-label="إخفاء"><i class="fa-solid fa-xmark"></i></button>
+          </div>
         </div>
         <div id="ownerModAlertBanner" class="owner-mod-alert-banner hidden"></div>
 
@@ -11008,35 +11014,43 @@
             <button type="button" id="adminNoticeModePill" class="admin-mode-pill hidden" title="اضغط لإلغاء وضع إشعار الإدارة">
               <i class="fa-solid fa-bullhorn"></i> إشعار إدارة ×
             </button>
-            <div id="chatPlusWrap" class="plus-menu-wrap">
-              <button type="button" id="chatPlusMenuBtn" class="input-tool-btn" title="المرفقات واليوتيوب" aria-label="إضافة مرفق" aria-expanded="false">
-                <i class="fa-solid fa-plus"></i>
-              </button>
-            </div>
+            <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
             <div class="input-pill-wrap">
-              <input type="text" id="messageInput" placeholder="اكتب رسالتك هنا..." maxlength="900" autocomplete="off" />
+              <input type="text" id="messageInput" placeholder="اكتب هنا..." maxlength="900" autocomplete="off" />
               <button type="button" id="emojiPickerBtn" class="inside-emoji-btn" title="الرموز والملصقات" aria-label="الرموز والملصقات">
                 <i class="fa-regular fa-face-smile"></i>
               </button>
             </div>
             <div class="input-left-tools">
-              <button type="button" id="quickImageUploadBtn" class="input-tool-btn" title="رفع صورة" aria-label="رفع صورة"><i class="fa-regular fa-image"></i></button>
               <button type="button" id="quickTextStyleBtn" class="input-tool-btn" title="لون وحجم الخط" aria-label="تنسيق الخط"><i class="fa-solid fa-palette"></i></button>
+              <div id="chatPlusWrap" class="plus-menu-wrap">
+                <button type="button" id="chatPlusMenuBtn" class="input-tool-btn" title="المرفقات واليوتيوب" aria-label="إضافة مرفق" aria-expanded="false">
+                  <i class="fa-solid fa-plus"></i>
+                </button>
+              </div>
+              <button type="button" id="quickImageUploadBtn" class="input-tool-btn" title="رفع صورة" aria-label="رفع صورة"><i class="fa-regular fa-image"></i></button>
               <button type="button" id="voiceRecordBtn" class="input-tool-btn" title="رسالة صوتية" aria-label="تسجيل صوتي"><i class="fa-solid fa-microphone"></i></button>
-              <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
             </div>
             <input type="file" id="chatImageFileInput" accept="image/*" class="hidden" />
           </div>
 
           <nav id="codyFooterBar" class="cody-footerbar">
-            <button type="button" id="footerRefreshBtn" class="footer-nav-btn" title="تحديث الغرفة">
-              <i class="fa-solid fa-arrows-rotate fn-ico"></i>
-              <span class="fn-lbl">تحديث</span>
+            <button type="button" id="toggleUsersDrawerBtn" class="footer-nav-btn" title="المتواجدون في الغرفة" aria-label="المتواجدون">
+              <span class="fn-ico"><i class="fa-solid fa-users"></i> <span id="roomOnlineCounter" class="footer-count-pill">0</span></span>
+              <span class="fn-lbl">المتواجدين</span>
+            </button>
+            <button type="button" id="footerRoomsBtn" class="footer-nav-btn" title="الغرف">
+              <i class="fa-solid fa-door-open fn-ico"></i>
+              <span class="fn-lbl">الغرف</span>
             </button>
             <button type="button" id="footerWallBtn" class="footer-nav-btn badge-host" title="الحائط الاجتماعي">
               <i class="fa-solid fa-newspaper fn-ico"></i>
               <span class="fn-lbl">الحائط</span>
               <span id="wallRedDot" class="footer-red-dot hidden"></span>
+            </button>
+            <button type="button" id="footerRefreshBtn" class="footer-nav-btn" title="تحديث الغرفة">
+              <i class="fa-solid fa-arrows-rotate fn-ico"></i>
+              <span class="fn-lbl">تحديث</span>
             </button>
             <div class="radio-ctrl-wrap">
               <button type="button" id="footerRadioBtn" class="footer-nav-btn radio-nav-btn" title="تشغيل / إيقاف الراديو">
@@ -11917,6 +11931,7 @@
     // Room switch, Night Atmosphere toggle & YouTube
     $('switchRoomsBtn')?.addEventListener('click', openRoomsModal);
     $('topRoomNameBtn')?.addEventListener('click', openRoomsModal);
+    $('footerRoomsBtn')?.addEventListener('click', openRoomsModal);
 
     $('toggleNightAtmosBtn')?.addEventListener('click', () => {
       const globalMode = String(state.settings?.fx_night_atmosphere || 'off');
