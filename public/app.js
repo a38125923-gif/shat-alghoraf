@@ -2729,7 +2729,13 @@
       ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
       : 'شات العرب الاصيل - دردشة كتابية وصوتية مجانية';
     if ($('authSiteName')) $('authSiteName').textContent = s.site_name || 'شات الغرف المباشر';
-    if ($('authSiteDesc')) $('authSiteDesc').textContent = s.site_description || '';
+    if ($('authSiteDesc')) {
+      const rawSiteDesc = String(s.site_description || '').trim();
+      const cleanSiteDesc = (!rawSiteDesc || rawSiteDesc === 'دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية')
+        ? 'دردشة عربية كتابية وصوتية تجمع الأصدقاء في أجواء راقية وآمنة'
+        : rawSiteDesc;
+      $('authSiteDesc').textContent = cleanSiteDesc;
+    }
     if ($('authWelcomeMsg')) {
       const wMsg = String(s.welcome_message || '').trim();
       $('authWelcomeMsg').textContent = wMsg;
@@ -2817,7 +2823,7 @@
       const canPmUi = !state.user || isOwnerSelf || (pmEnabled && passesSettingRankThreshold('min_rank_pm') && hasPerm('pm'));
       const canMediaUi = !state.user || isOwnerSelf || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
       const canWallUi = !state.user || isOwnerSelf || (wallEnabled && hasPerm('wall'));
-      const canStoreUi = !state.user || isOwnerSelf || storeEnabled;
+      const canStoreUi = Boolean(state.user) && (isOwnerSelf || storeEnabled);
       const canMsgStyleUi = Boolean(state.user && !state.user.isGuest && (isOwnerSelf || passesSettingRankThreshold('min_rank_msg_style', 'member')));
       syncYoutubeToggleButtonVisibility();
       $('footerWallBtn')?.classList.toggle('hidden', !canWallUi);
@@ -8054,6 +8060,7 @@
   // STORE MODAL (المتجر) & DOWNLOAD APP & QUICK RANK PICKER
   // ==========================================
   async function openStoreModal(tab = 'store') {
+    if (!state.user) return;
     const resolvedTab = tab === 'frames' ? 'store' : tab;
     state.activeStoreTab = resolvedTab;
     document.querySelectorAll('.store-tab').forEach((b) => b.classList.toggle('active', b.dataset.storeTab === resolvedTab));
@@ -9883,6 +9890,10 @@
     }
 
     persistSessionState(state.user, token, state.sessionId);
+    document.body.classList.add('auth-entered');
+    const storeEnabledOnEnter = Number(state.settings?.feat_store ?? 1) !== 0;
+    const isOwnerOnEnter = user?.role === 'site_owner' || Boolean(user?.isSupremeOwner);
+    document.querySelector('.drawer-item[data-drawer="store"]')?.classList.toggle('hidden', !(isOwnerOnEnter || storeEnabledOnEnter));
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
@@ -9930,6 +9941,9 @@
       loginBtn.disabled = false;
       if (loginBtn.dataset.origHtml) loginBtn.innerHTML = loginBtn.dataset.origHtml;
     }
+    document.body.classList.remove('auth-entered');
+    closeModal('storeModal');
+    document.querySelector('.drawer-item[data-drawer="store"]')?.classList.add('hidden');
     $('appView')?.classList.add('hidden');
     $('authView')?.classList.remove('hidden');
   }

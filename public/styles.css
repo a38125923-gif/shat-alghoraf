@@ -43,6 +43,11 @@ body {
   display: none !important;
 }
 
+body:not(.auth-entered) #storeModal,
+body:not(.auth-entered) .drawer-item[data-drawer="store"] {
+  display: none !important;
+}
+
 .muted {
   color: var(--text-muted);
   font-size: 0.85em;
