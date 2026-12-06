@@ -183,9 +183,6 @@
             <i class="fa-solid fa-door-open"></i>
             <span id="topRoomNameLabel">الغرفة العامة</span>
           </button>
-          <button type="button" id="topRoomGearBtn" class="top-room-gear-btn hidden" title="إعدادات الغرفة وإدارتها" aria-label="إعدادات الغرفة">
-            <i class="fa-solid fa-gear"></i>
-          </button>
         </div>
         <div class="topic-banner-content">
           <span class="topic-warn-ico"><i class="fa-solid fa-bullhorn"></i></span>
@@ -262,9 +259,6 @@
           </div>
           <button type="button" id="toggleNightAtmosBtn" class="mini-ctrl-btn" title="أجواء السهرة الليلية">
             <i class="fa-solid fa-moon"></i>
-          </button>
-          <button type="button" id="roomSettingsBtn" class="mini-ctrl-btn hidden" title="إعدادات الغرفة">
-            <i class="fa-solid fa-gear"></i>
           </button>
         </div>
 
@@ -504,7 +498,6 @@
           <button type="button" class="drawer-item" data-drawer="admin_activity"><i class="fa-solid fa-shield-halved"></i> تفاعل الإدارة</button>
           <button type="button" class="drawer-item" data-drawer="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ الإدارة</button>
           <button type="button" class="drawer-item" data-drawer="quiz_points"><i class="fa-solid fa-award"></i> نقاط المسابقات</button>
-          <button type="button" class="drawer-item hidden" data-drawer="store"><i class="fa-solid fa-store"></i> المتجر</button>
           <button type="button" class="drawer-item" data-drawer="download_app"><i class="fa-solid fa-mobile-screen-button"></i> حمل التطبيق</button>
           <button type="button" class="drawer-item danger" data-drawer="logout"><i class="fa-solid fa-arrow-right-from-bracket"></i> تسجيل الخروج</button>
         </nav>
@@ -866,9 +859,6 @@
 
                 <div class="unified-section-subhead"><i class="fa-solid fa-circle-user" style="color:#fbbf24;"></i> إطارات الصورة المتحركة وتاج الملوك</div>
                 <div id="custFramesGrid" class="unified-addons-grid"></div>
-                <button type="button" id="custOpenStoreFromFramesBtn" class="btn-primary btn-sm btn-full" style="margin-top:8px;">
-                  <i class="fa-solid fa-store"></i> فتح المتجر لشراء إطارات ورتب جديدة
-                </button>
 
                 <div class="unified-section-subhead" style="margin-top:12px;"><i class="fa-solid fa-sparkles" style="color:#38bdf8;"></i> خلفيات بطاقة الملف المتحركة</div>
                 <div id="custBgEffectsGrid" class="unified-addons-grid"></div>
@@ -1073,41 +1063,6 @@
       </div>
     </div>
 
-    <div id="storeModal" class="modal-backdrop modal-slideover hidden">
-      <div class="modal-card modal-card-md store-pro-modal-card">
-        <div class="store-blue-hero">
-          <div class="store-blue-hero-top">
-            <div class="store-blue-hero-title">
-              <span class="store-hero-icon"><i class="fa-solid fa-crown"></i></span>
-              <div>
-                <h3>متجر الإطارات</h3>
-                <p>إطارات متحركة حصرية • شارات VIP • لمعات وزينة الأسماء</p>
-              </div>
-            </div>
-            <button type="button" class="modal-close store-hero-close rtl-back-btn" data-close-modal="storeModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
-          </div>
-          <div class="store-blue-hero-balance">
-            <span class="store-ruby-hero-pill"><i class="fa-solid fa-gem"></i> رصيدك: <strong id="storeHeroRubyCount">0</strong> روبي</span>
-            <button type="button" id="storeHeroCustShortcutBtn" class="store-hero-style-btn"><i class="fa-solid fa-palette"></i> خطي ولوني</button>
-          </div>
-        </div>
-        <div class="store-tabs-shell" id="storeTabsBar">
-          <div class="store-primary-tabs">
-            <button type="button" class="store-primary-tab store-tab" data-store-tab="my_frames"><i class="fa-solid fa-box-open"></i> إطاراتي</button>
-            <button type="button" class="store-primary-tab store-tab active" data-store-tab="store"><i class="fa-solid fa-store"></i> المتجر</button>
-          </div>
-          <div class="store-secondary-tabs">
-            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="ranks"><i class="fa-solid fa-medal"></i> الرتب</button>
-            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="shines"><i class="fa-solid fa-wand-magic-sparkles"></i> اللمعات</button>
-            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="nameplates"><i class="fa-solid fa-id-badge"></i> أشرطة</button>
-            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="backgrounds"><i class="fa-solid fa-sparkles"></i> خلفيات</button>
-            <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="badges"><i class="fa-solid fa-shield-halved"></i> أجنحة</button>
-          </div>
-        </div>
-        <div id="storeModalBody" class="modal-body store-modal-body"></div>
-      </div>
-    </div>
-
     <div id="downloadAppModal" class="modal-backdrop modal-sheet hidden">
       <div class="modal-card modal-card-sm">
         <div class="sheet-handle-pill" aria-hidden="true"></div>
@@ -1116,82 +1071,6 @@
           <button type="button" class="modal-close rtl-back-btn" data-close-modal="downloadAppModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
         </div>
         <div id="downloadAppBody" class="modal-body"></div>
-      </div>
-    </div>
-
-    <div id="rankPickerModal" class="modal-backdrop modal-sheet hidden">
-      <div class="modal-card modal-card-sm">
-        <div class="sheet-handle-pill" aria-hidden="true"></div>
-        <div class="modal-header">
-          <h3><i class="fa-solid fa-award"></i> رفع أو تنزيل رتبة: <span id="rankPickerTargetName">العضو</span></h3>
-          <button type="button" class="modal-close rtl-back-btn" data-close-modal="rankPickerModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
-        </div>
-        <div id="rankPickerBody" class="modal-body"></div>
-      </div>
-    </div>
-
-    <div id="roomSettingsModal" class="modal-backdrop modal-sheet hidden">
-      <div class="modal-card modal-card-md">
-        <div class="sheet-handle-pill" aria-hidden="true"></div>
-        <div class="modal-header">
-          <h3><i class="fa-solid fa-sliders"></i> إعدادات الغرفة والخلفية</h3>
-          <button type="button" class="modal-close rtl-back-btn" data-close-modal="roomSettingsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
-        </div>
-        <div class="modal-body">
-          <div class="room-wp-preview-card">
-            <img id="rmSettingsWpPreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="معاينة خلفية الغرفة" loading="lazy" decoding="async" class="hidden" />
-            <div id="rmSettingsWpPlaceholder" class="room-wp-placeholder">
-              <i class="fa-regular fa-image"></i>
-              <span>لا توجد صورة خلفية مخصصة للغرفة حالياً</span>
-            </div>
-          </div>
-          <div class="inline-row" style="flex-wrap:wrap;gap:8px;">
-            <input type="file" id="rmSettingsWpFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" class="hidden" />
-            <button type="button" id="rmSettingsWpUploadBtn" class="btn-primary btn-sm" style="flex:1;">
-              <i class="fa-solid fa-cloud-arrow-up"></i> رفع خلفية (صورة أو GIF)
-            </button>
-            <button type="button" id="rmSettingsWpClearBtn" class="btn-danger btn-sm">
-              <i class="fa-solid fa-trash-can"></i> إزالة الخلفية
-            </button>
-          </div>
-          <div class="form-grid-2" id="rmSettingsIdentityGrid">
-            <div id="rmSettingsNameWrap">
-              <label>اسم الغرفة</label>
-              <input type="text" id="rmSettingsName" maxlength="60" />
-            </div>
-            <div id="rmSettingsDescWrap">
-              <label>وصف الغرفة</label>
-              <input type="text" id="rmSettingsDesc" maxlength="120" />
-            </div>
-            <div>
-              <label>لون ونمط الغرفة</label>
-              <select id="rmSettingsTheme">
-                <option value="classic_light">كلاسيكي فاتح (#f8fafc)</option>
-                <option value="warm_peach">خوخ دافئ</option>
-                <option value="sunset_rose">وردي غروب</option>
-                <option value="sky_breeze">سماوي نقي</option>
-                <option value="royal_night">ليلي ملكي</option>
-              </select>
-            </div>
-            <div>
-              <label>رسالة الموضوع / الترحيب</label>
-              <input type="text" id="rmSettingsWelcome" maxlength="200" placeholder="تظهر في شريط الموضوع..." />
-            </div>
-          </div>
-          <div id="rmSettingsPassGroup">
-            <label>كلمة مرور الغرفة (اتركها فارغة لإبقاء الحالي، أو اكتب كلمة جديدة)</label>
-            <input type="text" id="rmSettingsPass" maxlength="50" placeholder="اختياري..." />
-          </div>
-          <label class="switch-label" id="rmSettingsMicsWrap">
-            <input type="checkbox" id="rmSettingsMicsEnabled" checked />
-            <span><i class="fa-solid fa-microphone"></i> تفعيل المايكات الصوتية في الغرفة</span>
-          </label>
-          <input type="hidden" id="rmSettingsWpUrl" value="" />
-          <div class="inline-row" style="gap:8px;margin-top:4px;flex-wrap:wrap;">
-            <button type="button" id="rmSettingsSaveBtn" class="btn-primary" style="flex:1;"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الغرفة وتطبيقها</button>
-            <button type="button" id="rmSettingsAdvancedBtn" class="btn-secondary btn-sm hidden"><i class="fa-solid fa-gears"></i> إدارة متقدمة</button>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -1211,55 +1090,6 @@
         <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
           <i class="fa-solid fa-check"></i> إغلاق
         </button>
-      </div>
-    </div>
-
-    <div id="modReasonModal" class="mod-reason-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modReasonTitle">
-      <div class="mod-reason-card">
-        <div class="mod-reason-head">
-          <div class="mod-reason-title-wrap">
-            <span id="modReasonIcon" class="mod-reason-icon"><i class="fa-solid fa-shield-halved"></i></span>
-            <h3 id="modReasonTitle">إجراء إداري</h3>
-          </div>
-          <button type="button" id="modReasonCloseX" class="mod-reason-close-btn" title="إغلاق" aria-label="إغلاق">
-            <i class="fa-solid fa-xmark"></i>
-          </button>
-        </div>
-        <div id="modReasonTargetBox" class="mod-reason-target hidden"></div>
-        <div id="modReasonDurationWrap" class="mod-reason-field hidden">
-          <label for="modReasonDurationSelect"><i class="fa-regular fa-clock"></i> مدة الكتم</label>
-          <select id="modReasonDurationSelect">
-            <option value="5">5 دقائق</option>
-            <option value="10">10 دقائق</option>
-            <option value="15" selected>15 دقيقة</option>
-            <option value="30">30 دقيقة</option>
-            <option value="60">ساعة واحدة (60 دقيقة)</option>
-            <option value="180">3 ساعات</option>
-            <option value="1440">24 ساعة</option>
-          </select>
-        </div>
-        <div id="modReasonBanTypeWrap" class="mod-reason-field hidden">
-          <label for="modReasonBanTypeSelect"><i class="fa-solid fa-ban"></i> نوع الحظر الذكي</label>
-          <select id="modReasonBanTypeSelect">
-            <option value="device" selected>حظر الحساب + الجهاز والمتصفح (Smart Ban - موصى به)</option>
-            <option value="account">حظر الحساب فقط</option>
-            <option value="xban">إكس باند شامل (الحساب + الجهاز + IP)</option>
-          </select>
-        </div>
-        <div class="mod-reason-field">
-          <label for="modReasonInput"><i class="fa-solid fa-pen-to-square"></i> السبب (اختياري — يظهر في السجل والتنبيهات)</label>
-          <div id="modReasonPresets" class="mod-reason-presets">
-            <button type="button" class="mod-reason-preset-chip" data-reason="إزعاج وتكرار غير مرغوب">إزعاج وتكرار</button>
-            <button type="button" class="mod-reason-preset-chip" data-reason="إساءة أو ألفاظ مخالفة">إساءة وألفاظ</button>
-            <button type="button" class="mod-reason-preset-chip" data-reason="نشر روابط أو إعلانات">روابط وإعلانات</button>
-            <button type="button" class="mod-reason-preset-chip" data-reason="مخالفة قوانين الغرفة">مخالفة القوانين</button>
-          </div>
-          <textarea id="modReasonInput" rows="2" maxlength="240" placeholder="اكتب سبب الإجراء الإداري هنا..."></textarea>
-        </div>
-        <div class="mod-reason-actions">
-          <button type="button" id="modReasonConfirmBtn" class="mod-reason-confirm-btn">تأكيد التنفيذ</button>
-          <button type="button" id="modReasonCancelBtn" class="mod-reason-cancel-btn">إلغاء</button>
-        </div>
       </div>
     </div>
 

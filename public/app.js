@@ -1103,16 +1103,99 @@
     if (quBtn) quBtn.innerHTML = html;
   }
 
+  function canUseModerationUi(userObj = state.user) {
+    if (!userObj || userObj.isGuest) return false;
+    if (isExclusiveOwnerObj(userObj)) return true;
+    return Boolean(
+      hasPerm('ban') ||
+      hasPerm('mute') ||
+      hasPerm('kick') ||
+      hasPerm('room_ban') ||
+      hasPerm('clear_room') ||
+      hasPerm('manage_rooms') ||
+      hasPerm('set_rank') ||
+      hasPerm('access_panel') ||
+      state.isRoomManager ||
+      state.canStyleRoom ||
+      canManageSpecificRoom(state.currentRoom) ||
+      (Array.isArray(state.rooms) && state.rooms.some((r) => canManageSpecificRoom(r)))
+    );
+  }
+
+  function ensureModReasonModalMounted() {
+    if (!canUseModerationUi()) {
+      $('modReasonModal')?.remove();
+      return null;
+    }
+    let overlay = $('modReasonModal');
+    if (overlay) return overlay;
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div id="modReasonModal" class="mod-reason-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modReasonTitle">
+        <div class="mod-reason-card">
+          <div class="mod-reason-head">
+            <div class="mod-reason-title-wrap">
+              <span id="modReasonIcon" class="mod-reason-icon"><i class="fa-solid fa-shield-halved"></i></span>
+              <h3 id="modReasonTitle">إجراء إداري</h3>
+            </div>
+            <button type="button" id="modReasonCloseX" class="mod-reason-close-btn" title="إغلاق" aria-label="إغلاق">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+          <div id="modReasonTargetBox" class="mod-reason-target hidden"></div>
+          <div id="modReasonDurationWrap" class="mod-reason-field hidden">
+            <label for="modReasonDurationSelect"><i class="fa-regular fa-clock"></i> مدة الكتم</label>
+            <select id="modReasonDurationSelect">
+              <option value="5">5 دقائق</option>
+              <option value="10">10 دقائق</option>
+              <option value="15" selected>15 دقيقة</option>
+              <option value="30">30 دقيقة</option>
+              <option value="60">ساعة واحدة (60 دقيقة)</option>
+              <option value="180">3 ساعات</option>
+              <option value="1440">24 ساعة</option>
+            </select>
+          </div>
+          <div id="modReasonBanTypeWrap" class="mod-reason-field hidden">
+            <label for="modReasonBanTypeSelect"><i class="fa-solid fa-ban"></i> نوع الحظر الذكي</label>
+            <select id="modReasonBanTypeSelect">
+              <option value="device" selected>حظر الحساب + الجهاز والمتصفح (Smart Ban - موصى به)</option>
+              <option value="account">حظر الحساب فقط</option>
+              <option value="xban">إكس باند شامل (الحساب + الجهاز + IP)</option>
+            </select>
+          </div>
+          <div class="mod-reason-field">
+            <label for="modReasonInput"><i class="fa-solid fa-pen-to-square"></i> السبب (اختياري — يظهر في السجل والتنبيهات)</label>
+            <div id="modReasonPresets" class="mod-reason-presets">
+              <button type="button" class="mod-reason-preset-chip" data-reason="إزعاج وتكرار غير مرغوب">إزعاج وتكرار</button>
+              <button type="button" class="mod-reason-preset-chip" data-reason="إساءة أو ألفاظ مخالفة">إساءة وألفاظ</button>
+              <button type="button" class="mod-reason-preset-chip" data-reason="نشر روابط أو إعلانات">روابط وإعلانات</button>
+              <button type="button" class="mod-reason-preset-chip" data-reason="مخالفة قوانين الغرفة">مخالفة القوانين</button>
+            </div>
+            <textarea id="modReasonInput" rows="2" maxlength="240" placeholder="اكتب سبب الإجراء الإداري هنا..."></textarea>
+          </div>
+          <div class="mod-reason-actions">
+            <button type="button" id="modReasonConfirmBtn" class="mod-reason-confirm-btn">تأكيد التنفيذ</button>
+            <button type="button" id="modReasonCancelBtn" class="mod-reason-cancel-btn">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    `.trim();
+    overlay = host.firstElementChild;
+    const anchor = $('bannedOverlay');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(overlay, anchor);
+    else document.body.appendChild(overlay);
+    return overlay;
+  }
+
   function openModerationReasonModal(opts = {}) {
     return new Promise((resolve) => {
-      const overlay = $('modReasonModal');
+      if (!canUseModerationUi()) {
+        resolve(null);
+        return;
+      }
+      const overlay = ensureModReasonModalMounted();
       if (!overlay) {
-        resolve({
-          confirmed: true,
-          reason: '',
-          durationMinutes: Number(opts.defaultDuration) || 15,
-          banType: opts.defaultBanType || 'device'
-        });
+        resolve(null);
         return;
       }
       const titleEl = $('modReasonTitle');
@@ -1602,6 +1685,40 @@
     };
   }
 
+  function canUseRankPickerUi(userObj = state.user) {
+    if (!userObj || userObj.isGuest) return false;
+    if (isExclusiveOwnerObj(userObj)) return true;
+    return Boolean(hasPerm('set_rank') || getAssignableRanksForActor().length > 0);
+  }
+
+  function canUseRoomSettingsUi(targetRoom = state.currentRoom) {
+    if (!state.user || state.user.isGuest) return false;
+    if (isExclusiveOwnerObj(state.user) || hasPerm('manage_rooms')) return true;
+    if (targetRoom && canManageSpecificRoom(targetRoom)) return true;
+    if (state.currentRoom && canManageSpecificRoom(state.currentRoom)) return true;
+    return Array.isArray(state.rooms) && state.rooms.some((r) => canManageSpecificRoom(r));
+  }
+
+  function teardownModerationUi() {
+    ['modReasonModal', 'rankPickerModal', 'roomSettingsModal', 'topRoomGearBtn', 'roomSettingsBtn'].forEach((id) => {
+      $(id)?.remove();
+    });
+  }
+
+  function syncConditionalModerationAndRoomUi() {
+    if (!canUseModerationUi()) {
+      $('modReasonModal')?.remove();
+    }
+    if (!canUseRankPickerUi()) {
+      $('rankPickerModal')?.remove();
+    }
+    if (!canUseRoomSettingsUi()) {
+      $('roomSettingsModal')?.remove();
+      $('topRoomGearBtn')?.remove();
+      $('roomSettingsBtn')?.remove();
+    }
+  }
+
   let lastMountedAdminSig = '';
   function teardownAdminUi() {
     lastMountedAdminSig = '';
@@ -1687,6 +1804,7 @@
     const u = state.user;
     if (!u || u.isGuest) {
       teardownAdminUi();
+      teardownModerationUi();
       return;
     }
     const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
@@ -1694,6 +1812,7 @@
     if (!ranksReady && !isOwnerPre) {
       return;
     }
+    syncConditionalModerationAndRoomUi();
     const caps = getMiniPanelCapabilities(u);
     const isOwner = caps.isOwner;
     const canStealth = isOwner || hasPerm('stealth');
@@ -2823,7 +2942,6 @@
       const canPmUi = !state.user || isOwnerSelf || (pmEnabled && passesSettingRankThreshold('min_rank_pm') && hasPerm('pm'));
       const canMediaUi = !state.user || isOwnerSelf || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
       const canWallUi = !state.user || isOwnerSelf || (wallEnabled && hasPerm('wall'));
-      const canStoreUi = Boolean(state.user) && (isOwnerSelf || storeEnabled);
       const canMsgStyleUi = Boolean(state.user && !state.user.isGuest && (isOwnerSelf || passesSettingRankThreshold('min_rank_msg_style', 'member')));
       syncYoutubeToggleButtonVisibility();
       $('footerWallBtn')?.classList.toggle('hidden', !canWallUi);
@@ -2833,7 +2951,7 @@
       $('voiceRecordBtn')?.classList.toggle('hidden', !canMediaUi);
       $('quickTextStyleBtn')?.classList.toggle('hidden', !canMsgStyleUi);
       if (!canMsgStyleUi) $('inlineMsgStyleBar')?.classList.add('hidden');
-      document.querySelector('.drawer-item[data-drawer="store"]')?.classList.toggle('hidden', !canStoreUi);
+      ensureStoreUiMounted();
     }
     renderDynamicDrawerSections(s);
     const allowReg = Number(s.allow_register ?? 1) !== 0;
@@ -3384,8 +3502,36 @@
     $('roomBannerImg').src = r.image_url || DEFAULT_ROOM_SVG;
     $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
     const canManageCurRoom = canManageSpecificRoom(r);
-    $('roomSettingsBtn')?.classList.toggle('hidden', !canManageCurRoom);
-    $('topRoomGearBtn')?.classList.toggle('hidden', !canManageCurRoom);
+    if (canManageCurRoom) {
+      if (!$('topRoomGearBtn') && $('topRoomChip')) {
+        const gearBtn = document.createElement('button');
+        gearBtn.type = 'button';
+        gearBtn.id = 'topRoomGearBtn';
+        gearBtn.className = 'top-room-gear-btn';
+        gearBtn.title = 'إعدادات الغرفة وإدارتها';
+        gearBtn.setAttribute('aria-label', 'إعدادات الغرفة');
+        gearBtn.innerHTML = '<i class="fa-solid fa-gear"></i>';
+        gearBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openRoomSettingsModal(state.currentRoom);
+        });
+        $('topRoomChip').appendChild(gearBtn);
+      }
+      if (!$('roomSettingsBtn') && $('roomBannerCard')) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.id = 'roomSettingsBtn';
+        rmBtn.className = 'mini-ctrl-btn';
+        rmBtn.title = 'إعدادات الغرفة';
+        rmBtn.innerHTML = '<i class="fa-solid fa-gear"></i>';
+        rmBtn.addEventListener('click', () => openRoomSettingsModal(state.currentRoom));
+        $('roomBannerCard').appendChild(rmBtn);
+      }
+    } else {
+      $('topRoomGearBtn')?.remove();
+      $('roomSettingsBtn')?.remove();
+    }
+    syncConditionalModerationAndRoomUi();
 
     const pinnedBar = $('pinnedRoyalBanner');
     if (pinnedBar) {
@@ -8059,12 +8205,118 @@
   // ==========================================
   // STORE MODAL (المتجر) & DOWNLOAD APP & QUICK RANK PICKER
   // ==========================================
+  function canRenderStoreUi() {
+    if (!state.user) return false;
+    const isOwnerSelf = state.user.role === 'site_owner' || Boolean(state.user.isSupremeOwner);
+    const storeEnabled = Number(state.settings?.feat_store ?? 1) !== 0;
+    return isOwnerSelf || storeEnabled;
+  }
+
+  function teardownStoreUi() {
+    $('storeModal')?.remove();
+    document.querySelector('.drawer-item[data-drawer="store"]')?.remove();
+    $('custOpenStoreFromFramesBtn')?.remove();
+  }
+
+  function ensureStoreUiMounted() {
+    if (!canRenderStoreUi()) {
+      teardownStoreUi();
+      return false;
+    }
+    const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
+    if (drawerNav && !drawerNav.querySelector('.drawer-item[data-drawer="store"]')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'drawer-item';
+      btn.dataset.drawer = 'store';
+      btn.innerHTML = '<i class="fa-solid fa-store"></i> المتجر';
+      btn.addEventListener('click', () => {
+        $('drawerBackdrop')?.classList.add('hidden');
+        $('mainDrawer')?.classList.add('hidden');
+        openStoreModal('store');
+      });
+      const downloadBtn = drawerNav.querySelector('.drawer-item[data-drawer="download_app"]');
+      if (downloadBtn) drawerNav.insertBefore(btn, downloadBtn);
+      else drawerNav.appendChild(btn);
+    }
+
+    const framesGrid = $('custFramesGrid');
+    if (framesGrid && framesGrid.parentNode && !$('custOpenStoreFromFramesBtn')) {
+      const custStoreBtn = document.createElement('button');
+      custStoreBtn.type = 'button';
+      custStoreBtn.id = 'custOpenStoreFromFramesBtn';
+      custStoreBtn.className = 'btn-primary btn-sm btn-full';
+      custStoreBtn.style.marginTop = '8px';
+      custStoreBtn.innerHTML = '<i class="fa-solid fa-store"></i> فتح المتجر لشراء إطارات ورتب جديدة';
+      custStoreBtn.addEventListener('click', () => {
+        closeModal('customizeModal');
+        openStoreModal('store');
+      });
+      framesGrid.insertAdjacentElement('afterend', custStoreBtn);
+    }
+
+    if (!$('storeModal')) {
+      const host = document.createElement('div');
+      host.innerHTML = `
+        <div id="storeModal" class="modal-backdrop modal-slideover hidden">
+          <div class="modal-card modal-card-md store-pro-modal-card">
+            <div class="store-blue-hero">
+              <div class="store-blue-hero-top">
+                <div class="store-blue-hero-title">
+                  <span class="store-hero-icon"><i class="fa-solid fa-crown"></i></span>
+                  <div>
+                    <h3>متجر الإطارات</h3>
+                    <p>إطارات متحركة حصرية • شارات VIP • لمعات وزينة الأسماء</p>
+                  </div>
+                </div>
+                <button type="button" class="modal-close store-hero-close rtl-back-btn" data-close-modal="storeModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+              </div>
+              <div class="store-blue-hero-balance">
+                <span class="store-ruby-hero-pill"><i class="fa-solid fa-gem"></i> رصيدك: <strong id="storeHeroRubyCount">0</strong> روبي</span>
+                <button type="button" id="storeHeroCustShortcutBtn" class="store-hero-style-btn"><i class="fa-solid fa-palette"></i> خطي ولوني</button>
+              </div>
+            </div>
+            <div class="store-tabs-shell" id="storeTabsBar">
+              <div class="store-primary-tabs">
+                <button type="button" class="store-primary-tab store-tab" data-store-tab="my_frames"><i class="fa-solid fa-box-open"></i> إطاراتي</button>
+                <button type="button" class="store-primary-tab store-tab active" data-store-tab="store"><i class="fa-solid fa-store"></i> المتجر</button>
+              </div>
+              <div class="store-secondary-tabs">
+                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="ranks"><i class="fa-solid fa-medal"></i> الرتب</button>
+                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="shines"><i class="fa-solid fa-wand-magic-sparkles"></i> اللمعات</button>
+                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="nameplates"><i class="fa-solid fa-id-badge"></i> أشرطة</button>
+                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="backgrounds"><i class="fa-solid fa-sparkles"></i> خلفيات</button>
+                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="badges"><i class="fa-solid fa-shield-halved"></i> أجنحة</button>
+              </div>
+            </div>
+            <div id="storeModalBody" class="modal-body store-modal-body"></div>
+          </div>
+        </div>
+      `.trim();
+      const modal = host.firstElementChild;
+      const anchor = $('downloadAppModal');
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(modal, anchor);
+      else document.body.appendChild(modal);
+      modal.querySelector('[data-close-modal="storeModal"]')?.addEventListener('click', () => closeModal('storeModal'));
+      $('storeHeroCustShortcutBtn')?.addEventListener('click', () => {
+        closeModal('storeModal');
+        openCustomizeModal('appearance');
+      });
+      modal.querySelectorAll('.store-tab').forEach((b) => {
+        b.addEventListener('click', () => {
+          renderStoreTab(b.dataset.storeTab);
+        });
+      });
+    }
+    return true;
+  }
+
   async function openStoreModal(tab = 'store') {
-    if (!state.user) return;
+    if (!ensureStoreUiMounted()) return;
     const resolvedTab = tab === 'frames' ? 'store' : tab;
     state.activeStoreTab = resolvedTab;
     document.querySelectorAll('.store-tab').forEach((b) => b.classList.toggle('active', b.dataset.storeTab === resolvedTab));
-    $('storeModalBody').innerHTML = '<div class="muted">جاري تحميل المتجر...</div>';
+    if ($('storeModalBody')) $('storeModalBody').innerHTML = '<div class="muted">جاري تحميل المتجر...</div>';
     openModal('storeModal');
     try {
       const res = await api('/api/shop/items');
@@ -8339,10 +8591,42 @@
     openModal('downloadAppModal');
   }
 
+  function ensureRankPickerModalMounted() {
+    if (!canUseRankPickerUi()) {
+      $('rankPickerModal')?.remove();
+      return null;
+    }
+    let modal = $('rankPickerModal');
+    if (modal) return modal;
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div id="rankPickerModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-sm">
+          <div class="sheet-handle-pill" aria-hidden="true"></div>
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-award"></i> رفع أو تنزيل رتبة: <span id="rankPickerTargetName">العضو</span></h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="rankPickerModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div id="rankPickerBody" class="modal-body"></div>
+        </div>
+      </div>
+    `.trim();
+    modal = host.firstElementChild;
+    const anchor = $('globalBroadcastPopupOverlay');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(modal, anchor);
+    else document.body.appendChild(modal);
+    modal.querySelector('[data-close-modal="rankPickerModal"]')?.addEventListener('click', () => closeModal('rankPickerModal'));
+    return modal;
+  }
+
   function openQuickRankPickerModal(targetUser) {
     if (!targetUser) return;
     if (!canManageTargetUser(targetUser)) {
       showToast('لا يمكنك تعديل رتبة هذا العضو (حصانة الرتب).', true);
+      return;
+    }
+    if (!ensureRankPickerModalMounted()) {
+      showToast('ليست لديك صلاحية تعديل الرتب.', true);
       return;
     }
     const targetUserId = targetUser.userId || targetUser.id;
@@ -8945,6 +9229,159 @@
     }
   }
 
+  function ensureRoomSettingsModalMounted(targetRoom = state.currentRoom) {
+    if (!canUseRoomSettingsUi(targetRoom)) {
+      $('roomSettingsModal')?.remove();
+      return null;
+    }
+    let modal = $('roomSettingsModal');
+    if (modal) return modal;
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div id="roomSettingsModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-md">
+          <div class="sheet-handle-pill" aria-hidden="true"></div>
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-sliders"></i> إعدادات الغرفة والخلفية</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="roomSettingsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <div class="room-wp-preview-card">
+              <img id="rmSettingsWpPreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="معاينة خلفية الغرفة" loading="lazy" decoding="async" class="hidden" />
+              <div id="rmSettingsWpPlaceholder" class="room-wp-placeholder">
+                <i class="fa-regular fa-image"></i>
+                <span>لا توجد صورة خلفية مخصصة للغرفة حالياً</span>
+              </div>
+            </div>
+            <div class="inline-row" style="flex-wrap:wrap;gap:8px;">
+              <input type="file" id="rmSettingsWpFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" class="hidden" />
+              <button type="button" id="rmSettingsWpUploadBtn" class="btn-primary btn-sm" style="flex:1;">
+                <i class="fa-solid fa-cloud-arrow-up"></i> رفع خلفية (صورة أو GIF)
+              </button>
+              <button type="button" id="rmSettingsWpClearBtn" class="btn-danger btn-sm">
+                <i class="fa-solid fa-trash-can"></i> إزالة الخلفية
+              </button>
+            </div>
+            <div class="form-grid-2" id="rmSettingsIdentityGrid">
+              <div id="rmSettingsNameWrap">
+                <label>اسم الغرفة</label>
+                <input type="text" id="rmSettingsName" maxlength="60" />
+              </div>
+              <div id="rmSettingsDescWrap">
+                <label>وصف الغرفة</label>
+                <input type="text" id="rmSettingsDesc" maxlength="120" />
+              </div>
+              <div>
+                <label>لون ونمط الغرفة</label>
+                <select id="rmSettingsTheme">
+                  <option value="classic_light">كلاسيكي فاتح (#f8fafc)</option>
+                  <option value="warm_peach">خوخ دافئ</option>
+                  <option value="sunset_rose">وردي غروب</option>
+                  <option value="sky_breeze">سماوي نقي</option>
+                  <option value="royal_night">ليلي ملكي</option>
+                </select>
+              </div>
+              <div>
+                <label>رسالة الموضوع / الترحيب</label>
+                <input type="text" id="rmSettingsWelcome" maxlength="200" placeholder="تظهر في شريط الموضوع..." />
+              </div>
+            </div>
+            <div id="rmSettingsPassGroup">
+              <label>كلمة مرور الغرفة (اتركها فارغة لإبقاء الحالي، أو اكتب كلمة جديدة)</label>
+              <input type="text" id="rmSettingsPass" maxlength="50" placeholder="اختياري..." />
+            </div>
+            <label class="switch-label" id="rmSettingsMicsWrap">
+              <input type="checkbox" id="rmSettingsMicsEnabled" checked />
+              <span><i class="fa-solid fa-microphone"></i> تفعيل المايكات الصوتية في الغرفة</span>
+            </label>
+            <input type="hidden" id="rmSettingsWpUrl" value="" />
+            <div class="inline-row" style="gap:8px;margin-top:4px;flex-wrap:wrap;">
+              <button type="button" id="rmSettingsSaveBtn" class="btn-primary" style="flex:1;"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الغرفة وتطبيقها</button>
+              <button type="button" id="rmSettingsAdvancedBtn" class="btn-secondary btn-sm hidden"><i class="fa-solid fa-gears"></i> إدارة متقدمة</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `.trim();
+    modal = host.firstElementChild;
+    const anchor = $('globalBroadcastPopupOverlay');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(modal, anchor);
+    else document.body.appendChild(modal);
+
+    modal.querySelector('[data-close-modal="roomSettingsModal"]')?.addEventListener('click', () => closeModal('roomSettingsModal'));
+    $('rmSettingsAdvancedBtn')?.addEventListener('click', () => {
+      const targetId = state.editingTargetRoom?.id || state.currentRoom?.id || null;
+      closeModal('roomSettingsModal');
+      openAdminPanel('rooms', targetId);
+    });
+    $('rmSettingsWpUploadBtn')?.addEventListener('click', () => $('rmSettingsWpFile')?.click());
+    $('rmSettingsWpClearBtn')?.addEventListener('click', () => syncRoomWpPreview(''));
+    $('rmSettingsWpFile')?.addEventListener('change', async (e) => {
+      const rawFile = e.target.files?.[0];
+      const rm = state.editingTargetRoom || state.currentRoom;
+      if (!rawFile || !rm) return;
+      try {
+        const processed = await processAppImageFile(rawFile, 'wallpaper');
+        const fd = new FormData();
+        fd.append('file', processed.file);
+        const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(rm.id)}`, {
+          method: 'POST',
+          body: fd
+        });
+        syncRoomWpPreview(up?.url || '');
+        showToast('تم رفع الخلفية؛ اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        e.target.value = '';
+      }
+    });
+    $('rmSettingsSaveBtn')?.addEventListener('click', async () => {
+      const rm = state.editingTargetRoom || state.currentRoom;
+      if (!rm) return;
+      const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+      const isFullAdmin = isOwner || hasPerm('manage_rooms');
+      const bgTheme = $('rmSettingsTheme')?.value || 'classic_light';
+      const welcomeMessage = $('rmSettingsWelcome')?.value?.trim() || '';
+      const wallpaperUrl = $('rmSettingsWpUrl')?.value?.trim() || '';
+      const micsEnabled = $('rmSettingsMicsEnabled')?.checked !== false;
+      const body = {
+        bgTheme,
+        welcomeMessage,
+        wallpaperUrl,
+        micsEnabled
+      };
+      if (isFullAdmin) {
+        body.name = $('rmSettingsName')?.value?.trim() || rm.name;
+        body.description = $('rmSettingsDesc')?.value?.trim() || '';
+        body.password = $('rmSettingsPass')?.value || '';
+      }
+      try {
+        const res = await api(`/api/admin/rooms/${encodeURIComponent(rm.id)}`, {
+          method: 'PUT',
+          body
+        });
+        if (res?.room) {
+          const idx = (state.rooms || []).findIndex((x) => x.id === res.room.id);
+          if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...res.room };
+          if (state.currentRoom?.id === res.room.id) {
+            state.currentRoom = { ...state.currentRoom, ...res.room };
+            renderRoomBanner();
+            renderAllMessages();
+            renderMics();
+          }
+          syncLocalMirror();
+        }
+        state.editingTargetRoom = null;
+        closeModal('roomSettingsModal');
+        showToast('تم حفظ إعدادات الغرفة وتطبيقها بنجاح.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    return modal;
+  }
+
   function openRoomSettingsModal(targetRoom = null) {
     const r = (targetRoom && targetRoom.id ? targetRoom : null) || state.currentRoom;
     if (!r) return;
@@ -8953,6 +9390,7 @@
     if (!canManageSpecificRoom(r)) {
       return showToast('ليست لديك صلاحية لتعديل إعدادات هذه الغرفة.', true);
     }
+    if (!ensureRoomSettingsModalMounted(r)) return;
     state.editingTargetRoom = r;
     if ($('rmSettingsName')) $('rmSettingsName').value = r.name || '';
     if ($('rmSettingsDesc')) $('rmSettingsDesc').value = r.description || '';
@@ -9600,7 +10038,7 @@
         onFramesCatalog(catalog) {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
-          if (!$('storeModal')?.classList.contains('hidden')) {
+          if ($('storeModal') && !$('storeModal').classList.contains('hidden')) {
             renderStoreTab(state.activeStoreTab || 'store');
           }
           if (!$('customizeModal')?.classList.contains('hidden')) {
@@ -9890,10 +10328,8 @@
     }
 
     persistSessionState(state.user, token, state.sessionId);
-    document.body.classList.add('auth-entered');
-    const storeEnabledOnEnter = Number(state.settings?.feat_store ?? 1) !== 0;
-    const isOwnerOnEnter = user?.role === 'site_owner' || Boolean(user?.isSupremeOwner);
-    document.querySelector('.drawer-item[data-drawer="store"]')?.classList.toggle('hidden', !(isOwnerOnEnter || storeEnabledOnEnter));
+    ensureStoreUiMounted();
+    syncConditionalModerationAndRoomUi();
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
@@ -9941,9 +10377,8 @@
       loginBtn.disabled = false;
       if (loginBtn.dataset.origHtml) loginBtn.innerHTML = loginBtn.dataset.origHtml;
     }
-    document.body.classList.remove('auth-entered');
-    closeModal('storeModal');
-    document.querySelector('.drawer-item[data-drawer="store"]')?.classList.add('hidden');
+    teardownStoreUi();
+    teardownModerationUi();
     $('appView')?.classList.add('hidden');
     $('authView')?.classList.remove('hidden');
   }
