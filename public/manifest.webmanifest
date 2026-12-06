@@ -10,7 +10,8 @@
   "dir": "rtl",
   "lang": "ar",
   "theme_color": "#0F172A",
-  "background_color": "#0F172A",
+  "background_color": "#C89216",
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/assets/icon-192.png",
@@ -19,19 +20,19 @@
       "purpose": "any"
     },
     {
-      "src": "/assets/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
       "src": "/assets/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/assets/icon-512.png",
+      "src": "/assets/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/assets/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

@@ -26,6 +26,39 @@
     // ignore URL rewrite errors
   }
 
+  let earlyDeferredInstallPrompt = null;
+  function updateInstallModalUiState() {
+    const btn = document.getElementById('installPwaTriggerBtn');
+    const hint = document.getElementById('installPwaHintText');
+    const promptReady = Boolean((typeof state !== 'undefined' && state?.deferredInstallPrompt) || earlyDeferredInstallPrompt);
+    if (btn) {
+      btn.innerHTML = promptReady
+        ? '<i class="fa-solid fa-download"></i> تثبيت التطبيق الآن'
+        : '<i class="fa-solid fa-mobile-screen-button"></i> تثبيت التطبيق على جهازك';
+    }
+    if (hint) {
+      hint.textContent = promptReady
+        ? 'اضغط "تثبيت التطبيق الآن" لتثبيت التطبيق بشعاره الذهبي وشاشة البداية الكاملة.'
+        : 'لتثبيت التطبيق من متصفحك: افتح قائمة المتصفح (⋮ أو زر المشاركة) واختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية".';
+    }
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    earlyDeferredInstallPrompt = e;
+    if (typeof state !== 'undefined' && state) state.deferredInstallPrompt = e;
+    updateInstallModalUiState();
+  });
+  window.addEventListener('appinstalled', () => {
+    earlyDeferredInstallPrompt = null;
+    if (typeof state !== 'undefined' && state) state.deferredInstallPrompt = null;
+    try {
+      document.getElementById('downloadAppModal')?.classList.add('hidden');
+    } catch {
+      // ignore modal close errors
+    }
+  });
+
   try {
     if (window.caches && typeof window.caches.keys === 'function') {
       window.caches.keys().then((keys) => {
@@ -35,9 +68,7 @@
       }).catch(() => {});
     }
     if ('serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
-      const registerPwaSw = () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-      if (document.readyState === 'complete') registerPwaSw();
-      else window.addEventListener('load', registerPwaSw, { once: true });
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
     }
   } catch {
     // ignore service worker registration errors
@@ -57,9 +88,7 @@
   const DEFAULT_AVATAR_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect width="100" height="100" rx="50" fill="url(#g)"/><circle cx="50" cy="38" r="17" fill="#93c5fd"/><path d="M22 86c4-17 17-25 28-25s24 8 28 25" fill="#93c5fd"/></svg>'
   );
-  const DEFAULT_LOGO_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2342"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs><rect width="120" height="120" rx="28" fill="url(#lg)"/><path d="M60 22l12 24 26 4-19 18 5 26-24-13-24 13 5-26-19-18 26-4z" fill="#fbbf24"/></svg>'
-  );
+  const DEFAULT_LOGO_SVG = '/assets/icon-192.png';
   const DEFAULT_ROOM_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2342"/><stop offset="100%" stop-color="#2563eb"/></linearGradient></defs><rect width="100" height="100" rx="20" fill="url(#rg)"/><path d="M24 34h52v32a6 6 0 0 1-6 6H42l-14 10V66h-4a6 6 0 0 1-6-6V40a6 6 0 0 1 6-6z" fill="#f8fafc" opacity="0.92"/><circle cx="39" cy="50" r="4" fill="#1d4ed8"/><circle cx="50" cy="50" r="4" fill="#1d4ed8"/><circle cx="61" cy="50" r="4" fill="#1d4ed8"/></svg>'
   );
@@ -649,7 +678,7 @@
     roomKingKey: null,
     activeOwnerSubTab: 'surveillance',
     ownerSuite: null,
-    deferredInstallPrompt: null,
+    deferredInstallPrompt: earlyDeferredInstallPrompt,
     activeStoreTab: 'store',
     rankPickerTarget: null,
     typingUsers: new Map(),
@@ -8250,9 +8279,10 @@
   }
 
   async function triggerAppInstallPrompt({ fallbackToModal = true } = {}) {
-    if (state.deferredInstallPrompt) {
-      const promptEv = state.deferredInstallPrompt;
+    const promptEv = state.deferredInstallPrompt || earlyDeferredInstallPrompt;
+    if (promptEv) {
       state.deferredInstallPrompt = null;
+      earlyDeferredInstallPrompt = null;
       try {
         await promptEv.prompt();
         const choice = await promptEv.userChoice.catch(() => ({ outcome: 'dismissed' }));
@@ -8275,7 +8305,7 @@
     if (fallbackToModal) {
       openDownloadAppModal();
     } else {
-      showToast('لتثبيت التطبيق من متصفحك الحالي اختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية" من قائمة المتصفح.');
+      showToast('من قائمة المتصفح (⋮) اختر "تثبيت التطبيق" لإضافته بملء الشاشة.');
     }
     return false;
   }
@@ -8285,11 +8315,17 @@
     if (!body) return;
     body.innerHTML = `
       <div class="download-app-box">
+        <div class="download-app-hero">
+          <img src="/assets/icon-192.png" alt="شات العرب الاصيل" style="width:72px;height:72px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(245,158,11,0.32);" />
+          <strong>شات العرب الاصيل</strong>
+          <span id="installPwaHintText" class="muted" style="font-size:12px;line-height:1.6;"></span>
+        </div>
         <button type="button" id="installPwaTriggerBtn" class="btn-primary btn-full">
           <i class="fa-solid fa-download"></i> تثبيت التطبيق الآن
         </button>
       </div>
     `;
+    updateInstallModalUiState();
     $('installPwaTriggerBtn')?.addEventListener('click', () => {
       triggerAppInstallPrompt({ fallbackToModal: false });
     });
@@ -10314,15 +10350,6 @@
     };
     $('closeMainDrawerBtn')?.addEventListener('click', closeMainDrawer);
     $('drawerBackdrop')?.addEventListener('click', closeMainDrawer);
-
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      state.deferredInstallPrompt = e;
-    });
-    window.addEventListener('appinstalled', () => {
-      state.deferredInstallPrompt = null;
-      closeModal('downloadAppModal');
-    });
 
     document.querySelectorAll('.drawer-item[data-drawer]').forEach((btn) => {
       btn.addEventListener('click', () => {

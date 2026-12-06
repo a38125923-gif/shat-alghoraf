@@ -3,5 +3,39 @@ self.addEventListener('install', () => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {
+      // ignore cache cleanup errors
+    }
+    await self.clients.claim();
+  })());
+});
+
+// Lightweight navigation-only fetch handler (no CacheStorage, no Socket.io/API interception)
+// Required by Android Chrome to mint a standalone WebAPK instead of a browser shortcut.
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (!req || req.method !== 'GET' || req.mode !== 'navigate') return;
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/socket.io/') || url.pathname.startsWith('/api/')) return;
+
+  event.respondWith(
+    fetch(req).catch(() => new Response(
+      '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>شات العرب الاصيل</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:sans-serif;text-align:center;padding:24px;"><div><h2 style="color:#f59e0b;margin:0 0 10px;">شات العرب الاصيل</h2><p style="margin:0 0 16px;color:#cbd5e1;">تعذر الاتصال بالإنترنت حالياً. تحقق من الشبكة ثم أعد المحاولة.</p><button onclick="location.reload()" style="background:#d97706;color:#fff;border:0;border-radius:10px;padding:10px 20px;font-size:15px;cursor:pointer;">إعادة المحاولة</button></div></body></html>',
+      {
+        status: 503,
+        statusText: 'Offline',
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+      }
+    ))
+  );
 });
