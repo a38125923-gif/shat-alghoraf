@@ -1385,14 +1385,12 @@ textarea:focus {
   width: calc(100% - 16px);
   max-width: calc(100% - 16px);
   box-sizing: border-box;
-  background: linear-gradient(135deg, rgba(4, 6, 15, 0.95) 0%, rgba(10, 17, 38, 0.92) 55%, rgba(6, 8, 16, 0.96) 100%);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: linear-gradient(135deg, rgba(4, 6, 15, 0.96) 0%, rgba(10, 17, 38, 0.94) 55%, rgba(6, 8, 16, 0.97) 100%);
   color: #f8fafc;
   border: 1px solid rgba(251, 191, 36, 0.56);
   border-radius: 12px;
   padding: 9px 11px;
-  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.3), inset 0 1px 0 rgba(254, 240, 138, 0.22), 0 0 14px rgba(56, 189, 248, 0.14);
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.28);
   animation: ownerPortalEnter 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -5875,30 +5873,28 @@ textarea:focus {
   max-width: calc(100% - 14px);
   box-sizing: border-box;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(203, 213, 225, 0.72);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05), 0 0 10px -3px var(--msg-rank-glow, transparent);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
 }
 
 .cody-msg-row.glass-bubble-msg.rank-tier-vip:not(.owner-portal-card) {
   border-color: rgba(56, 189, 248, 0.55);
-  box-shadow: 0 2px 12px rgba(2, 132, 199, 0.1), 0 0 12px -2px rgba(56, 189, 248, 0.34);
+  box-shadow: 0 1px 6px rgba(2, 132, 199, 0.14);
 }
 
 .cody-msg-row.glass-bubble-msg.rank-tier-admin:not(.owner-portal-card) {
   border-color: rgba(96, 165, 250, 0.45);
-  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.07), 0 0 12px -3px var(--msg-rank-glow, rgba(96, 165, 250, 0.42));
+  box-shadow: 0 1px 6px rgba(37, 99, 235, 0.12);
 }
 
 .cody-msg-row.glass-bubble-msg.rank-tier-owner.owner-gold-glass-fallback {
   border-color: rgba(251, 191, 36, 0.65);
-  box-shadow: 0 3px 14px rgba(180, 83, 9, 0.12), 0 0 14px -2px rgba(251, 191, 36, 0.38);
+  box-shadow: 0 2px 8px rgba(180, 83, 9, 0.16);
 }
 
 .cody-msg-row.glass-bubble-msg.mention-for-me {
-  background: rgba(254, 249, 195, 0.88);
+  background: rgba(254, 249, 195, 0.94);
   border-color: rgba(234, 179, 8, 0.68);
 }
 
@@ -6074,9 +6070,7 @@ textarea:focus {
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.95);
   border-top: 1px solid rgba(203, 213, 225, 0.65);
   color: #0f172a;
   position: relative;
@@ -6200,9 +6194,9 @@ textarea:focus {
 }
 
 .chat-stage.night-atmosphere-active .cody-msg-row.glass-bubble-msg:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row) {
-  background: rgba(15, 23, 42, 0.7);
+  background: rgba(15, 23, 42, 0.82);
   border-color: rgba(148, 163, 184, 0.28);
-  box-shadow: 0 3px 14px rgba(2, 6, 23, 0.42), 0 0 12px -2px var(--msg-rank-glow, rgba(148, 163, 184, 0.16));
+  box-shadow: 0 2px 8px rgba(2, 6, 23, 0.28);
 }
 
 .chat-stage.night-atmosphere-active .cody-msg-row.glass-bubble-msg.rank-tier-vip:not(.owner-portal-card) {
@@ -7260,11 +7254,9 @@ textarea:focus {
 }
 
 .chat-stage.is-dark-stage .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) {
-  background: rgba(15, 23, 42, 0.68);
+  background: rgba(15, 23, 42, 0.82);
   color: #f1f5f9;
   border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 .chat-stage.is-dark-stage .msg-auto-color {
@@ -8678,11 +8670,9 @@ textarea:focus {
 }
 
 .cody-msg-row.quiz-bot-msg-card.quiz-style-glass_modern {
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.72), rgba(30, 58, 138, 0.45)) !important;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.88), rgba(30, 58, 138, 0.72)) !important;
   border-color: rgba(125, 211, 252, 0.58) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 6px 20px rgba(56, 189, 248, 0.22) !important;
+  box-shadow: 0 3px 10px rgba(56, 189, 248, 0.18) !important;
 }
 
 .cody-msg-row.quiz-bot-msg-card.quiz-style-glass_modern .quiz-bot-badge {
@@ -9175,8 +9165,6 @@ textarea:focus {
   border-radius: 14px;
   padding: 8px 11px;
   border: 1.5px solid rgba(251, 191, 36, 0.45);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .cody-msg-row.welcome-bot-msg-card.wbot-color-royal_gold {
@@ -9823,36 +9811,6 @@ textarea:focus {
   .qu-header-banner {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-  }
-
-  .frame-owner_sovereign::before {
-    filter: none !important;
-    animation: none !important;
-  }
-
-  .frame-owner_sovereign::after,
-  .owner-portal-edge-dots::before,
-  .owner-portal-edge-dots::after,
-  .night-stars-backdrop,
-  .owner-cosmic-cover-vortex::before,
-  .owner-cosmic-cover-vortex::after,
-  .owner-cosmic-bg-layer::before,
-  .owner-avatar-cosmic-halo::before,
-  .royal-eclipse-orbits,
-  .eclipse-crystal,
-  .frame-overlay-diamond_ring,
-  .frame-overlay-royal_wings,
-  .frame-overlay-royal_flowers,
-  .frame-overlay-fire_dragon,
-  .frame-overlay-celestial_halo {
-    animation: none !important;
-  }
-
-  .owner-hologram-text,
-  .chat-feed [class*="shine-"],
-  .chat-feed .sender-name-btn {
-    animation: none !important;
-    filter: none !important;
   }
 }
 

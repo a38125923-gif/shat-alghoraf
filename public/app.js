@@ -672,6 +672,11 @@
     isRecordingAudio: false,
     typingTimeout: null,
     micsCollapsed: false,
+    olderHistoryLoading: false,
+    olderHistoryHasMore: false,
+    olderHistoryLoadedCount: 0,
+    lastOlderHistoryFetchAt: 0,
+    oldestHistoryCursorKey: '',
     deepLinkHandled: false,
     activeSlideDrawer: null,
     activeSlidePmTarget: null,
@@ -2156,8 +2161,108 @@
     return myPower >= reqPower;
   }
 
+  const userMediaSigByKey = new Map();
+  const userMediaBustByKey = new Map();
+  let settingsMediaBustSig = '';
+  let settingsMediaBustToken = '';
+  const roomMediaSigById = new Map();
+  const roomMediaBustById = new Map();
+  let framesCatalogSig = '';
+  let framesCatalogBustToken = '';
+
+  function withSafeExternalCacheBust(rawUrl, bustToken = '') {
+    const s = String(rawUrl || '').trim();
+    if (!s) return '';
+    // Never alter Base64/data, blob, or preset URIs
+    if (/^(data:|blob:|preset:)/i.test(s)) return s;
+    if (!bustToken || !/^https?:\/\//i.test(s)) return s;
+    try {
+      const u = new URL(s);
+      u.searchParams.set('_cb', String(bustToken));
+      return u.toString();
+    } catch {
+      return s;
+    }
+  }
+
+  function trackUserMediaUpdate(userObj) {
+    const key = String(userObj?.key || '').trim();
+    if (!key) return false;
+    const av = String(userObj.avatarUrl ?? userObj.avatar_url ?? '').trim();
+    const cov = String(userObj.coverUrl ?? userObj.cover_url ?? '').trim();
+    const fr = String(userObj.avatarFrame ?? userObj.avatar_frame ?? 'none').trim();
+    const sig = `${av}|${cov}|${fr}`;
+    const prev = userMediaSigByKey.get(key);
+    userMediaSigByKey.set(key, sig);
+    if (prev !== undefined && prev !== sig) {
+      userMediaBustByKey.set(key, String(Date.now()));
+      return true;
+    }
+    return false;
+  }
+
+  function getUserMediaBustToken(userObj) {
+    const key = String(userObj?.sender_key || userObj?.key || '').trim();
+    return key ? (userMediaBustByKey.get(key) || '') : '';
+  }
+
+  function getSettingsMediaBustToken(s) {
+    const logo = String(s?.site_logo || '').trim();
+    if (settingsMediaBustSig && settingsMediaBustSig !== logo) {
+      settingsMediaBustToken = String(Date.now());
+    }
+    settingsMediaBustSig = logo;
+    return settingsMediaBustToken;
+  }
+
+  function getRoomMediaBustToken(r) {
+    const rid = String(r?.id || '').trim();
+    if (!rid) return '';
+    const sig = `${String(r.image_url || '').trim()}|${String(r.bg_image_url || '').trim()}|${String(r.wallpaper_url || '').trim()}`;
+    const prev = roomMediaSigById.get(rid);
+    roomMediaSigById.set(rid, sig);
+    if (prev !== undefined && prev !== sig) {
+      roomMediaBustById.set(rid, String(Date.now()));
+    }
+    return roomMediaBustById.get(rid) || '';
+  }
+
+  function trackFramesCatalogUpdate(catalog) {
+    const list = Array.isArray(catalog) ? catalog : [];
+    const sig = list.map((f) => `${f?.id || ''}:${f?.imageUrl || ''}:${f?.name || ''}`).join('|');
+    const changed = Boolean(framesCatalogSig && framesCatalogSig !== sig);
+    if (changed) {
+      framesCatalogBustToken = String(Date.now());
+    }
+    framesCatalogSig = sig;
+    return changed;
+  }
+
+  function syncVisibleFeedUserMedia(userObj) {
+    const uKey = String(userObj?.key || '').trim();
+    if (!uKey) return;
+    const nextAvatar = userObj.avatarUrl !== undefined ? userObj.avatarUrl : userObj.avatar_url;
+    const nextFrame = userObj.avatarFrame !== undefined ? userObj.avatarFrame : userObj.avatar_frame;
+    for (const m of state.messages || []) {
+      if (!m || m.sender_key !== uKey) continue;
+      if (nextAvatar !== undefined) m.avatar_url = nextAvatar;
+      if (nextFrame !== undefined) m.avatar_frame = nextFrame;
+    }
+    const feed = $('chatFeed');
+    if (!feed) return;
+    for (const m of state.messages || []) {
+      if (!m || !m.id || m.sender_key !== uKey) continue;
+      const row = feed.querySelector(`[data-msg-id="${CSS.escape(String(m.id))}"]`);
+      const avTrigger = row?.querySelector('.msg-avatar-trigger');
+      if (avTrigger) {
+        avTrigger.innerHTML = formatAvatarHTML(m, '');
+      }
+    }
+  }
+
   function patchUserInLists(userPatch) {
     if (!userPatch || !userPatch.key) return;
+    const mediaChanged = trackUserMediaUpdate(userPatch);
     const applyPatch = (arr) => {
       if (!Array.isArray(arr)) return;
       for (let i = 0; i < arr.length; i += 1) {
@@ -2169,6 +2274,9 @@
     applyPatch(state.roomUsers);
     applyPatch(state.onlineUsers);
     applyPatch(state.persistentMembers);
+    if (mediaChanged) {
+      syncVisibleFeedUserMedia(userPatch);
+    }
   }
 
   function canUploadAnimatedGif(userObj = state.user) {
@@ -2424,7 +2532,8 @@
     if (!frame || frame === 'none') return '';
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
-      return `<img src="${escapeHtml(frameObj.imageUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
+      const safeFrameUrl = withSafeExternalCacheBust(frameObj.imageUrl, framesCatalogBustToken);
+      return `<img src="${escapeHtml(safeFrameUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
     }
     const svg = FRAME_ORNAMENT_SVGS[frame] || '';
     const innerOrnament = svg ? `<span class="avatar-frame-svg-overlay">${svg}</span>` : '';
@@ -2442,7 +2551,7 @@
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
       const img = document.createElement('img');
-      img.src = frameObj.imageUrl;
+      img.src = withSafeExternalCacheBust(frameObj.imageUrl, framesCatalogBustToken);
       img.className = 'avatar-frame-img-overlay';
       img.loading = 'lazy';
       img.decoding = 'async';
@@ -2467,7 +2576,8 @@
 
   function formatAvatarHTML(userObj, sizeClass = '') {
     const name = String(userObj.sender_name || userObj.name || 'ع').trim();
-    const avatarUrl = userObj.avatar_url || userObj.avatarUrl || '';
+    const rawAvatarUrl = userObj.avatar_url || userObj.avatarUrl || '';
+    const avatarUrl = withSafeExternalCacheBust(rawAvatarUrl, getUserMediaBustToken(userObj));
     const isActualOwner = isExclusiveOwnerObj(userObj);
     const isOwnerGalaxy = isActualOwner && isOwnerGalaxyVisualEnabled();
     let frame = userObj.avatar_frame || userObj.avatarFrame || 'none';
@@ -2618,6 +2728,27 @@
     unicodeEmojiWrapRegex = null;
   }
 
+  let _cachedEmojiMatchersSig = '';
+  let _cachedEmojiMatchers = [];
+
+  function getCompiledCustomEmojiMatchers() {
+    const list = Array.isArray(state.emojis) ? state.emojis : [];
+    const sig = list.map((e) => `${e?.id || ''}:${e?.code || ''}:${e?.image_url || ''}`).join('|');
+    if (sig === _cachedEmojiMatchersSig) return _cachedEmojiMatchers;
+    _cachedEmojiMatchersSig = sig;
+    const compiled = [];
+    for (const e of list) {
+      if (!e?.code || !e?.image_url) continue;
+      const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      compiled.push({
+        re: new RegExp(escapedCode, 'g'),
+        escapedImg: `<img src="${escapeHtml(e.image_url)}" class="CLASS_PLACEHOLDER" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
+      });
+    }
+    _cachedEmojiMatchers = compiled;
+    return _cachedEmojiMatchers;
+  }
+
   function applyEmojiWrappingToHtml(escapedHtml, options = {}) {
     const scaleEmojis = options?.scaleEmojis !== false;
     let html = String(escapedHtml || '');
@@ -2636,15 +2767,13 @@
       return `\u0002PSEG${idx}\u0002`;
     });
 
-    for (const e of state.emojis) {
-      if (!e.code || !e.image_url) continue;
-      const escapedCode = escapeHtml(e.code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      html = html.replace(new RegExp(escapedCode, 'g'), (match, offset, fullStr) => {
+    const compiledEmojis = getCompiledCustomEmojiMatchers();
+    for (const item of compiledEmojis) {
+      item.re.lastIndex = 0;
+      html = html.replace(item.re, (match, offset, fullStr) => {
         if (skipDecoratedAdjacency(fullStr, offset, match.length)) return match;
         const idx = customTokens.length;
-        customTokens.push(
-          `<img src="${escapeHtml(e.image_url)}" class="${customClass}" loading="lazy" decoding="async" alt="${escapeHtml(e.code)}" title="${escapeHtml(e.code)}" />`
-        );
+        customTokens.push(item.escapedImg.replace('CLASS_PLACEHOLDER', customClass));
         return `\u0001CEMO${idx}\u0001`;
       });
     }
@@ -2886,8 +3015,9 @@
       $('authWelcomeMsg').classList.toggle('hidden', !wMsg);
     }
     if ($('drawerSiteTitle')) $('drawerSiteTitle').textContent = s.site_name || 'القائمة الرئيسية';
+    const siteLogoBust = getSettingsMediaBustToken(s);
     if (s.site_logo && $('authSiteLogo')) {
-      $('authSiteLogo').src = s.site_logo;
+      $('authSiteLogo').src = withSafeExternalCacheBust(s.site_logo, siteLogoBust);
       $('authSiteLogo').classList.remove('hidden');
     } else if ($('authSiteLogo')) {
       $('authSiteLogo').src = DEFAULT_LOGO_SVG;
@@ -3061,7 +3191,7 @@
 
     if (state.currentRoom && visualChanged) {
       renderRoomBanner();
-      renderAllMessages();
+      renderAllMessages({ preserveScrollIfReadingUp: true });
       renderMics();
       renderUserIdentity();
       renderRoomUsers();
@@ -3271,6 +3401,7 @@
     }, 1700);
   }
 
+  let _lastTypingBarSig = '';
   function renderTypingAvatarsBar() {
     const bar = $('typingIndicator');
     if (!bar) return;
@@ -3280,12 +3411,18 @@
     }
     const active = Array.from(state.typingUsers.values());
     if (!active.length) {
+      if (_lastTypingBarSig === '' && bar.classList.contains('hidden')) return;
+      _lastTypingBarSig = '';
       bar.innerHTML = '';
       bar.classList.add('hidden');
       return;
     }
 
     const useAvatars = Number(state.settings?.fx_typing_avatars ?? 1) !== 0;
+    const nextSig = `${useAvatars ? 1 : 0}|${active.length}|${active.slice(0, 5).map((t) => `${t.key}:${t.name || ''}:${t.avatarUrl || ''}`).join(',')}`;
+    if (nextSig === _lastTypingBarSig && !bar.classList.contains('hidden')) return;
+    _lastTypingBarSig = nextSig;
+
     if (!useAvatars) {
       const names = active.slice(0, 2).map((x) => x.name).join('، ');
       bar.textContent = `✍️ ${names}${active.length > 2 ? ` و${active.length - 2} آخرون` : ''} يكتب الآن...`;
@@ -3486,7 +3623,7 @@
     wrap.className = `avatar-wrap frame-${effectiveFrame}`;
     syncFrameOrnament(wrap, effectiveFrame, isOwnerGalaxy);
     if (u.avatarUrl) {
-      $('topAvatarImg').src = u.avatarUrl;
+      $('topAvatarImg').src = withSafeExternalCacheBust(u.avatarUrl, getUserMediaBustToken(u));
       $('topAvatarImg').classList.remove('hidden');
       $('topAvatarLetter').classList.add('hidden');
     } else {
@@ -3557,7 +3694,8 @@
     $('roomBannerName').textContent = roomTitle;
     if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = roomTitle;
     if ($('roomBannerDesc')) $('roomBannerDesc').textContent = r.description || '';
-    if ($('roomBannerImg')) $('roomBannerImg').src = r.image_url || DEFAULT_ROOM_SVG;
+    const roomMediaBust = getRoomMediaBustToken(r);
+    if ($('roomBannerImg')) $('roomBannerImg').src = r.image_url ? withSafeExternalCacheBust(r.image_url, roomMediaBust) : DEFAULT_ROOM_SVG;
     if ($('roomActivityBadge')) $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
     const canManageCurRoom = canManageSpecificRoom(r);
     if (canManageCurRoom) {
@@ -5412,14 +5550,119 @@
     return row;
   }
 
+  function isFeedScrolledUp(feed, threshold = 120) {
+    if (!feed) return false;
+    return (feed.scrollHeight - feed.scrollTop - feed.clientHeight) > threshold;
+  }
+
+  function renderOlderHistoryIndicator(feed, mode) {
+    if (!feed) return;
+    let bar = feed.querySelector('.older-history-status-pill');
+    if (!mode) {
+      bar?.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'older-history-status-pill';
+      bar.style.cssText = 'text-align:center;font-size:11.5px;font-weight:700;color:#fbbf24;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);border-radius:999px;padding:4px 12px;margin:6px auto;width:fit-content;';
+      feed.prepend(bar);
+    }
+    bar.textContent = mode === 'loading'
+      ? '⏳ جاري تحميل رسائل أقدم...'
+      : '✓ تم الوصول إلى أقدم الرسائل المحفوظة (آخر 500 رسالة)';
+  }
+
+  async function maybeLoadOlderOwnerMessages() {
+    const feed = $('chatFeed');
+    const roomId = state.currentRoom?.id;
+    if (!feed || !roomId || !isExclusiveOwnerObj(state.user)) return;
+    if (feed.scrollTop > 48) return;
+    if (state.olderHistoryLoading || !state.olderHistoryHasMore) return;
+    if ((state.messages || []).length >= 500) {
+      state.olderHistoryHasMore = false;
+      renderOlderHistoryIndicator(feed, 'done');
+      return;
+    }
+    const now = Date.now();
+    if (now - (state.lastOlderHistoryFetchAt || 0) < 700) return;
+
+    const currentMsgs = Array.isArray(state.messages) ? state.messages : [];
+    const oldest = currentMsgs[0];
+    if (!oldest) return;
+    const beforeMs = Number(oldest.created_at_ms) || 0;
+    const beforeId = Number(oldest.id) || 0;
+    if (!beforeMs && !beforeId) return;
+    const cursorKey = `${roomId}:${beforeMs}:${beforeId}`;
+    if (cursorKey === state.oldestHistoryCursorKey) return;
+
+    state.olderHistoryLoading = true;
+    state.lastOlderHistoryFetchAt = now;
+    state.oldestHistoryCursorKey = cursorKey;
+    renderOlderHistoryIndicator(feed, 'loading');
+
+    try {
+      const remaining = Math.max(10, 500 - currentMsgs.length);
+      const batchLimit = Math.min(40, remaining);
+      const res = await api(
+        `/api/rooms/${encodeURIComponent(roomId)}/messages?beforeMs=${encodeURIComponent(String(beforeMs))}&beforeId=${encodeURIComponent(String(beforeId))}&limit=${encodeURIComponent(String(batchLimit))}`
+      );
+      if (state.currentRoom?.id !== roomId) return;
+      const fetched = Array.isArray(res?.messages) ? res.messages : [];
+      const existingIds = new Set((state.messages || []).map((m) => String(m?.id || '')));
+      const olderUnique = fetched.filter((m) => m && m.id && !existingIds.has(String(m.id)));
+      olderUnique.sort((a, b) => {
+        const tsDiff = (Number(a.created_at_ms) || 0) - (Number(b.created_at_ms) || 0);
+        if (tsDiff !== 0) return tsDiff;
+        return (Number(a.id) || 0) - (Number(b.id) || 0);
+      });
+
+      const prevScrollHeight = feed.scrollHeight;
+      const prevScrollTop = feed.scrollTop;
+      renderOlderHistoryIndicator(feed, null);
+
+      if (olderUnique.length > 0) {
+        const merged = [...olderUnique, ...(state.messages || [])];
+        state.messages = merged.length > 500 ? merged.slice(-500) : merged;
+        state.olderHistoryLoadedCount = (state.olderHistoryLoadedCount || 0) + olderUnique.length;
+
+        const frag = document.createDocumentFragment();
+        for (const m of olderUnique) {
+          frag.appendChild(createMessageRowElement(m));
+        }
+        feed.prepend(frag);
+      }
+
+      const moreAvail = Boolean(res?.hasMore) && (state.messages || []).length < 500 && olderUnique.length > 0;
+      state.olderHistoryHasMore = moreAvail;
+      if (!moreAvail) {
+        renderOlderHistoryIndicator(feed, 'done');
+      }
+      if (olderUnique.length > 0) {
+        const heightDelta = feed.scrollHeight - prevScrollHeight;
+        feed.scrollTop = Math.max(0, prevScrollTop + heightDelta);
+      }
+    } catch {
+      renderOlderHistoryIndicator(feed, null);
+      state.oldestHistoryCursorKey = '';
+    } finally {
+      state.olderHistoryLoading = false;
+    }
+  }
+
   function getMaxFeedDomCount() {
+    if (isExclusiveOwnerObj(state.user) && (state.olderHistoryLoadedCount || 0) > 0) {
+      return 500;
+    }
     if (window.innerWidth <= 900) return 60;
     return isExclusiveOwnerObj(state.user) ? 150 : 120;
   }
 
-  function renderAllMessages() {
+  function renderAllMessages(opts = {}) {
     const feed = $('chatFeed');
     if (!feed) return;
+    const preserveScroll = Boolean(opts?.preserveScrollIfReadingUp) && isFeedScrolledUp(feed, 120);
+    const prevBottomOffset = preserveScroll ? Math.max(0, feed.scrollHeight - feed.scrollTop) : 0;
     state.activeChatYtCardEl = null;
     const maxDom = getMaxFeedDomCount();
     const list = (state.messages || []).slice(-maxDom);
@@ -5430,11 +5673,16 @@
       frag.appendChild(createMessageRowElement(m));
     }
     feed.replaceChildren(frag);
-    feed.scrollTop = feed.scrollHeight;
+    if (preserveScroll) {
+      feed.scrollTop = Math.max(0, feed.scrollHeight - prevBottomOffset);
+    } else {
+      feed.scrollTop = feed.scrollHeight;
+    }
   }
 
   function appendOrReconcileMessage(msg) {
     const feed = $('chatFeed');
+    if (!feed || !msg) return;
     const msgTs = Number(msg.created_at_ms) || 0;
     if (msg.id && msgTs > (state.lastRoomMsgTs || 0)) state.lastRoomMsgTs = msgTs;
     if (msg.client_msg_id) {
@@ -5448,19 +5696,25 @@
     if (msg.id && feed.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
       return;
     }
+    const wasReadingUp = isFeedScrolledUp(feed, 120);
+    const isSelfMsg = Boolean(state.user && msg.sender_key && msg.sender_key === state.user.key);
     state.messages.push(msg);
     const maxDom = getMaxFeedDomCount();
-    const maxBuf = isExclusiveOwnerObj(state.user) ? 160 : 130;
+    const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 130;
     if (state.messages.length > maxBuf) state.messages.shift();
     feed.appendChild(createMessageRowElement(msg));
     while (feed.childElementCount > maxDom && feed.firstElementChild) {
       feed.firstElementChild.remove();
     }
-    feed.scrollTop = feed.scrollHeight;
+    if (!wasReadingUp || isSelfMsg) {
+      feed.scrollTop = feed.scrollHeight;
+    }
   }
 
   function appendRoomNotice(payload) {
     const feed = $('chatFeed');
+    if (!feed) return;
+    const wasReadingUp = isFeedScrolledUp(feed, 120);
     const isJoinObj = payload && typeof payload === 'object' && (payload.kind === 'join' || payload.kind === 'royal_join') && payload.user;
     if (isJoinObj) {
       const u = payload.user;
@@ -5492,7 +5746,9 @@
         insertMention(u.name, u.key);
       });
       feed.appendChild(row);
-      feed.scrollTop = feed.scrollHeight;
+      if (!wasReadingUp) {
+        feed.scrollTop = feed.scrollHeight;
+      }
       return;
     }
 
@@ -5500,7 +5756,9 @@
     div.className = 'room-notice-row';
     div.textContent = typeof payload === 'string' ? payload : (payload?.text || '');
     feed.appendChild(div);
-    feed.scrollTop = feed.scrollHeight;
+    if (!wasReadingUp) {
+      feed.scrollTop = feed.scrollHeight;
+    }
   }
 
   let lastRoomUsersRenderSig = '';
@@ -5781,6 +6039,10 @@
 
     appendOrReconcileMessage(optimistic);
     input.value = '';
+    clearTimeout(state.typingTimeout);
+    state.typingTimeout = null;
+    state._lastTypingEmitAt = 0;
+    window.AsilRealtime?.setTyping(false);
     if (state.adminNoticeMode) {
       state.adminNoticeMode = false;
       $('adminNoticeModePill').classList.add('hidden');
@@ -6016,9 +6278,9 @@
             <button type="button" id="quBackToCustomizeBtn" class="btn-secondary btn-xs">العودة للتعديل</button>
           </div>
         ` : ''}
-        <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(u.coverUrl)}');background-size:cover;background-position:center;width:100%;` : ''}">
+        <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}');background-size:cover;background-position:center;width:100%;` : ''}">
           ${isTargetOwnerGalaxy ? '<div class="owner-cosmic-cover-vortex" aria-hidden="true"></div>' : ''}
-          ${u.coverUrl ? `<img src="${escapeHtml(u.coverUrl)}" class="profile-cover-img" loading="lazy" decoding="async" alt="" />` : ''}
+          ${u.coverUrl ? `<img src="${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}" class="profile-cover-img" loading="lazy" decoding="async" alt="" />` : ''}
           <div class="profile-cover-overlay"></div>
           <div class="profile-cover-top-actions cover-actions-left">
             <button type="button" class="hero-circle-glass-btn cover-close-x-btn" id="quHeroCloseBtn" title="إغلاق">✕</button>
@@ -6914,6 +7176,8 @@
         if (!updatedUser) return;
         u.avatarUrl = updatedUser.avatarUrl || '';
         u.coverUrl = updatedUser.coverUrl || '';
+        patchUserInLists(u);
+        const covBustUrl = withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u));
         const slot = $('quAvatarRenderSlot');
         if (slot) slot.innerHTML = formatAvatarHTML(u, 'profile-avatar-85');
         $('quOwnerAvatarDelBtn')?.classList.toggle('hidden', !u.avatarUrl);
@@ -6922,16 +7186,16 @@
         const coverHero = $('quCoverHero');
         if (coverHero) {
           coverHero.classList.toggle('has-cover-img', Boolean(u.coverUrl));
-          coverHero.style.backgroundImage = u.coverUrl ? `url('${u.coverUrl}')` : '';
+          coverHero.style.backgroundImage = covBustUrl ? `url('${covBustUrl}')` : '';
           let cImg = coverHero.querySelector('.profile-cover-img');
-          if (u.coverUrl) {
+          if (covBustUrl) {
             if (!cImg) {
               cImg = document.createElement('img');
               cImg.className = 'profile-cover-img';
               cImg.alt = '';
               coverHero.insertBefore(cImg, coverHero.firstChild);
             }
-            cImg.src = u.coverUrl;
+            cImg.src = covBustUrl;
           } else if (cImg) {
             cImg.remove();
           }
@@ -9340,6 +9604,13 @@
       return;
     }
     try {
+      clearTimeout(state.typingTimeout);
+      state.typingTimeout = null;
+      state._lastTypingEmitAt = 0;
+      window.AsilRealtime?.setTyping(false);
+      state.typingUsers.clear();
+      _lastTypingBarSig = '';
+      renderTypingAvatarsBar();
       const res = await window.AsilRealtime?.switchRoom(roomId, password);
       if (res?.error) {
         showToast(res.error, true);
@@ -9679,13 +9950,31 @@
   function applyRoomJoinPayload(raw) {
     const data = raw?.room ? raw : (raw?.roomState?.room ? raw.roomState : null);
     if (!data || !data.room) return;
+    const prevRoomId = state.currentRoom?.id || '';
+    const isSameRoomResume = Boolean(prevRoomId && prevRoomId === data.room.id && (state.olderHistoryLoadedCount || 0) > 0 && Array.isArray(state.messages) && state.messages.length > 0);
     state.currentRoom = data.room;
     state.isRoomManager = Boolean(data.isRoomManager);
     state.canStyleRoom = Boolean(data.canStyleRoom || data.isRoomManager);
     state.roomKingKey = data.roomKingKey || null;
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
     if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
-    state.messages = Array.isArray(data.messages) ? data.messages : [];
+    const incomingMsgs = Array.isArray(data.messages) ? data.messages : [];
+    if (isSameRoomResume) {
+      const existingIds = new Set(state.messages.map((m) => String(m?.id || '')));
+      for (const m of incomingMsgs) {
+        if (m && !existingIds.has(String(m.id || ''))) {
+          state.messages.push(m);
+        }
+      }
+      if (state.messages.length > 500) state.messages = state.messages.slice(-500);
+    } else {
+      state.messages = incomingMsgs;
+      state.olderHistoryLoading = false;
+      state.olderHistoryLoadedCount = 0;
+      state.lastOlderHistoryFetchAt = 0;
+      state.oldestHistoryCursorKey = '';
+      state.olderHistoryHasMore = isExclusiveOwnerObj(state.user) && Boolean(data.hasMoreMessages || incomingMsgs.length >= 60);
+    }
     state.mics = Array.isArray(data.mics) ? data.mics : [];
     state.roomUsers = Array.isArray(data.users)
       ? data.users
@@ -9699,7 +9988,7 @@
     localStorage.setItem(ROOM_KEY, data.room.id);
     renderRoomBanner();
     renderMics();
-    renderAllMessages();
+    renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
     renderRoomUsers();
     renderUserIdentity();
     syncChatComposerLockState();
@@ -9940,9 +10229,13 @@
         },
         onSessionPatch(patch) {
           if (!patch) return;
+          const sigOfUser = (u) => !u ? '' : `${u.key}|${u.name}|${u.role}|${u.avatarUrl}|${u.avatarFrame}|${u.nameplateStyle}|${u.nameColor}|${u.nameStyleMode}|${u.nameBgColor}|${u.nameWings}|${u.nameShine}|${u.nameNeonColor}|${u.coins}|${u.activityPoints}|${Boolean(u.isFrozen)}|${Boolean(u.isStealth || u.isHidden)}`;
+          const prevSig = sigOfUser(state.user);
           state.user = state.user ? { ...state.user, ...patch } : patch;
+          const nextSig = sigOfUser(state.user);
           patchUserInLists(state.user);
           window.AsilRealtime?.updateUser(state.user);
+          if (prevSig === nextSig) return;
           if (state.user && state.token) persistSessionState(state.user, state.token, state.sessionId);
           renderUserIdentity();
           renderRoomUsers();
@@ -10079,18 +10372,22 @@
           if (roomKingKey !== undefined) state.roomKingKey = roomKingKey;
           state.roomUsers = users || [];
           renderRoomUsers();
-          if (kingChanged) renderAllMessages();
+          if (kingChanged) renderAllMessages({ preserveScrollIfReadingUp: true });
         },
         onRooms(rooms) {
           state.rooms = rooms || [];
           if (state.currentRoom) {
             const fresh = state.rooms.find((r) => r.id === state.currentRoom.id);
             if (fresh) {
+              const roomSig = (r) => !r ? '' : `${r.id}|${r.name}|${r.description}|${r.image_url}|${r.is_frozen}|${r.activity_points}|${r.pinned_message}|${r.welcome_message}|${r.quiz_bot_active}|${r.youtube_video_id}|${r.youtube_is_playing}|${r.theme}|${r.bg_image_url}|${r.room_bg_effect}|${r.onlineCount}`;
+              const changed = roomSig(state.currentRoom) !== roomSig(fresh);
               state.currentRoom = fresh;
               state.quizBotState = { active: Boolean(fresh.quiz_bot_active) };
-              renderRoomBanner();
-              renderQuizBotRoomBar();
-              renderRoomYoutubeBar();
+              if (changed) {
+                renderRoomBanner();
+                renderQuizBotRoomBar();
+                renderRoomYoutubeBar();
+              }
             }
           }
           syncLocalMirror();
@@ -10155,7 +10452,7 @@
           syncLocalMirror();
           renderUserIdentity();
           renderRoomUsers();
-          renderAllMessages();
+          renderAllMessages({ preserveScrollIfReadingUp: true });
           renderRoomBanner();
           ensureAdminUiMounted();
         },
@@ -10177,7 +10474,13 @@
         },
         onFramesCatalog(catalog) {
           if (!Array.isArray(catalog)) return;
+          const changed = trackFramesCatalogUpdate(catalog);
           state.shopItems.frames = catalog;
+          if (changed) {
+            renderUserIdentity();
+            renderRoomUsers();
+            renderAllMessages({ preserveScrollIfReadingUp: true });
+          }
           if ($('storeModal') && !$('storeModal').classList.contains('hidden')) {
             renderStoreTab(state.activeStoreTab || 'store');
           }
@@ -10500,6 +10803,26 @@
     closeMicSlotActionMenu();
     stopLocalMicStream();
     closeAllMicPeers();
+    clearTimeout(state.typingTimeout);
+    state.typingTimeout = null;
+    state._lastTypingEmitAt = 0;
+    clearTimeout(state.ytSearchTimer);
+    clearTimeout(state.chatYtSearchTimer);
+    clearTimeout(state.cinematicTimer);
+    if (roomUsersRafId) {
+      cancelAnimationFrame(roomUsersRafId);
+      roomUsersRafId = 0;
+    }
+    state.typingUsers.clear();
+    roomUsersDataByKey.clear();
+    lastSeenPmIds.clear();
+    _lastTypingBarSig = '';
+    _lastEmojiGridSig = '';
+    state.olderHistoryLoading = false;
+    state.olderHistoryHasMore = false;
+    state.olderHistoryLoadedCount = 0;
+    state.lastOlderHistoryFetchAt = 0;
+    state.oldestHistoryCursorKey = '';
     updateMutedStateUI(null);
     teardownAdminUi();
     window.AsilRealtime?.stop({ keepServerPresence: false });
@@ -10622,11 +10945,68 @@
     return sections;
   }
 
+  let _lastEmojiGridSig = '';
+
+  function ensureEmojiGridDelegatedClick(grid) {
+    if (!grid || grid.dataset.delegatedBound === '1') return;
+    grid.dataset.delegatedBound = '1';
+    grid.addEventListener('click', async (e) => {
+      const chip = e.target.closest('.sticker-arabic-chip');
+      if (chip) {
+        const inp = $('messageInput');
+        if (inp) {
+          inp.value += `${chip.dataset.ins} `;
+          inp.focus();
+        }
+        $('emojiPopover')?.classList.add('hidden');
+        return;
+      }
+
+      const stkBtn = e.target.closest('.sticker-pick-btn');
+      if (stkBtn) {
+        if (!state.currentRoom) return;
+        const payloadStr = `${stkBtn.dataset.stickerGlyph} ${stkBtn.dataset.stickerLabel}`;
+        const clientMsgId = `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        $('emojiPopover')?.classList.add('hidden');
+        try {
+          const stkPayload = { roomId: state.currentRoom.id, msgType: 'sticker', content: payloadStr, clientMsgId };
+          const res = typeof window.AsilRealtime?.sendMessage === 'function'
+            ? await window.AsilRealtime.sendMessage(stkPayload)
+            : await api('/api/chat/messages', { method: 'POST', body: stkPayload });
+          const savedStk = res?.message || res?.msg;
+          if (savedStk) appendOrReconcileMessage(savedStk);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const pickBtn = e.target.closest('.emoji-pick-btn');
+      if (pickBtn) {
+        const inp = $('messageInput');
+        if (inp) {
+          inp.value += `${pickBtn.dataset.ins} `;
+          inp.focus();
+        }
+        if (pickBtn.classList.contains('sticker-gif-pick-btn')) {
+          $('emojiPopover')?.classList.add('hidden');
+        }
+      }
+    });
+  }
+
   function renderEmojiPopoverGrid() {
     const grid = $('emojiPopoverGrid');
     if (!grid) return;
+    ensureEmojiGridDelegatedClick(grid);
     positionEmojiPopover();
     const tab = VALID_EMOJI_SECTIONS.includes(state.activeEmojiTab) ? state.activeEmojiTab : 'faces';
+    const emojisSig = (Array.isArray(state.emojis) ? state.emojis : []).map((e) => `${e?.id}:${e?.code}:${e?.category}`).join(',');
+    const layoutSig = JSON.stringify(state.settings?.emoji_catalog_layout || '');
+    const nextGridSig = `${tab}|${emojisSig}|${layoutSig}`;
+    if (nextGridSig === _lastEmojiGridSig && grid.childElementCount > 0) return;
+    _lastEmojiGridSig = nextGridSig;
+
     const catalog = resolveOrganizedEmojiCatalog();
     const items = catalog[tab] || [];
 
@@ -10658,43 +11038,6 @@
       }
       return `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(item.value)}">${escapeHtml(item.value)}</button>`;
     }).join('');
-
-    grid.querySelectorAll('.sticker-arabic-chip').forEach((b) => {
-      b.addEventListener('click', () => {
-        $('messageInput').value += `${b.dataset.ins} `;
-        $('messageInput').focus();
-        $('emojiPopover').classList.add('hidden');
-      });
-    });
-
-    grid.querySelectorAll('.sticker-pick-btn').forEach((b) => {
-      b.addEventListener('click', async () => {
-        if (!state.currentRoom) return;
-        const payloadStr = `${b.dataset.stickerGlyph} ${b.dataset.stickerLabel}`;
-        const clientMsgId = `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        $('emojiPopover').classList.add('hidden');
-        try {
-          const stkPayload = { roomId: state.currentRoom.id, msgType: 'sticker', content: payloadStr, clientMsgId };
-          const res = typeof window.AsilRealtime?.sendMessage === 'function'
-            ? await window.AsilRealtime.sendMessage(stkPayload)
-            : await api('/api/chat/messages', { method: 'POST', body: stkPayload });
-          const savedStk = res?.message || res?.msg;
-          if (savedStk) appendOrReconcileMessage(savedStk);
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      });
-    });
-
-    grid.querySelectorAll('.emoji-pick-btn:not(.sticker-pick-btn)').forEach((b) => {
-      b.addEventListener('click', () => {
-        $('messageInput').value += `${b.dataset.ins} `;
-        $('messageInput').focus();
-        if (b.classList.contains('sticker-gif-pick-btn')) {
-          $('emojiPopover').classList.add('hidden');
-        }
-      });
-    });
   }
 
   // ==========================================
@@ -10759,6 +11102,13 @@
 
   function teardownChatAppShell() {
     chatShellBound = false;
+    _lastTypingBarSig = '';
+    _lastEmojiGridSig = '';
+    state.olderHistoryLoading = false;
+    state.olderHistoryHasMore = false;
+    state.olderHistoryLoadedCount = 0;
+    state.lastOlderHistoryFetchAt = 0;
+    state.oldestHistoryCursorKey = '';
     const mount = $('chatAppMountPoint');
     if (mount) mount.innerHTML = '';
   }
@@ -11942,7 +12292,7 @@
       state.userNightPref = currentlyOn ? 'off' : 'on';
       localStorage.setItem('chat_night_atmos_pref', state.userNightPref);
       renderRoomBanner();
-      renderAllMessages();
+      renderAllMessages({ preserveScrollIfReadingUp: true });
       showToast(state.userNightPref === 'on' ? '🌙 تم تفعيل أجواء السهرة الليلية.' : '☀️ تم التبديل إلى الوضع النهاري.');
     });
     $('toggleYoutubeBarBtn')?.addEventListener('click', () => {
@@ -12078,22 +12428,39 @@
     // Bottom bar & messaging
     $('cancelReplyBtn')?.addEventListener('click', clearReplyTarget);
     $('sendMsgBtn')?.addEventListener('click', sendTextMessage);
-    $('messageInput')?.addEventListener('keydown', (e) => {
+    const msgInputEl = $('messageInput');
+    msgInputEl?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendTextMessage();
       }
     });
-    $('messageInput')?.addEventListener('input', () => {
+    msgInputEl?.addEventListener('input', () => {
       if (state.mentionedUserId && state.mentionedUserName) {
-        if (!doesInputContainCleanName($('messageInput').value, state.mentionedUserName)) {
+        if (!doesInputContainCleanName(msgInputEl.value, state.mentionedUserName)) {
           state.mentionedUserId = null;
           state.mentionedUserName = '';
         }
       }
-      window.AsilRealtime?.setTyping(true);
-      clearTimeout(state.typingTimeout);
-      state.typingTimeout = setTimeout(() => window.AsilRealtime?.setTyping(false), 1500);
+      const now = Date.now();
+      if (!state._lastTypingEmitAt || now - state._lastTypingEmitAt >= 750) {
+        state._lastTypingEmitAt = now;
+        window.AsilRealtime?.setTyping(true);
+      }
+      if (!state.typingTimeout) {
+        state.typingTimeout = setTimeout(() => {
+          state.typingTimeout = null;
+          state._lastTypingEmitAt = 0;
+          window.AsilRealtime?.setTyping(false);
+        }, 1600);
+      } else {
+        clearTimeout(state.typingTimeout);
+        state.typingTimeout = setTimeout(() => {
+          state.typingTimeout = null;
+          state._lastTypingEmitAt = 0;
+          window.AsilRealtime?.setTyping(false);
+        }, 1600);
+      }
     });
 
     $('chatImageFileInput')?.addEventListener('change', async (e) => {
@@ -12172,6 +12539,12 @@
         performChatYoutubeSearch($('chatYtSearchInput')?.value || '');
       }
     });
+
+    $('chatFeed')?.addEventListener('scroll', () => {
+      if (isExclusiveOwnerObj(state.user) && ($('chatFeed')?.scrollTop || 0) <= 48) {
+        maybeLoadOlderOwnerMessages();
+      }
+    }, { passive: true });
 
     $('adminNoticeModePill')?.addEventListener('click', () => {
       state.adminNoticeMode = false;
@@ -12861,8 +13234,9 @@
     let _lastVersionCheckAt = Date.now();
     const handleForegroundResume = (evt) => {
       if (document.visibilityState === 'hidden') return;
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = Date.now();
-      if (evt?.persisted || now - _lastVersionCheckAt > 15000 || state.pendingAppUpdateVersion) {
+      if (isOnline && (evt?.persisted || now - _lastVersionCheckAt > 30000 || state.pendingAppUpdateVersion)) {
         _lastVersionCheckAt = now;
         checkServerVersionFresh({ immediateIfPersisted: Boolean(evt?.persisted) });
       }
@@ -12885,21 +13259,43 @@
   let _autoReloadInFlight = false;
   function triggerCacheBypassReload(targetVersion, opts = {}) {
     const nextVer = String(targetVersion || '').trim();
-    if (!nextVer || _autoReloadInFlight) return false;
+    if (!nextVer || !CLIENT_BUILD_VERSION || nextVer === CLIENT_BUILD_VERSION || _autoReloadInFlight) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const shortUpd = nextVer.slice(0, 12);
     try {
-      const guard = JSON.parse(sessionStorage.getItem('asil_ver_reload_guard') || 'null');
-      if (guard && guard.ver === nextVer && Date.now() - Number(guard.ts || 0) < 15000) {
+      const currentUpd = new URLSearchParams(window.location.search).get('_upd');
+      if (currentUpd && currentUpd === shortUpd) {
         return false;
       }
-      sessionStorage.setItem('asil_ver_reload_guard', JSON.stringify({ ver: nextVer, ts: Date.now() }));
+    } catch {
+      // ignore URL parsing error
+    }
+    try {
+      const guard = JSON.parse(sessionStorage.getItem('asil_ver_reload_guard') || 'null');
+      if (
+        guard &&
+        guard.from === CLIENT_BUILD_VERSION &&
+        guard.to === nextVer &&
+        Date.now() - Number(guard.ts || 0) < 600000
+      ) {
+        return false;
+      }
+      sessionStorage.setItem(
+        'asil_ver_reload_guard',
+        JSON.stringify({ from: CLIENT_BUILD_VERSION, to: nextVer, ts: Date.now() })
+      );
     } catch {
       // ignore storage failure
     }
     _autoReloadInFlight = true;
     const goReload = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        _autoReloadInFlight = false;
+        return;
+      }
       try {
         const u = new URL(window.location.href);
-        u.searchParams.set('_upd', nextVer.slice(0, 8));
+        u.searchParams.set('_upd', shortUpd);
         window.location.replace(u.toString());
       } catch {
         window.location.reload();
@@ -12915,7 +13311,8 @@
 
   function handleServerVersionMismatch(serverVer, opts = {}) {
     const ver = String(serverVer || '').trim();
-    if (!ver || (CLIENT_BUILD_VERSION && ver === CLIENT_BUILD_VERSION)) return false;
+    if (!ver || !CLIENT_BUILD_VERSION || ver === CLIENT_BUILD_VERSION) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     const isVoiceBusy = Boolean(state.localStream || state.isRecordingAudio);
     if (opts.onBoot || opts.immediateIfPersisted) {
       return triggerCacheBypassReload(ver);
@@ -12929,15 +13326,17 @@
   }
 
   async function checkServerVersionFresh(opts = {}) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     try {
       const res = await fetch(`/api/version?_t=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) return false;
       const data = await res.json().catch(() => null);
-      if (data?.version) {
-        return handleServerVersionMismatch(data.version, opts);
+      const srvVer = String(data?.version || '').trim();
+      if (srvVer && CLIENT_BUILD_VERSION && srvVer !== CLIENT_BUILD_VERSION) {
+        return handleServerVersionMismatch(srvVer, opts);
       }
     } catch {
-      // ignore transient network failure
+      // ignore transient network failure or offline interruption
     }
     return false;
   }
@@ -13191,6 +13590,11 @@
         renderRoomBanner();
       }
     }, 60000);
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        checkServerVersionFresh();
+      }
+    }, 300000);
   }
 
   bootstrap();

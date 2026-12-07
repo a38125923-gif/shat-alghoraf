@@ -421,17 +421,24 @@ function clearRateLimitBucket(bucketKey) {
   rateLimitBuckets.delete(bucketKey);
 }
 
+const OWNER_INITIAL_MESSAGE_LIMIT = 60;
+const OWNER_MAX_MESSAGE_HISTORY = 500;
+
+function isOwnerEntryOrEmail(entry) {
+  if (!entry) return false;
+  return entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+}
+
 function getMessageHistoryLimitForEntry(entry) {
-  if (!entry) return 5;
-  if (entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email)) {
-    return 500;
+  if (!entry) return 10;
+  if (isOwnerEntryOrEmail(entry)) {
+    return OWNER_INITIAL_MESSAGE_LIMIT;
   }
   if (entry.isGuest || entry.role === 'guest') {
-    return 5;
+    return 10;
   }
-  const power = Number(db.getRankPower(entry.role)) || 2;
-  const level = Math.max(1, Math.min(14, power - 1));
-  return Math.max(10, Math.min(75, (level + 1) * 5));
+  const power = Math.max(1, Math.min(14, Number(db.getRankPower(entry.role)) || 2));
+  return Math.max(10, Math.min(75, (power + 1) * 5));
 }
 
 function textContainsMemberName(text, memberName) {
@@ -4712,15 +4719,49 @@ app.get('/api/rooms/:id/messages', requireAuth, async (req, res) => {
     return res.status(403).json({ error: 'لا تملك صلاحية عرض رسائل هذه الغرفة.' });
   }
   const afterMs = Math.max(0, Number(req.query?.after) || 0);
+  const beforeMs = Math.max(0, Number(req.query?.beforeMs) || 0);
+  const beforeId = Math.max(0, Number(req.query?.beforeId) || 0);
+  const isSupremeViewer = isOwnerEntryOrEmail(req.authUser);
   const maxAllowed = getMessageHistoryLimitForEntry(req.authUser);
   const requestedLimit = Number(req.query?.limit);
+
+  if (isSupremeViewer && (beforeMs > 0 || beforeId > 0)) {
+    const batchLimit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.max(10, Math.min(80, Math.floor(requestedLimit)))
+      : 40;
+    const allLatest = db.getRoomMessages(roomId, OWNER_MAX_MESSAGE_HISTORY, req.authUser.key);
+    const olderMatches = allLatest.filter((m) => {
+      const mTs = Number(m?.created_at_ms) || 0;
+      const mId = Number(m?.id) || 0;
+      if (beforeMs > 0) {
+        if (mTs < beforeMs) return true;
+        if (mTs === beforeMs && beforeId > 0 && mId > 0 && mId < beforeId) return true;
+        return false;
+      }
+      return beforeId > 0 && mId > 0 && mId < beforeId;
+    });
+    const slice = olderMatches.slice(-batchLimit);
+    return res.json({
+      roomId,
+      messages: slice,
+      hasMore: olderMatches.length > slice.length
+    });
+  }
+
+  const limitCap = isSupremeViewer ? OWNER_MAX_MESSAGE_HISTORY : maxAllowed;
   const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
-    ? Math.max(1, Math.min(maxAllowed, Math.floor(requestedLimit)))
+    ? Math.max(1, Math.min(limitCap, Math.floor(requestedLimit)))
     : maxAllowed;
   const messages = afterMs > 0
     ? db.getRoomMessagesAfter(roomId, afterMs, limit, req.authUser.key)
     : db.getRoomMessages(roomId, limit, req.authUser.key);
-  return res.json({ roomId, messages });
+  return res.json({
+    roomId,
+    messages,
+    hasMore: isSupremeViewer && afterMs === 0
+      ? db.getRoomMessages(roomId, Math.min(OWNER_MAX_MESSAGE_HISTORY, limit + 1), req.authUser.key).length > limit
+      : false
+  });
 });
 
 function compactAdminUserRow(u, includeFullManageFields = false) {
@@ -8846,14 +8887,20 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
     triggerWelcomeBotOnRoomJoin(entry, pubRoom);
   }
 
+  const isSupremeViewer = isOwnerEntryOrEmail(entry);
   const msgLimit = getMessageHistoryLimitForEntry(entry);
-  const messages = db.getRoomMessages(targetRoomId, msgLimit, entry.key);
+  const fetchedMsgs = isSupremeViewer
+    ? db.getRoomMessages(targetRoomId, msgLimit + 1, entry.key)
+    : db.getRoomMessages(targetRoomId, msgLimit, entry.key);
+  const hasMoreMessages = isSupremeViewer && fetchedMsgs.length > msgLimit;
+  const messages = hasMoreMessages ? fetchedMsgs.slice(-msgLimit) : fetchedMsgs;
 
   return {
     room: pubRoom,
     isRoomManager: isManager,
     canStyleRoom,
     messages,
+    hasMoreMessages,
     mics: getPublicMicSlots(targetRoomId),
     users: getRoomUsersList(targetRoomId, isViewerSupremeOwner(entry)),
     roomKingKey: computeRoomKingKey(targetRoomId),
@@ -11076,6 +11123,119 @@ io.on('connection', (socket) => {
 });
 
 // ==========================================
+// QUIET ROOM MESSAGE RETENTION (KEEP NEWEST 500 PER ROOM)
+// ==========================================
+const ROOM_MESSAGE_RETENTION_CAP = 500;
+const ROOM_PRUNE_EVERY_N_MESSAGES = 50;
+const ROOM_PRUNE_MIN_INTERVAL_MS = 20000;
+const roomPruneCounterMap = new Map();
+const roomPruneInFlight = new Set();
+const roomLastPrunedAtMap = new Map();
+
+async function pruneRoomMessagesQuietly(roomId) {
+  const rid = String(roomId || '').trim();
+  if (!rid || roomPruneInFlight.has(rid)) return;
+  const now = Date.now();
+  const lastAt = Number(roomLastPrunedAtMap.get(rid)) || 0;
+  if (now - lastAt < ROOM_PRUNE_MIN_INTERVAL_MS) return;
+
+  roomPruneInFlight.add(rid);
+  try {
+    const mode = db.getStorageStatus?.()?.mode || 'client';
+    if (mode !== 'admin' && mode !== 'client') return;
+
+    let sortedDocs = [];
+    if (mode === 'admin') {
+      const adminApp = require('firebase-admin/app');
+      const adminFs = require('firebase-admin/firestore');
+      const appInstance = adminApp.getApps()[0];
+      if (!appInstance) return;
+      const fsAdminDb = adminFs.getFirestore(appInstance, db.FIRESTORE_DATABASE_ID);
+      const snap = await fsAdminDb.collection('messages').where('room_id', '==', rid).get();
+      if (snap.size <= ROOM_MESSAGE_RETENTION_CAP) {
+        roomLastPrunedAtMap.set(rid, Date.now());
+        return;
+      }
+      sortedDocs = snap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            ref: d.ref,
+            idStr: String(d.id),
+            ts: Number(data.created_at_ms) || 0,
+            numId: Number(data.id) || Number(d.id) || 0
+          };
+        })
+        .sort((a, b) => a.ts - b.ts || a.numId - b.numId || a.idStr.localeCompare(b.idStr));
+
+      const excess = sortedDocs.slice(0, sortedDocs.length - ROOM_MESSAGE_RETENTION_CAP);
+      for (let i = 0; i < excess.length; i += 150) {
+        const chunk = excess.slice(i, i + 150);
+        const batch = fsAdminDb.batch();
+        for (const item of chunk) batch.delete(item.ref);
+        await batch.commit();
+        if (i + 150 < excess.length) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+    } else {
+      const fbApp = require('firebase/app');
+      const fbFs = require('firebase/firestore');
+      const appInstance = fbApp.getApps()[0];
+      if (!appInstance) return;
+      const fsClientDb = fbFs.getFirestore(appInstance, db.FIRESTORE_DATABASE_ID);
+      const snap = await fbFs.getDocs(
+        fbFs.query(fbFs.collection(fsClientDb, 'messages'), fbFs.where('room_id', '==', rid))
+      );
+      if (snap.size <= ROOM_MESSAGE_RETENTION_CAP) {
+        roomLastPrunedAtMap.set(rid, Date.now());
+        return;
+      }
+      sortedDocs = snap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            ref: d.ref,
+            idStr: String(d.id),
+            ts: Number(data.created_at_ms) || 0,
+            numId: Number(data.id) || Number(d.id) || 0
+          };
+        })
+        .sort((a, b) => a.ts - b.ts || a.numId - b.numId || a.idStr.localeCompare(b.idStr));
+
+      const excess = sortedDocs.slice(0, sortedDocs.length - ROOM_MESSAGE_RETENTION_CAP);
+      for (let i = 0; i < excess.length; i += 150) {
+        const chunk = excess.slice(i, i + 150);
+        const batch = fbFs.writeBatch(fsClientDb);
+        for (const item of chunk) batch.delete(item.ref);
+        await batch.commit();
+        if (i + 150 < excess.length) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+    }
+    roomLastPrunedAtMap.set(rid, Date.now());
+  } catch (err) {
+    console.warn(`[RoomPrune ${rid}] Skipped quiet cleanup:`, err?.message || err);
+  } finally {
+    roomPruneInFlight.delete(rid);
+  }
+}
+
+function scheduleQuietRoomPruneCheck(roomId) {
+  const rid = String(roomId || '').trim();
+  if (!rid) return;
+  const nextCount = (roomPruneCounterMap.get(rid) || 0) + 1;
+  roomPruneCounterMap.set(rid, nextCount);
+  if (nextCount % ROOM_PRUNE_EVERY_N_MESSAGES !== 0) return;
+  if (roomPruneInFlight.has(rid)) return;
+  const timer = setTimeout(() => {
+    pruneRoomMessagesQuietly(rid);
+  }, 2000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+// ==========================================
 // STARTUP
 // ==========================================
 async function start() {
@@ -11087,6 +11247,7 @@ async function start() {
       } else {
         io.to(msg.room_id).emit('new_message', msg);
       }
+      scheduleQuietRoomPruneCheck(msg.room_id);
     },
     onMessageUpdated(msg) {
       if (!io || !msg || !msg.room_id) return;
@@ -11156,6 +11317,19 @@ async function start() {
   startMuteExpiryMonitor();
   startPresenceSweeper();
   startScheduledMessagesLoop();
+
+  // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
+  const startupPruneTimer = setTimeout(() => {
+    const rooms = db.getAllRooms();
+    rooms.forEach((rm, idx) => {
+      if (!rm?.id) return;
+      const t = setTimeout(() => {
+        pruneRoomMessagesQuietly(rm.id);
+      }, idx * 2500);
+      if (typeof t.unref === 'function') t.unref();
+    });
+  }, 45000);
+  if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Asil Arab Chat Server (Socket.io + Real-Time) listening on http://0.0.0.0:${PORT}`);

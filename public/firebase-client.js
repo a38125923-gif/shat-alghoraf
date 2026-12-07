@@ -331,6 +331,7 @@
   }
 
   function attachFirestoreGlobalListeners() {
+    clearUnsubs(session.unsubs);
     if (!sdkState.db || !sdkState.mods?.fsMod) return;
     // Skip client Firestore listeners when client has no Firebase Auth user; Socket.IO delivers realtime updates directly
     if (!sdkState.auth?.currentUser) {
@@ -344,6 +345,12 @@
     try {
       let initialRoomsSnap = true;
       let roomsRefreshTimer = null;
+      session.unsubs.push(() => {
+        if (roomsRefreshTimer) {
+          clearTimeout(roomsRefreshTimer);
+          roomsRefreshTimer = null;
+        }
+      });
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'rooms'), () => {
           if (initialRoomsSnap) {
@@ -354,7 +361,7 @@
           if (roomsRefreshTimer) return;
           roomsRefreshTimer = setTimeout(() => {
             roomsRefreshTimer = null;
-            if (!session.socketConnected) refreshRoomsAndUsersViaHttp();
+            if (session.active && !session.socketConnected) refreshRoomsAndUsersViaHttp();
           }, 300);
         }, () => {})
       );
@@ -381,6 +388,13 @@
       );
       let presenceFlushTimer = null;
       let latestPresenceList = null;
+      session.unsubs.push(() => {
+        if (presenceFlushTimer) {
+          clearTimeout(presenceFlushTimer);
+          presenceFlushTimer = null;
+        }
+        latestPresenceList = null;
+      });
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'online_presence'), (snap) => {
           const viewerIsOwner = Boolean(
@@ -395,7 +409,7 @@
           if (presenceFlushTimer) return;
           presenceFlushTimer = setTimeout(() => {
             presenceFlushTimer = null;
-            if (latestPresenceList && typeof cb.onPresenceSnapshot === 'function') {
+            if (session.active && latestPresenceList && typeof cb.onPresenceSnapshot === 'function') {
               cb.onPresenceSnapshot(latestPresenceList);
             }
           }, 120);
@@ -451,18 +465,17 @@
   }
 
   function getFirestoreRoomHistoryLimit(user) {
-    if (!user) return 5;
+    if (!user) return 10;
     if (
       user.role === 'site_owner' ||
       user.isSupremeOwner ||
       String(user.email || '').toLowerCase() === 'a38125923@gmail.com'
     ) {
-      return 500;
+      return 60;
     }
-    if (user.isGuest || user.role === 'guest') return 5;
-    const power = Number(user.rank?.power ?? user.level) || 2;
-    const level = Math.max(1, Math.min(14, power - 1));
-    return Math.max(10, Math.min(75, (level + 1) * 5));
+    if (user.isGuest || user.role === 'guest') return 10;
+    const power = Math.max(1, Math.min(14, Number(user.rank?.power ?? user.level) || 2));
+    return Math.max(10, Math.min(75, (power + 1) * 5));
   }
 
   function attachFirestoreRoomListeners(roomId) {
@@ -987,12 +1000,14 @@
 
   async function switchRoom(roomId, password = '', opts = {}) {
     if (!session.active || !session.apiFetch) return { error: 'الجلسة غير نشطة' };
+    if (session.typingInRoom) setTyping(false);
     const res = await session.apiFetch(`/api/chat/rooms/${encodeURIComponent(roomId)}/join`, {
       method: 'POST',
       body: { password, silent: Boolean(opts?.silent) }
     });
     if (res && !res.error) {
       session.roomId = res.room?.id || roomId;
+      session.typingInRoom = '';
       session.hasSocketJoinedOnce = true;
       session.roomUsersSeq = 0;
       session.lastMsgId = Array.isArray(res.messages) && res.messages.length
@@ -1121,9 +1136,13 @@
       session.apiFetch('/api/chat/logout', { method: 'POST', body: {} }).catch(() => {});
     }
     session.active = false;
+    session.typingInRoom = '';
     session.presenceSeq = 0;
     session.roomsSeq = 0;
     session.roomUsersSeq = 0;
+    session.seenWebRtcIds.clear();
+    session.lastKnownUserState = {};
+    session.callbacks = {};
     if (session.socket) {
       try {
         session.socket.removeAllListeners();
