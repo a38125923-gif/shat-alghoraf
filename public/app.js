@@ -32,14 +32,12 @@
     const hint = document.getElementById('installPwaHintText');
     const promptReady = Boolean((typeof state !== 'undefined' && state?.deferredInstallPrompt) || earlyDeferredInstallPrompt);
     if (btn) {
-      btn.innerHTML = promptReady
-        ? '<i class="fa-solid fa-download"></i> تثبيت التطبيق الآن'
-        : '<i class="fa-solid fa-mobile-screen-button"></i> تثبيت التطبيق على جهازك';
+      btn.innerHTML = '<i class="fa-solid fa-download"></i> تثبيت التطبيق الآن';
     }
     if (hint) {
       hint.textContent = promptReady
-        ? 'اضغط "تثبيت التطبيق الآن" لتثبيت التطبيق بشعاره الذهبي وشاشة البداية الكاملة.'
-        : 'لتثبيت التطبيق من متصفحك: افتح قائمة المتصفح (⋮ أو زر المشاركة) واختر "تثبيت التطبيق" أو "إضافة إلى الشاشة الرئيسية".';
+        ? 'اضغط "تثبيت التطبيق الآن" لتثبيت التطبيق بشعاره الرسمي مباشرة على جهازك.'
+        : 'جاري تجهيز التثبيت المباشر للتطبيق بشعاره الرسمي...';
     }
   }
 
@@ -59,20 +57,28 @@
     }
   });
 
-  try {
-    if (window.caches && typeof window.caches.keys === 'function') {
-      window.caches.keys().then((keys) => {
-        keys.forEach((k) => {
-          window.caches.delete(k).catch(() => {});
-        });
-      }).catch(() => {});
+  async function ensureLightweightServiceWorkerRegistered() {
+    try {
+      if (window.caches && typeof window.caches.keys === 'function') {
+        window.caches.keys().then((keys) => {
+          keys.forEach((k) => {
+            window.caches.delete(k).catch(() => {});
+          });
+        }).catch(() => {});
+      }
+      if ('serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+        if (reg && typeof reg.update === 'function') {
+          reg.update().catch(() => {});
+        }
+        return reg;
+      }
+    } catch {
+      // ignore service worker registration errors
     }
-    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-    }
-  } catch {
-    // ignore service worker registration errors
+    return null;
   }
+  ensureLightweightServiceWorkerRegistered();
 
 
   const NAME_ANIM_OPTIONS = [
@@ -8962,8 +8968,24 @@
     });
   }
 
-  async function triggerAppInstallPrompt({ fallbackToModal = true } = {}) {
-    const promptEv = state.deferredInstallPrompt || earlyDeferredInstallPrompt;
+  async function triggerAppInstallPrompt() {
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
+    if (isStandalone) {
+      showToast('التطبيق مثبّت ويعمل بالفعل على جهازك!');
+      closeModal('downloadAppModal');
+      return true;
+    }
+
+    let promptEv = state.deferredInstallPrompt || earlyDeferredInstallPrompt;
+    if (!promptEv && 'serviceWorker' in navigator) {
+      await ensureLightweightServiceWorkerRegistered();
+      await Promise.race([
+        navigator.serviceWorker.ready.catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, 400))
+      ]);
+      promptEv = state.deferredInstallPrompt || earlyDeferredInstallPrompt;
+    }
+
     if (promptEv) {
       state.deferredInstallPrompt = null;
       earlyDeferredInstallPrompt = null;
@@ -8977,20 +8999,11 @@
         }
         return false;
       } catch {
-        // fallback below if browser rejects prompt
+        // ignore prompt errors
       }
     }
-    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
-    if (isStandalone) {
-      showToast('التطبيق مثبّت ومفتوح بالفعل.');
-      closeModal('downloadAppModal');
-      return true;
-    }
-    if (fallbackToModal) {
-      openDownloadAppModal();
-    } else {
-      showToast('من قائمة المتصفح (⋮) اختر "تثبيت التطبيق" لإضافته بملء الشاشة.');
-    }
+
+    showToast('التثبيت المباشر قيد التجهيز أو غير مدعوم في هذا المتصفح حالياً.');
     return false;
   }
 
@@ -9000,7 +9013,7 @@
     body.innerHTML = `
       <div class="download-app-box">
         <div class="download-app-hero">
-          <img src="/assets/icon-192.png" alt="شات العرب الاصيل" style="width:72px;height:72px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(245,158,11,0.32);" />
+          <img src="/api/app-icon.png?v=4" alt="شات العرب الاصيل" style="width:72px;height:72px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(245,158,11,0.32);" />
           <strong>شات العرب الاصيل</strong>
           <span id="installPwaHintText" class="muted" style="font-size:12px;line-height:1.6;"></span>
         </div>
@@ -9011,7 +9024,7 @@
     `;
     updateInstallModalUiState();
     $('installPwaTriggerBtn')?.addEventListener('click', () => {
-      triggerAppInstallPrompt({ fallbackToModal: false });
+      triggerAppInstallPrompt();
     });
     openModal('downloadAppModal');
   }
@@ -12190,7 +12203,7 @@
         else if (action === 'report') openSocialModal('report');
         else if (action === 'quiz_points') openLeaderboardsModal('quizLeaders');
         else if (action === 'store') openStoreModal('store');
-        else if (action === 'download_app') triggerAppInstallPrompt({ fallbackToModal: true });
+        else if (action === 'download_app') triggerAppInstallPrompt();
         else if (action === 'owner_suite') openAdminPanel('owner_suite');
         else if (action === 'admin') openAdminPanel('stats');
         else if (action === 'logout') logoutUser({ explicit: true });

@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
@@ -617,6 +618,181 @@ app.get('/health', (_req, res) => {
 app.get('/api/health', (_req, res) => {
   setNoCacheHeaders(res);
   res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+});
+
+function isSafeExternalIconUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|::1$|fc|fd|fe80:)/i.test(host)) return false;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function convertImageBufferToPngIfPossible(rawBuf) {
+  return new Promise((resolve) => {
+    const chk = inspectBinaryMagic(rawBuf, 'image');
+    if (!chk.ok) return resolve(null);
+    if (chk.mime === 'image/png') {
+      return resolve({ buf: rawBuf, mime: 'image/png' });
+    }
+    try {
+      const child = spawn('convert', ['-[0]', '-auto-orient', 'png:-'], { stdio: ['pipe', 'pipe', 'ignore'] });
+      const outChunks = [];
+      let totalBytes = 0;
+      let settled = false;
+      const finish = (resObj) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        resolve(resObj);
+      };
+      const killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        finish({ buf: rawBuf, mime: chk.mime });
+      }, 3000);
+      child.stdout.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes <= 8 * 1024 * 1024) {
+          outChunks.push(chunk);
+        } else {
+          try { child.kill('SIGKILL'); } catch {}
+          finish({ buf: rawBuf, mime: chk.mime });
+        }
+      });
+      child.on('error', () => finish({ buf: rawBuf, mime: chk.mime }));
+      child.on('close', (code) => {
+        if (code === 0 && outChunks.length > 0) {
+          const outBuf = Buffer.concat(outChunks);
+          if (
+            outBuf.length >= 8 &&
+            outBuf[0] === 0x89 && outBuf[1] === 0x50 && outBuf[2] === 0x4e && outBuf[3] === 0x47
+          ) {
+            return finish({ buf: outBuf, mime: 'image/png' });
+          }
+        }
+        return finish({ buf: rawBuf, mime: chk.mime });
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(rawBuf);
+    } catch {
+      return resolve({ buf: rawBuf, mime: chk.mime });
+    }
+  });
+}
+
+let dynamicAppIconCache = { sourceKey: '', buf: null, mime: 'image/png', etag: '', expiresAt: 0 };
+app.get('/api/app-icon.png', async (req, res) => {
+  const sendFallbackIcon = async () => {
+    try {
+      const fallbackPath = path.join(__dirname, 'public', 'icon-192.png');
+      const fbBuf = await fs.promises.readFile(fallbackPath);
+      const fbEtag = `"fb-${crypto.createHash('sha1').update(fbBuf).digest('hex').slice(0, 12)}"`;
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader('ETag', fbEtag);
+      if (req.headers['if-none-match'] === fbEtag) return res.status(304).end();
+      return res.status(200).send(fbBuf);
+    } catch {
+      return res.status(404).end();
+    }
+  };
+
+  try {
+    const rawLogo = String(db.getSiteSettings()?.site_logo || '').trim();
+    if (!rawLogo) {
+      return await sendFallbackIcon();
+    }
+
+    const nowMs = Date.now();
+    if (
+      dynamicAppIconCache.buf &&
+      dynamicAppIconCache.sourceKey === rawLogo &&
+      nowMs < dynamicAppIconCache.expiresAt
+    ) {
+      res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader('ETag', dynamicAppIconCache.etag);
+      if (req.headers['if-none-match'] === dynamicAppIconCache.etag) return res.status(304).end();
+      return res.status(200).send(dynamicAppIconCache.buf);
+    }
+
+    let rawBuf = null;
+    if (rawLogo.startsWith('data:image/')) {
+      const m = rawLogo.match(/^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/i);
+      if (m && m[1]) {
+        rawBuf = Buffer.from(m[1], 'base64');
+      }
+    } else if (rawLogo.startsWith('/api/profile-media/')) {
+      const mediaId = rawLogo.replace('/api/profile-media/', '').split('?')[0].replace(/[^a-zA-Z0-9_.-]/g, '');
+      if (mediaId) {
+        const media = await db.getProfileMedia(mediaId);
+        if (media && media.dataBase64) {
+          rawBuf = Buffer.from(String(media.dataBase64), 'base64');
+        }
+      }
+    } else if (rawLogo.startsWith('/uploads/')) {
+      const rel = rawLogo.split('?')[0].slice('/uploads/'.length);
+      const abs = path.resolve(UPLOAD_ROOT, rel);
+      if (abs.startsWith(UPLOAD_ROOT + path.sep)) {
+        rawBuf = await fs.promises.readFile(abs).catch(() => null);
+      }
+    } else if (rawLogo.startsWith('/')) {
+      const publicRoot = path.resolve(__dirname, 'public');
+      const rel = rawLogo.split('?')[0].replace(/^\/+/, '');
+      const abs = path.resolve(publicRoot, rel);
+      if (abs.startsWith(publicRoot + path.sep)) {
+        rawBuf = await fs.promises.readFile(abs).catch(() => null);
+      }
+    } else if (isSafeExternalIconUrl(rawLogo)) {
+      const resp = await fetch(rawLogo, {
+        signal: AbortSignal.timeout(4500),
+        redirect: 'follow',
+        headers: { Accept: 'image/*' }
+      });
+      if (resp.ok) {
+        const cLen = Number(resp.headers.get('content-length') || 0);
+        if (!cLen || cLen <= 6 * 1024 * 1024) {
+          const ab = await resp.arrayBuffer();
+          if (ab.byteLength > 0 && ab.byteLength <= 6 * 1024 * 1024) {
+            rawBuf = Buffer.from(ab);
+          }
+        }
+      }
+    }
+
+    if (!rawBuf || rawBuf.length === 0) {
+      return await sendFallbackIcon();
+    }
+
+    const converted = await convertImageBufferToPngIfPossible(rawBuf);
+    if (!converted || !converted.buf) {
+      return await sendFallbackIcon();
+    }
+
+    const etag = `"ai-${crypto.createHash('sha1').update(converted.buf).digest('hex').slice(0, 12)}"`;
+    const isRemoteHttp = /^https?:\/\//i.test(rawLogo);
+    dynamicAppIconCache = {
+      sourceKey: rawLogo,
+      buf: converted.buf,
+      mime: converted.mime || 'image/png',
+      etag,
+      expiresAt: nowMs + (isRemoteHttp ? 5 * 60 * 1000 : 15 * 60 * 1000)
+    };
+
+    res.setHeader('Content-Type', dynamicAppIconCache.mime);
+    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+    res.setHeader('ETag', etag);
+    if (req.headers['if-none-match'] === etag) return res.status(304).end();
+    return res.status(200).send(converted.buf);
+  } catch {
+    return await sendFallbackIcon();
+  }
 });
 app.get('/api/version', (_req, res) => {
   setNoCacheHeaders(res);
