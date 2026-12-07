@@ -2099,7 +2099,7 @@
         try {
           const cfg = collectQuizSettingsFromForm();
           const effEnabled = overrideEnabled !== null ? Boolean(overrideEnabled) : cfg.enabled;
-          const effStartNow = overrideStartNow !== null ? Boolean(overrideStartNow) : (effEnabled && activeQuizRooms.length > 0);
+          const effStartNow = overrideStartNow !== null ? Boolean(overrideStartNow) : (effEnabled && activeQuizRooms.length === 0);
           const payload = {
             action: 'quiz_save_settings',
             enabled: effEnabled,
@@ -2212,10 +2212,10 @@
         const cfg = collectQuizSettingsFromForm();
         applyQuizChangeImmediately({
           overrideEnabled: cfg.enabled,
-          overrideStartNow: cfg.enabled,
+          overrideStartNow: cfg.enabled && activeQuizRooms.length === 0 ? true : false,
           btnEl: $('qbSaveSettingsBtn'),
           toastMsg: cfg.enabled
-            ? 'تم حفظ الإعدادات وتطبيق التوقيت الجديد في الغرف فوراً!'
+            ? 'تم حفظ الإعدادات وتطبيق التغييرات في الغرف فوراً!'
             : 'تم حفظ إعدادات البوت وإيقافه.'
         });
       });
@@ -5372,7 +5372,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <div>
               <h4 style="margin:0;"><i class="fa-solid fa-music" style="color:#38bdf8;"></i> إدارة النغمات الصوتية المخصصة (8 أحداث)</h4>
-              <p class="muted" style="font-size:11.5px;margin:4px 0 0;">الصيغ المدعومة: <strong>MP3 / OGG / WAV</strong> • الحد الأقصى للمدة: <strong>3 ثوانٍ</strong> • الحد الأقصى للحجم: <strong>200 كيلوبايت</strong> (تحفظ في Firebase وتُحمّل مسبقاً لسرعة فائقة).</p>
+              <p class="muted" style="font-size:11.5px;margin:4px 0 0;">صيغ الجوال المدعومة: <strong>MP3 / M4A / AAC / WAV / OGG</strong> • الحد الأقصى للحجم: <strong>1 ميجابايت</strong> (تحفظ في Firebase وتُحمّل مسبقاً لتعمل فوراً).</p>
             </div>
           </div>
 
@@ -5402,7 +5402,7 @@
                     <span class="adm-sound-status-lbl" data-sound-status="${slot.key}" style="color:#94a3b8;font-size:10.5px;">${hasCustom ? 'Firebase ✓' : 'تلقائي'}</span>
                   </div>
 
-                  <input type="file" class="hidden adm-sound-file-input" data-sound-key="${slot.key}" accept=".mp3,.ogg,.wav,audio/mpeg,audio/ogg,audio/wav" />
+                  <input type="file" class="hidden adm-sound-file-input" data-sound-key="${slot.key}" accept=".mp3,.m4a,.mp4,.aac,.wav,.ogg,.webm,audio/mpeg,audio/mp3,audio/mp4,audio/m4a,audio/x-m4a,audio/mp4a-latm,audio/aac,audio/x-aac,audio/wav,audio/x-wav,audio/ogg,audio/webm,audio/*" />
 
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;">
                     <button type="button" class="btn-primary btn-xs adm-sound-upload-btn" data-sound-key="${slot.key}" style="flex:1;min-width:115px;">
@@ -5451,6 +5451,9 @@
         if (customUrl) {
           try {
             const aud = new Audio(customUrl);
+            aud.playsInline = true;
+            aud.setAttribute('playsinline', '');
+            aud.muted = false;
             aud.volume = Math.min(1, Math.pow(previewVol / 10, 1.25));
             activePreviewAudio = aud;
             activePreviewBtn = triggerBtn;
@@ -5483,22 +5486,38 @@
 
       const validateSoundFileBeforeUpload = async (file) => {
         if (!file) throw new Error('يرجى اختيار ملف صوتي.');
-        const mime = String(file.type || '').toLowerCase();
-        const name = String(file.name || '').toLowerCase();
-        const validExt = /\.(mp3|ogg|wav)$/i.test(name);
-        const validMime = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/wave', ''].includes(mime);
-        if (!validExt && !['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/wave'].includes(mime)) {
-          throw new Error('صيغة الملف غير مدعومة. يُسمح فقط بملفات MP3 أو OGG أو WAV.');
-        }
-        if (!validMime && !validExt) {
-          throw new Error('صيغة الملف غير مدعومة. يُسمح فقط بملفات MP3 أو OGG أو WAV.');
+        const mime = String(file.type || '').toLowerCase().split(';')[0].trim();
+        const name = String(file.name || '').toLowerCase().trim();
+        const validExt = /\.(mp3|mp4|m4a|aac|wav|ogg|webm|flac)$/i.test(name);
+        const allowedMimes = new Set([
+          'audio/mpeg',
+          'audio/mp3',
+          'audio/mp4',
+          'audio/m4a',
+          'audio/x-m4a',
+          'audio/mp4a-latm',
+          'audio/aac',
+          'audio/x-aac',
+          'audio/ogg',
+          'audio/wav',
+          'audio/x-wav',
+          'audio/wave',
+          'audio/vnd.wave',
+          'audio/webm',
+          'audio/flac',
+          'audio/x-flac'
+        ]);
+        const isMobileAudioMime = allowedMimes.has(mime) || mime.startsWith('audio/') || (mime === 'video/mp4' && /\.(m4a|mp4|aac)$/i.test(name));
+        if (!validExt && !isMobileAudioMime) {
+          throw new Error('صيغة الملف غير مدعومة. يُسمح بصيغ الجوال المعروفة: MP3, M4A, AAC, WAV, OGG.');
         }
         if (file.size <= 0) {
           throw new Error('الملف الصوتي فارغ أو تالف.');
         }
-        if (file.size > 200 * 1024) {
-          const kb = Math.ceil(file.size / 1024);
-          throw new Error(`حجم الملف (${kb} كيلوبايت) يتجاوز الحد الأقصى المسموح (200 كيلوبايت) لضمان الحفظ في Firebase وسرعة الشات.`);
+        const MAX_DB_SOUND_BYTES = 1024 * 1024;
+        if (file.size > MAX_DB_SOUND_BYTES) {
+          const mb = (file.size / (1024 * 1024)).toFixed(2);
+          throw new Error(`عذراً، حجم الملف (${mb} ميجابايت) يتجاوز الحد الأقصى المسموح (1 ميجابايت) لضمان الحفظ الآمن في قاعدة البيانات وسرعة تشغيل الإشعارات.`);
         }
 
         const measureViaAudioTag = () => new Promise((resolve) => {
@@ -5508,7 +5527,7 @@
           const timer = setTimeout(() => {
             URL.revokeObjectURL(objUrl);
             resolve(NaN);
-          }, 3000);
+          }, 2500);
           probe.onloadedmetadata = () => {
             clearTimeout(timer);
             const dur = Number(probe.duration);
@@ -5538,13 +5557,10 @@
             duration = NaN;
           }
         }
-        if (!Number.isFinite(duration) || duration <= 0) {
-          throw new Error('تعذر قراءة مدة المقطع الصوتي. تأكد أنه ملف MP3 أو OGG أو WAV سليم.');
+        if (Number.isFinite(duration) && duration > 30) {
+          throw new Error(`مدة المقطع (${duration.toFixed(1)} ثانية) طويلة جداً لنغمة إشعار (الحد المناسب حتى 30 ثانية).`);
         }
-        if (duration > 3.12) {
-          throw new Error(`مدة المقطع (${duration.toFixed(1)} ثانية) تتجاوز الحد الأقصى المسموح (3 ثوانٍ فقط).`);
-        }
-        return duration;
+        return Number.isFinite(duration) && duration > 0 ? duration : null;
       };
 
       const volRange = $('admSoundVolRange');
@@ -5607,10 +5623,12 @@
             const res = await api('/api/upload/sound', { method: 'POST', body: fd });
             if (res?.settings) {
               ov.settings = res.settings;
+              if (suite) suite.soundEffects = res.settings.sound_effects || {};
               if (typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
             }
             invalidateSectionCache('sounds_manager');
-            showToast(`تم حفظ النغمة (${dur.toFixed(1)}ث • ${Math.ceil(file.size / 1024)}KB) في Firebase وتفعيلها لجميع الغرف!`);
+            const durTxt = dur ? `${dur.toFixed(1)}ث • ` : '';
+            showToast(`تم حفظ النغمة (${durTxt}${Math.ceil(file.size / 1024)}KB) وتفعيلها لجميع الغرف فوراً!`);
             await refreshPanel('sounds_manager', null, null, false, true);
           } catch (err) {
             showToast(err?.message || 'تعذر رفع النغمة الصوتية.', true);

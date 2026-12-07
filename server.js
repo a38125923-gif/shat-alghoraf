@@ -311,7 +311,9 @@ function inspectBinaryMagic(buf, expectedKind = 'image') {
   }
   if (expectedKind === 'audio') {
     const isId3 = buf.slice(0, 3).toString('ascii') === 'ID3';
-    const isMp3Sync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
+    const isAacAdif = buf.slice(0, 4).toString('ascii') === 'ADIF';
+    const isAacAdts = buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0;
+    const isMp3Sync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x06) !== 0x00;
     const isOgg = buf.slice(0, 4).toString('ascii') === 'OggS';
     const isWav =
       buf.length >= 12 &&
@@ -320,13 +322,14 @@ function inspectBinaryMagic(buf, expectedKind = 'image') {
     const isWebm = buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     const isMp4 = buf.length >= 12 && buf.slice(4, 8).toString('ascii') === 'ftyp';
     const isFlac = buf.slice(0, 4).toString('ascii') === 'fLaC';
+    if (isAacAdif || isAacAdts) return { ok: true, ext: '.aac', mime: 'audio/aac' };
     if (isId3 || isMp3Sync) return { ok: true, ext: '.mp3', mime: 'audio/mpeg' };
     if (isOgg) return { ok: true, ext: '.ogg', mime: 'audio/ogg' };
     if (isWav) return { ok: true, ext: '.wav', mime: 'audio/wav' };
     if (isWebm) return { ok: true, ext: '.webm', mime: 'audio/webm' };
     if (isMp4) return { ok: true, ext: '.m4a', mime: 'audio/mp4' };
     if (isFlac) return { ok: true, ext: '.flac', mime: 'audio/flac' };
-    return { ok: false, error: 'الملف الصوتي غير صالح أو تالف (يُسمح فقط بـ MP3, OGG, WAV, WebM, M4A).' };
+    return { ok: false, error: 'الملف الصوتي غير صالح أو تالف (يُسمح بصيغ MP3, M4A, AAC, WAV, OGG).' };
   }
   return { ok: false, error: 'نوع ملف غير مدعوم.' };
 }
@@ -1354,10 +1357,17 @@ const MIME_TO_EXT = {
   'audio/mpeg': '.mp3',
   'audio/mp3': '.mp3',
   'audio/mp4': '.m4a',
+  'audio/m4a': '.m4a',
   'audio/x-m4a': '.m4a',
+  'audio/mp4a-latm': '.m4a',
   'audio/wav': '.wav',
   'audio/x-wav': '.wav',
-  'audio/aac': '.aac'
+  'audio/wave': '.wav',
+  'audio/vnd.wave': '.wav',
+  'audio/aac': '.aac',
+  'audio/x-aac': '.aac',
+  'audio/flac': '.flac',
+  'audio/x-flac': '.flac'
 };
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/gif', 'image/webp', 'image/png', 'image/apng', 'image/jpeg', 'image/jpg']);
@@ -1367,10 +1377,17 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/ogg',
   'audio/webm',
   'audio/mp4',
+  'audio/m4a',
   'audio/x-m4a',
+  'audio/mp4a-latm',
   'audio/wav',
   'audio/x-wav',
-  'audio/aac'
+  'audio/wave',
+  'audio/vnd.wave',
+  'audio/aac',
+  'audio/x-aac',
+  'audio/flac',
+  'audio/x-flac'
 ]);
 
 async function validateUploadedFileBinary(file, expectedKind = 'image') {
@@ -1420,14 +1437,20 @@ function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
       if (FORBIDDEN_UPLOAD_EXT_RE.test(origName)) {
         return cb(new Error('امتداد الملف غير مسموح أو محظور أمنياً.'));
       }
-      if (allowedSet.has(mime) || mime === '' || mime === 'application/octet-stream') {
+      if (
+        allowedSet.has(mime) ||
+        mime === '' ||
+        mime === 'application/octet-stream' ||
+        (allowedPrefix === 'audio/' && mime === 'video/mp4' && /\.(m4a|mp4|aac)$/i.test(origName))
+      ) {
         return cb(null, true);
       }
-      return cb(new Error(allowedPrefix === 'audio/' ? 'يُسمح فقط برفع ملفات صوتية (MP3 / Audio) صالحة.' : 'يُسمح فقط برفع صور صالحة (PNG / JPG / GIF / WebP).'));
+      return cb(new Error(allowedPrefix === 'audio/' ? 'يُسمح فقط برفع ملفات صوتية (MP3 / M4A / AAC / WAV / OGG) صالحة.' : 'يُسمح فقط برفع صور صالحة (PNG / JPG / GIF / WebP).'));
     }
   });
 }
 
+const MAX_SOUND_UPLOAD_BYTES = 1024 * 1024; // 1MB safe cap for Firebase Base64 sound storage
 const uploadAvatar = makeUploader('avatars', 'image/', 15 * 1024 * 1024);
 const uploadCover = makeUploader('covers', 'image/', 15 * 1024 * 1024);
 const uploadImage = makeUploader('images', 'image/', 15 * 1024 * 1024);
@@ -1438,7 +1461,7 @@ const uploadRankIcon = makeUploader('rank_icons', 'image/', 6 * 1024 * 1024);
 const uploadNewsImg = makeUploader('news', 'image/', 12 * 1024 * 1024);
 const uploadFrame = makeUploader('frames', 'image/', 12 * 1024 * 1024);
 const uploadProfileMusic = makeUploader('music', 'audio/', 2 * 1024 * 1024);
-const uploadSound = makeUploader('sounds', 'audio/', 220 * 1024);
+const uploadSound = makeUploader('sounds', 'audio/', MAX_SOUND_UPLOAD_BYTES);
 
 // ==========================================
 // REAL-TIME PRESENCE, SOCKET.IO & ROOM STATE MAPS
@@ -3416,9 +3439,9 @@ app.post('/api/upload/sound', requireOwner, (req, res, next) => {
   return uploadSound.single('file')(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ error: 'حجم النغمة يتجاوز الحد الأقصى المسموح (200 كيلوبايت) لضمان خفة الشات.' });
+        return res.status(400).json({ error: 'عذراً، حجم النغمة يتجاوز الحد الأقصى المسموح (1 ميجابايت) لضمان الحفظ في قاعدة البيانات وسرعة الشات.' });
       }
-      return res.status(400).json({ error: 'تعذر رفع ملف النغمة الصوتية.' });
+      return res.status(400).json({ error: err.message || 'تعذر رفع ملف النغمة الصوتية. تأكد من اختيار صيغة صوت مدعومة.' });
     }
     return next();
   });
@@ -3429,15 +3452,15 @@ app.post('/api/upload/sound', requireOwner, (req, res, next) => {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(400).json({ error: 'مفتاح النغمة غير صالح.' });
   }
-  if ((req.file.size || 0) > 200 * 1024) {
+  if ((req.file.size || 0) > MAX_SOUND_UPLOAD_BYTES) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'حجم النغمة يتجاوز الحد الأقصى (200 كيلوبايت) لضمان الحفظ في Firebase وسرعة الشات.' });
+    return res.status(400).json({ error: `عذراً، حجم الملف (${Math.ceil((req.file.size || 0) / 1024)} كيلوبايت) يتجاوز الحد الأقصى المسموح (1 ميجابايت) لضمان الحفظ الآمن في قاعدة البيانات.` });
   }
   const binChk = await validateUploadedFileBinary(req.file, 'audio');
   if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if (!['.mp3', '.ogg', '.wav'].includes(String(binChk.ext || '').toLowerCase())) {
+  if (!['.mp3', '.mp4', '.m4a', '.aac', '.ogg', '.wav', '.webm'].includes(String(binChk.ext || '').toLowerCase())) {
     if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'يُسمح فقط برفع نغمات بصيغة MP3 أو OGG أو WAV.' });
+    return res.status(400).json({ error: 'يُسمح فقط برفع نغمات بصيغ الجوال المعروفة (MP3 / M4A / AAC / WAV / OGG).' });
   }
 
   const mime = String(binChk.mime || req.file.mimetype || 'audio/mpeg').toLowerCase();
@@ -5163,7 +5186,8 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
     const chk = validateHttpsOrLocalUrl(body.site_logo, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `شعار الموقع: ${chk.error}` });
   }
-  db.updateSiteSettings(body);
+  const updatedSettings = db.updateSiteSettings(body);
+  reconcileQuizBotWithSettings(updatedSettings);
   const pubSettings = db.getPublicSiteSettings();
   if (io) io.emit('settings', pubSettings);
   broadcastRoomsList();
@@ -5945,10 +5969,12 @@ app.post('/api/lucky-box/claim', requireRegistered, async (req, res) => {
 
 function clearQuizBotTimers(bot) {
   if (!bot) return;
+  bot.timerToken = (Number(bot.timerToken) || 0) + 1;
   if (bot.timer) { clearTimeout(bot.timer); bot.timer = null; }
   if (bot.hintTimer) { clearTimeout(bot.hintTimer); bot.hintTimer = null; }
   if (bot.endTimer) { clearTimeout(bot.endTimer); bot.endTimer = null; }
   if (bot.nextTimer) { clearTimeout(bot.nextTimer); bot.nextTimer = null; }
+  bot.nextRoundDueAt = 0;
 }
 
 function emitRoomNoticeMessage(roomId, content, extra = {}) {
@@ -6026,19 +6052,70 @@ function getQuizQuestionKey(qObj) {
   return String(qObj.id || `${qObj.category || ''}:${qObj.q || ''}`).trim();
 }
 
+function shuffleQuizKeysArray(keys, avoidFirstKey = '') {
+  const arr = [...keys];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  if (arr.length > 1 && avoidFirstKey && arr[0] === avoidFirstKey) {
+    const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+    [arr[0], arr[swapIdx]] = [arr[swapIdx], arr[0]];
+  }
+  return arr;
+}
+
+function syncQuizBotQuestionQueue(bot, bank) {
+  if (!bot || !Array.isArray(bank) || bank.length === 0) return;
+  if (!(bot.usedQuestionKeys instanceof Set)) bot.usedQuestionKeys = new Set();
+  if (!Array.isArray(bot.shuffledQueue)) bot.shuffledQueue = [];
+
+  const bankKeys = [];
+  const bankKeySet = new Set();
+  for (const item of bank) {
+    const k = getQuizQuestionKey(item);
+    if (k && !bankKeySet.has(k)) {
+      bankKeySet.add(k);
+      bankKeys.push(k);
+    }
+  }
+
+  bot.shuffledQueue = bot.shuffledQueue.filter((k) => bankKeySet.has(k));
+  const queuedSet = new Set(bot.shuffledQueue);
+
+  const newlyAdded = bankKeys.filter((k) => !queuedSet.has(k) && !bot.usedQuestionKeys.has(k) && k !== bot.lastQuestionKey);
+  if (newlyAdded.length > 0) {
+    const customFirst = newlyAdded.filter((k) => k.startsWith('cq_'));
+    const restNew = newlyAdded.filter((k) => !k.startsWith('cq_'));
+    bot.shuffledQueue = [...customFirst, ...bot.shuffledQueue, ...restNew];
+  }
+
+  if (bot.shuffledQueue.length === 0) {
+    bot.usedQuestionKeys.clear();
+    bot.shuffledQueue = shuffleQuizKeysArray(bankKeys, String(bot.lastQuestionKey || ''));
+  }
+}
+
 function pickNextNonRepeatingQuizQuestion(bot, bank) {
   if (!Array.isArray(bank) || bank.length === 0) return null;
-  if (!(bot.usedQuestionKeys instanceof Set)) bot.usedQuestionKeys = new Set();
-  const pool = bank.filter((item) => !bot.usedQuestionKeys.has(getQuizQuestionKey(item)));
-  let candidates = pool;
-  if (candidates.length === 0) {
-    bot.usedQuestionKeys.clear();
-    candidates = bank.length > 1
-      ? bank.filter((item) => getQuizQuestionKey(item) !== String(bot.lastQuestionKey || ''))
-      : bank;
-    if (candidates.length === 0) candidates = bank;
+  syncQuizBotQuestionQueue(bot, bank);
+  const bankByKey = new Map();
+  for (const item of bank) {
+    const k = getQuizQuestionKey(item);
+    if (k && !bankByKey.has(k)) bankByKey.set(k, item);
   }
-  const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+  let chosen = null;
+  while (bot.shuffledQueue.length > 0 && !chosen) {
+    const nextKey = bot.shuffledQueue.shift();
+    chosen = bankByKey.get(nextKey) || null;
+  }
+  if (!chosen) {
+    const allKeys = [...bankByKey.keys()];
+    bot.usedQuestionKeys.clear();
+    bot.shuffledQueue = shuffleQuizKeysArray(allKeys, String(bot.lastQuestionKey || ''));
+    const fallbackKey = bot.shuffledQueue.shift();
+    chosen = bankByKey.get(fallbackKey) || bank[0];
+  }
   const key = getQuizQuestionKey(chosen);
   bot.usedQuestionKeys.add(key);
   bot.lastQuestionKey = key;
@@ -6127,21 +6204,61 @@ function resolveQuizTimingFromSettings(settings = db.getSiteSettings()) {
   };
 }
 
+function scheduleQuizBotNextRoundDelay(roomId, bot, delayMs, phase = 'cooldown_win') {
+  if (!bot || !bot.active) return;
+  clearQuizBotTimers(bot);
+  const safeDelayMs = Math.max(400, Number(delayMs) || 3500);
+  const expectedToken = bot.timerToken;
+  const roundSeq = Number(bot.roundSeq) || 0;
+  bot.phase = phase;
+  bot.cooldownStartedAt = Date.now();
+  bot.nextRoundDueAt = bot.cooldownStartedAt + safeDelayMs;
+  bot.nextTimer = setTimeout(() => {
+    const latestBot = roomQuizBots.get(roomId);
+    if (
+      !latestBot ||
+      latestBot !== bot ||
+      !latestBot.active ||
+      latestBot.timerToken !== expectedToken ||
+      latestBot.roundSeq !== roundSeq ||
+      latestBot.currentQ ||
+      latestBot.endTimer
+    ) {
+      return;
+    }
+    latestBot.nextTimer = null;
+    latestBot.nextRoundDueAt = 0;
+    latestBot.phase = 'idle';
+    startRoomQuizRound(roomId, { forceReset: true });
+  }, safeDelayMs);
+}
+
 function scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseReward, { elapsedMs = 0 } = {}) {
   clearQuizBotTimers(bot);
   if (!bot || !bot.active || bot.roundSeq !== roundSeq || bot.currentQ !== qObj) return;
 
+  const expectedToken = bot.timerToken;
+  bot.phase = 'active';
   const afterHintReward = Math.max(5, Math.round(baseReward * 0.5));
   const lastSecReward = Math.max(5, Math.round(baseReward * 0.25));
   const totalIntervalMs = Math.max(5000, timing.intervalSec * 1000);
   const hintAtMs = Math.max(3000, timing.hintSec * 1000);
 
-  if (!bot.hintSent && hintAtMs < totalIntervalMs - 1000) {
+  if (!bot.hintSent && hintAtMs < totalIntervalMs - 1000 && elapsedMs < hintAtMs) {
     const remainingHintMs = Math.max(250, hintAtMs - elapsedMs);
     bot.hintTimer = setTimeout(() => {
       try {
         const curBot = roomQuizBots.get(roomId);
-        if (!curBot || curBot !== bot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
+        if (
+          !curBot ||
+          curBot !== bot ||
+          !curBot.active ||
+          curBot.timerToken !== expectedToken ||
+          curBot.roundSeq !== roundSeq ||
+          curBot.currentQ !== qObj
+        ) {
+          return;
+        }
         curBot.hintTimer = null;
         if (curBot.hintSent) return;
         curBot.hintSent = true;
@@ -6163,7 +6280,16 @@ function scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseRew
   bot.endTimer = setTimeout(() => {
     try {
       const curBot = roomQuizBots.get(roomId);
-      if (!curBot || curBot !== bot || !curBot.active || curBot.roundSeq !== roundSeq || curBot.currentQ !== qObj) return;
+      if (
+        !curBot ||
+        curBot !== bot ||
+        !curBot.active ||
+        curBot.timerToken !== expectedToken ||
+        curBot.roundSeq !== roundSeq ||
+        curBot.currentQ !== qObj
+      ) {
+        return;
+      }
       clearQuizBotTimers(curBot);
       curBot.currentQ = null;
       curBot.hintSent = false;
@@ -6175,13 +6301,7 @@ function scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseRew
         '#7f1d1d'
       );
       emitQuizBotState(roomId);
-      curBot.nextTimer = setTimeout(() => {
-        const latestBot = roomQuizBots.get(roomId);
-        if (latestBot && latestBot === curBot && latestBot.active && latestBot.roundSeq === roundSeq && !latestBot.currentQ && !latestBot.endTimer) {
-          latestBot.nextTimer = null;
-          startRoomQuizRound(roomId);
-        }
-      }, 3500);
+      scheduleQuizBotNextRoundDelay(roomId, curBot, 3500, 'cooldown_timeout');
     } catch (err) {
       console.error('[QuizBot EndRound Error]', err?.message || err);
     }
@@ -6195,52 +6315,81 @@ function reapplyQuizTimingToActiveRoom(roomId, { forceRestartRound = false } = {
   const timing = resolveQuizTimingFromSettings(settings);
   const baseReward = Math.max(10, Math.min(5000, Number(settings.quiz_reward_coins) || 100));
   const timingChanged =
-    Number(bot.roundIntervalSec) !== timing.intervalSec ||
-    Number(bot.roundHintSec) !== timing.hintSec ||
-    Number(bot.roundRewardCoins) !== baseReward;
+    Number(bot.appliedIntervalSec ?? bot.roundIntervalSec) !== timing.intervalSec ||
+    Number(bot.appliedHintSec ?? bot.roundHintSec) !== timing.hintSec;
+
   bot.rewardCoins = baseReward;
-  bot.roundIntervalSec = timing.intervalSec;
-  bot.roundHintSec = timing.hintSec;
-  bot.roundRewardCoins = baseReward;
+  bot.appliedIntervalSec = timing.intervalSec;
+  bot.appliedHintSec = timing.hintSec;
+  syncQuizBotQuestionQueue(bot, getEffectiveQuizBank());
 
   if (getRoomHumanCount(roomId) === 0) {
     clearQuizBotTimers(bot);
     bot.currentQ = null;
     bot.hintSent = false;
     bot.pausedEmpty = true;
+    bot.phase = 'paused_empty';
     emitQuizBotState(roomId);
     return true;
   }
 
-  if (forceRestartRound || timingChanged || (!bot.currentQ && !bot.nextTimer)) {
+  if (forceRestartRound) {
     startRoomQuizRound(roomId, { forceReset: true });
     return true;
   }
 
-  if (bot.currentQ) {
-    const elapsedMs = Math.max(0, Date.now() - (bot.roundStartedAt || Date.now()));
-    scheduleQuizBotRoundTimers(roomId, bot, bot.roundSeq, bot.currentQ, timing, baseReward, { elapsedMs });
-    emitQuizBotState(roomId);
+  if (timingChanged) {
+    bot.roundIntervalSec = timing.intervalSec;
+    bot.roundHintSec = timing.hintSec;
+    if (bot.currentQ) {
+      const elapsedMs = Math.max(0, Date.now() - (bot.roundStartedAt || Date.now()));
+      scheduleQuizBotRoundTimers(roomId, bot, bot.roundSeq, bot.currentQ, timing, Number(bot.roundRewardCoins) || baseReward, { elapsedMs });
+      emitQuizBotState(roomId);
+      return true;
+    }
+    if (bot.phase === 'cooldown_win' && bot.cooldownStartedAt) {
+      const targetWaitMs = Math.max(5000, timing.intervalSec * 1000);
+      const elapsedWaitMs = Math.max(0, Date.now() - bot.cooldownStartedAt);
+      const remainingWaitMs = Math.max(500, targetWaitMs - elapsedWaitMs);
+      scheduleQuizBotNextRoundDelay(roomId, bot, remainingWaitMs, 'cooldown_win');
+      emitQuizBotState(roomId);
+      return true;
+    }
+    if (!bot.nextTimer) {
+      startRoomQuizRound(roomId, { forceReset: true });
+      return true;
+    }
+  }
+
+  if (!bot.currentQ && !bot.nextTimer && !bot.endTimer) {
+    startRoomQuizRound(roomId, { forceReset: true });
     return true;
   }
 
   emitQuizBotState(roomId);
-  return false;
+  return true;
 }
 
 function startRoomQuizRound(roomId, { forceReset = false } = {}) {
+  const bot = roomQuizBots.get(roomId);
+  if (!bot || !bot.active || bot.isPostingRound) return;
+  if (!forceReset && (bot.currentQ || bot.endTimer || bot.nextTimer)) {
+    return;
+  }
+  const nowMs = Date.now();
+  if (!forceReset && bot.lastQuestionPostedAt && nowMs - bot.lastQuestionPostedAt < 3500) {
+    return;
+  }
+
+  bot.isPostingRound = true;
   try {
-    const bot = roomQuizBots.get(roomId);
-    if (!bot || !bot.active) return;
-    if (!forceReset && (bot.currentQ || bot.endTimer)) {
-      return;
-    }
     clearQuizBotTimers(bot);
 
     if (getRoomHumanCount(roomId) === 0) {
       bot.currentQ = null;
       bot.hintSent = false;
       bot.pausedEmpty = true;
+      bot.phase = 'paused_empty';
       emitQuizBotState(roomId);
       return;
     }
@@ -6249,7 +6398,7 @@ function startRoomQuizRound(roomId, { forceReset = false } = {}) {
     if (!bank.length) return;
     const settings = db.getSiteSettings();
     const timing = resolveQuizTimingFromSettings(settings);
-    const baseReward = Math.max(10, Math.min(5000, Number(bot.rewardCoins || settings.quiz_reward_coins) || 100));
+    const baseReward = Math.max(10, Math.min(5000, Number(settings.quiz_reward_coins) || Number(bot.rewardCoins) || 100));
 
     bot.pausedEmpty = false;
     bot.roundSeq = (Number(bot.roundSeq) || 0) + 1;
@@ -6258,10 +6407,15 @@ function startRoomQuizRound(roomId, { forceReset = false } = {}) {
     if (!qObj) return;
     bot.currentQ = qObj;
     bot.roundStartedAt = Date.now();
+    bot.lastQuestionPostedAt = bot.roundStartedAt;
     bot.roundIntervalSec = timing.intervalSec;
     bot.roundHintSec = timing.hintSec;
+    bot.appliedIntervalSec = timing.intervalSec;
+    bot.appliedHintSec = timing.hintSec;
+    bot.rewardCoins = baseReward;
     bot.roundRewardCoins = baseReward;
     bot.hintSent = false;
+    bot.phase = 'active';
 
     const durationLabel = formatQuizDurationLabel(timing.intervalSec, timing.intervalUnit);
     emitQuizBotMessage(
@@ -6273,10 +6427,43 @@ function startRoomQuizRound(roomId, { forceReset = false } = {}) {
     scheduleQuizBotRoundTimers(roomId, bot, roundSeq, qObj, timing, baseReward, { elapsedMs: 0 });
   } catch (err) {
     console.error('[QuizBot startRoomQuizRound Error]', err?.message || err);
+  } finally {
+    bot.isPostingRound = false;
   }
 }
 
-function startQuizBotInRoom(roomId, rewardCoins = null, { exclusive = true, forceRestart = false } = {}) {
+function createQuizBotInstance(prev, defaultReward, timing) {
+  return {
+    active: true,
+    roundSeq: Number(prev?.roundSeq || 0) + 1,
+    timerToken: Number(prev?.timerToken || 0) + 1,
+    usedQuestionKeys: prev?.usedQuestionKeys instanceof Set ? prev.usedQuestionKeys : new Set(),
+    shuffledQueue: Array.isArray(prev?.shuffledQueue) ? prev.shuffledQueue : [],
+    lastQuestionKey: String(prev?.lastQuestionKey || ''),
+    currentQ: null,
+    roundStartedAt: 0,
+    lastQuestionPostedAt: Number(prev?.lastQuestionPostedAt || 0),
+    cooldownStartedAt: 0,
+    nextRoundDueAt: 0,
+    phase: 'idle',
+    isPostingRound: false,
+    isResolvingAnswer: false,
+    hintSent: false,
+    pausedEmpty: false,
+    hintTimer: null,
+    endTimer: null,
+    nextTimer: null,
+    timer: null,
+    rewardCoins: defaultReward,
+    appliedIntervalSec: timing.intervalSec,
+    appliedHintSec: timing.hintSec,
+    roundIntervalSec: timing.intervalSec,
+    roundHintSec: timing.hintSec,
+    roundRewardCoins: defaultReward
+  };
+}
+
+function startQuizBotInRoom(roomId, rewardCoins = null, { exclusive = true, forceRestart = false, skipSettingsWrite = false } = {}) {
   if (!roomId || !db.getRoomById(roomId)) return;
   if (exclusive) {
     for (const otherRid of [...roomQuizBots.keys()]) {
@@ -6286,35 +6473,29 @@ function startQuizBotInRoom(roomId, rewardCoins = null, { exclusive = true, forc
     }
   }
   const prev = roomQuizBots.get(roomId);
-  const defaultReward = Math.max(10, Math.min(5000, Number(rewardCoins ?? db.getSiteSettings().quiz_reward_coins) || 100));
-  db.updateSiteSettings({ quiz_bot_enabled: 1, quiz_bot_room_id: roomId });
-  if (io) io.emit('settings', db.getPublicSiteSettings());
+  const settings = db.getSiteSettings();
+  const timing = resolveQuizTimingFromSettings(settings);
+  const defaultReward = Math.max(10, Math.min(5000, Number(rewardCoins ?? settings.quiz_reward_coins) || 100));
+  if (!skipSettingsWrite) {
+    db.updateSiteSettings({ quiz_bot_enabled: 1, quiz_bot_room_id: roomId });
+    if (io) io.emit('settings', db.getPublicSiteSettings());
+  }
 
-  if (prev && prev.active && !forceRestart && prev.currentQ && prev.endTimer && !prev.pausedEmpty && getRoomHumanCount(roomId) > 0) {
-    prev.rewardCoins = defaultReward;
-    reapplyQuizTimingToActiveRoom(roomId);
+  if (prev && prev.active && !forceRestart && (prev.currentQ || prev.endTimer || prev.nextTimer) && !prev.pausedEmpty && getRoomHumanCount(roomId) > 0) {
+    reapplyQuizTimingToActiveRoom(roomId, { forceRestartRound: false });
     return;
   }
 
   clearQuizBotTimers(prev);
-  const bot = {
-    active: true,
-    roundSeq: Number(prev?.roundSeq || 0) + 1,
-    usedQuestionKeys: prev?.usedQuestionKeys instanceof Set ? prev.usedQuestionKeys : new Set(),
-    lastQuestionKey: String(prev?.lastQuestionKey || ''),
-    currentQ: null,
-    roundStartedAt: 0,
-    hintSent: false,
-    pausedEmpty: false,
-    hintTimer: null,
-    endTimer: null,
-    nextTimer: null,
-    timer: null,
-    rewardCoins: defaultReward
-  };
+  const bot = createQuizBotInstance(prev, defaultReward, timing);
   roomQuizBots.set(roomId, bot);
-  startRoomQuizRound(roomId, { forceReset: true });
-  emitQuizBotState(roomId);
+  if (getRoomHumanCount(roomId) > 0) {
+    startRoomQuizRound(roomId, { forceReset: true });
+  } else {
+    bot.pausedEmpty = true;
+    bot.phase = 'paused_empty';
+    emitQuizBotState(roomId);
+  }
 }
 
 function stopQuizBotInRoom(roomId, silent = false, { skipGlobalToggle = false } = {}) {
@@ -6325,6 +6506,7 @@ function stopQuizBotInRoom(roomId, silent = false, { skipGlobalToggle = false } 
     prev.roundSeq = (Number(prev.roundSeq) || 0) + 1;
     prev.currentQ = null;
     prev.pausedEmpty = false;
+    prev.phase = 'stopped';
   }
   roomQuizBots.delete(roomId);
   if (!skipGlobalToggle) {
@@ -6340,53 +6522,99 @@ function stopQuizBotInRoom(roomId, silent = false, { skipGlobalToggle = false } 
   emitQuizBotState(roomId);
 }
 
+let isReconcilingQuizBot = false;
+function reconcileQuizBotWithSettings(settings = db.getSiteSettings(), { forceStartIfIdle = false, isStartup = false } = {}) {
+  if (isReconcilingQuizBot) return;
+  isReconcilingQuizBot = true;
+  try {
+    const enabled = Number(settings?.quiz_bot_enabled) !== 0;
+    const rawTargetRid = String(settings?.quiz_bot_room_id || 'competitions').trim() || 'competitions';
+    const allRooms = db.getAllRooms();
+    const targetRoom = db.getRoomById(rawTargetRid) || db.getRoomById('competitions') || allRooms[0] || null;
+    const targetRid = targetRoom ? targetRoom.id : '';
+
+    if (!enabled || !targetRid) {
+      for (const rid of [...roomQuizBots.keys()]) {
+        stopQuizBotInRoom(rid, true, { skipGlobalToggle: true });
+      }
+      for (const rm of allRooms) {
+        if (rm && rm.quiz_bot_active) {
+          const updatedRoom = db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
+          if (io && updatedRoom) io.to(rm.id).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+        }
+      }
+      return;
+    }
+
+    for (const rid of [...roomQuizBots.keys()]) {
+      if (rid !== targetRid) {
+        stopQuizBotInRoom(rid, true, { skipGlobalToggle: true });
+      }
+    }
+    for (const rm of allRooms) {
+      if (rm && rm.id !== targetRid && rm.quiz_bot_active) {
+        const updatedRoom = db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
+        if (io && updatedRoom) io.to(rm.id).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+      }
+    }
+
+    const timing = resolveQuizTimingFromSettings(settings);
+    const rewardCoins = Math.max(10, Math.min(5000, Number(settings.quiz_reward_coins) || 100));
+    const existingBot = roomQuizBots.get(targetRid);
+
+    if (!existingBot || !existingBot.active) {
+      const bot = createQuizBotInstance(existingBot, rewardCoins, timing);
+      roomQuizBots.set(targetRid, bot);
+      if (getRoomHumanCount(targetRid) > 0 && !isStartup) {
+        startRoomQuizRound(targetRid, { forceReset: true });
+      } else {
+        bot.pausedEmpty = getRoomHumanCount(targetRid) === 0;
+        bot.phase = bot.pausedEmpty ? 'paused_empty' : 'idle';
+        emitQuizBotState(targetRid);
+        if (isStartup) {
+          const startupToken = bot.timerToken;
+          const wakeTimer = setTimeout(() => {
+            const latest = roomQuizBots.get(targetRid);
+            if (latest && latest === bot && latest.active && latest.timerToken === startupToken && !latest.currentQ && !latest.endTimer && !latest.nextTimer && getRoomHumanCount(targetRid) > 0) {
+              latest.pausedEmpty = false;
+              startRoomQuizRound(targetRid, { forceReset: true });
+            }
+          }, 2500);
+          if (typeof wakeTimer.unref === 'function') wakeTimer.unref();
+        }
+      }
+      return;
+    }
+
+    reapplyQuizTimingToActiveRoom(targetRid, { forceRestartRound: Boolean(forceStartIfIdle && !existingBot.currentQ && !existingBot.nextTimer) });
+  } finally {
+    isReconcilingQuizBot = false;
+  }
+}
+
+function restoreQuizBotOnStartup() {
+  reconcileQuizBotWithSettings(db.getSiteSettings(), { isStartup: true });
+}
+
 function ensureCompetitionsQuizBotRunning(roomId) {
   if (!roomId) return;
-  const existing = roomQuizBots.get(roomId);
-  if (existing) {
-    if (existing.active && existing.pausedEmpty && !existing.currentQ && !existing.endTimer && !existing.nextTimer && getRoomHumanCount(roomId) > 0) {
-      existing.pausedEmpty = false;
-      const seq = Number(existing.roundSeq) || 0;
-      existing.nextTimer = setTimeout(() => {
-        const latest = roomQuizBots.get(roomId);
-        if (latest === existing && latest.active && !latest.currentQ && !latest.endTimer && latest.roundSeq === seq) {
-          latest.nextTimer = null;
-          startRoomQuizRound(roomId);
-        }
-      }, 1200);
-    }
-    return;
-  }
   const settings = db.getSiteSettings();
   if (Number(settings.quiz_bot_enabled) === 0) return;
   const targetHomeRoom = String(settings.quiz_bot_room_id || 'competitions').trim() || 'competitions';
   if (roomId !== targetHomeRoom) return;
   if (getRoomHumanCount(roomId) === 0) return;
 
-  const bot = {
-    active: true,
-    roundSeq: 1,
-    usedQuestionKeys: new Set(),
-    lastQuestionKey: '',
-    currentQ: null,
-    roundStartedAt: 0,
-    hintSent: false,
-    pausedEmpty: false,
-    hintTimer: null,
-    endTimer: null,
-    nextTimer: null,
-    timer: null,
-    rewardCoins: Number(settings.quiz_reward_coins) || 100
-  };
-  roomQuizBots.set(roomId, bot);
-  emitQuizBotState(roomId);
-  bot.nextTimer = setTimeout(() => {
-    const latest = roomQuizBots.get(roomId);
-    if (latest === bot && latest.active && !latest.currentQ && !latest.endTimer && latest.roundSeq === 1) {
-      latest.nextTimer = null;
-      startRoomQuizRound(roomId);
-    }
-  }, 1200);
+  let existing = roomQuizBots.get(roomId);
+  if (!existing) {
+    const timing = resolveQuizTimingFromSettings(settings);
+    existing = createQuizBotInstance(null, Number(settings.quiz_reward_coins) || 100, timing);
+    roomQuizBots.set(roomId, existing);
+    emitQuizBotState(roomId);
+  }
+  if (existing.active && !existing.currentQ && !existing.endTimer && !existing.nextTimer) {
+    existing.pausedEmpty = false;
+    scheduleQuizBotNextRoundDelay(roomId, existing, 1200, 'waking');
+  }
 }
 
 function pauseQuizBotIfRoomEmpty(roomId) {
@@ -6398,6 +6626,7 @@ function pauseQuizBotIfRoomEmpty(roomId) {
     bot.currentQ = null;
     bot.hintSent = false;
     bot.pausedEmpty = true;
+    bot.phase = 'paused_empty';
   }
 }
 
@@ -6422,62 +6651,65 @@ function isQuizAnswerMatch(rawMsg, acceptedAnswers) {
 function checkQuizBotAnswer(entry, content) {
   if (!entry || entry.key === 'system:quizbot') return;
   const bot = roomQuizBots.get(entry.roomId);
-  if (!bot || !bot.active || !bot.currentQ) return;
+  if (!bot || !bot.active || !bot.currentQ || bot.isResolvingAnswer) return;
   const qObj = bot.currentQ;
   if (!isQuizAnswerMatch(content, qObj.a)) return;
 
-  const intervalSec = Math.max(5, Number(bot.roundIntervalSec) || Number(db.getSiteSettings().quiz_interval_sec) || 25);
-  const hintSec = Math.max(3, Number(bot.roundHintSec) || Number(db.getSiteSettings().quiz_hint_sec) || 12);
-  const baseReward = Math.max(10, Number(bot.roundRewardCoins) || Number(bot.rewardCoins) || Number(db.getSiteSettings().quiz_reward_coins) || 100);
-  const elapsedSec = Math.max(0, (Date.now() - (bot.roundStartedAt || Date.now())) / 1000);
-  let earnedPoints = baseReward;
-  let speedLabel = 'قبل التلميح ⚡';
-  if (bot.hintSent || elapsedSec >= hintSec) {
-    if (elapsedSec >= Math.max(hintSec + 2, intervalSec - 5)) {
-      earnedPoints = Math.max(5, Math.round(baseReward * 0.25));
-      speedLabel = 'في الثواني الأخيرة ⏱️';
-    } else {
-      earnedPoints = Math.max(5, Math.round(baseReward * 0.5));
-      speedLabel = 'بعد التلميح 💡';
+  bot.isResolvingAnswer = true;
+  try {
+    const settings = db.getSiteSettings();
+    const freshTiming = resolveQuizTimingFromSettings(settings);
+    const intervalSec = Math.max(5, Number(bot.roundIntervalSec) || freshTiming.intervalSec || 25);
+    const hintSec = Math.max(3, Number(bot.roundHintSec) || freshTiming.hintSec || 12);
+    const baseReward = Math.max(10, Number(bot.roundRewardCoins) || Number(bot.rewardCoins) || Number(settings.quiz_reward_coins) || 100);
+    const elapsedSec = Math.max(0, (Date.now() - (bot.roundStartedAt || Date.now())) / 1000);
+    let earnedPoints = baseReward;
+    let speedLabel = 'قبل التلميح ⚡';
+    if (bot.hintSent || elapsedSec >= hintSec) {
+      if (elapsedSec >= Math.max(hintSec + 2, intervalSec - 5)) {
+        earnedPoints = Math.max(5, Math.round(baseReward * 0.25));
+        speedLabel = 'في الثواني الأخيرة ⏱️';
+      } else {
+        earnedPoints = Math.max(5, Math.round(baseReward * 0.5));
+        speedLabel = 'بعد التلميح 💡';
+      }
     }
-  }
 
-  clearQuizBotTimers(bot);
-  const roundSeq = Number(bot.roundSeq) || 0;
-  bot.currentQ = null;
-  bot.hintSent = false;
+    clearQuizBotTimers(bot);
+    const roundSeq = Number(bot.roundSeq) || 0;
+    bot.currentQ = null;
+    bot.hintSent = false;
 
-  if (entry.userId) {
-    db.adjustUserCoins(entry.userId, earnedPoints);
-    db.incrementQuizPoints(entry.userId, earnedPoints);
-    syncUserPresence(entry.userId);
-    db.flushWrites().catch(() => {});
-  }
-
-  const answerLabel = qObj.displayAnswer || qObj.a[0];
-  emitQuizBotMessage(
-    entry.roomId,
-    `🏆 أحسنت يا "${entry.name}"! الإجابة (${answerLabel}) صحيحة [${speedLabel}] وحصلت على +${earnedPoints} نقطة/روبي!${entry.userId ? '' : ' (سجّل لحفظ نقاطك)'}`,
-    '#86efac',
-    '#14532d',
-    { clientMsgId: `quiz_win:${entry.roomId}:${roundSeq}:${Date.now()}` }
-  );
-  if (io) {
-    io.to(entry.roomId).emit('quiz_won', {
-      roomId: entry.roomId,
-      roundSeq,
-      winnerKey: entry.key,
-      winnerName: entry.name,
-      points: earnedPoints
-    });
-  }
-  emitQuizBotState(entry.roomId);
-  bot.nextTimer = setTimeout(() => {
-    const latestBot = roomQuizBots.get(entry.roomId);
-    if (latestBot && latestBot.active && latestBot.roundSeq === roundSeq) {
-      startRoomQuizRound(entry.roomId);
+    if (entry.userId) {
+      db.adjustUserCoins(entry.userId, earnedPoints);
+      db.incrementQuizPoints(entry.userId, earnedPoints);
+      syncUserPresence(entry.userId);
+      db.flushWrites().catch(() => {});
     }
-  }, 3500);
+
+    const answerLabel = qObj.displayAnswer || qObj.a[0];
+    emitQuizBotMessage(
+      entry.roomId,
+      `🏆 أحسنت يا "${entry.name}"! الإجابة (${answerLabel}) صحيحة [${speedLabel}] وحصلت على +${earnedPoints} نقطة/روبي!${entry.userId ? '' : ' (سجّل لحفظ نقاطك)'}`,
+      '#86efac',
+      '#14532d',
+      { clientMsgId: `quiz_win:${entry.roomId}:${roundSeq}:${Date.now()}` }
+    );
+    if (io) {
+      io.to(entry.roomId).emit('quiz_won', {
+        roomId: entry.roomId,
+        roundSeq,
+        winnerKey: entry.key,
+        winnerName: entry.name,
+        points: earnedPoints
+      });
+    }
+    emitQuizBotState(entry.roomId);
+    const fullPostWinDelayMs = Math.max(5000, freshTiming.intervalSec * 1000);
+    scheduleQuizBotNextRoundDelay(entry.roomId, bot, fullPostWinDelayMs, 'cooldown_win');
+  } finally {
+    bot.isResolvingAnswer = false;
+  }
 }
 
 // ==========================================
@@ -7714,39 +7946,12 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     }
 
     const updated = db.updateSiteSettings(patch);
-    const activeRooms = [...roomQuizBots.keys()];
-
-    if (enabled === false) {
-      const roomsToStop = new Set([...activeRooms, 'competitions', String(updated.quiz_bot_room_id || 'competitions')]);
-      if (requestedRoomId) roomsToStop.add(requestedRoomId);
-      for (const rid of roomsToStop) {
-        if (roomQuizBots.has(rid)) {
-          stopQuizBotInRoom(rid, false);
-        } else {
-          emitQuizBotState(rid);
-        }
-      }
-    } else if (body?.liveVisualOnly) {
-      for (const rid of activeRooms) {
+    if (body?.liveVisualOnly) {
+      for (const rid of [...roomQuizBots.keys()]) {
         emitQuizBotState(rid);
       }
     } else {
-      const targetRid = requestedRoomId || String(updated.quiz_bot_room_id || activeRooms[0] || 'competitions');
-      const needTransfer = Boolean(targetRid && db.getRoomById(targetRid) && (
-        activeRooms.length === 0 ||
-        !activeRooms.includes(targetRid) ||
-        activeRooms.length > 1
-      ));
-      if ((startNow || enabled === true) && needTransfer) {
-        startQuizBotInRoom(targetRid, Number(updated.quiz_reward_coins) || 100, { exclusive: true, forceRestart: true });
-      } else {
-        for (const rid of activeRooms) {
-          reapplyQuizTimingToActiveRoom(rid, { forceRestartRound: true });
-        }
-        if ((startNow || enabled === true) && activeRooms.length === 0 && db.getRoomById(targetRid)) {
-          startQuizBotInRoom(targetRid, Number(updated.quiz_reward_coins) || 100, { exclusive: true, forceRestart: true });
-        }
-      }
+      reconcileQuizBotWithSettings(updated, { forceStartIfIdle: Boolean(startNow || enabled === true) });
     }
 
     const pubSettings = db.getPublicSiteSettings();
@@ -7786,6 +7991,9 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       a: ansList.length ? ansList : [cleanDisp]
     };
     const updated = db.updateSiteSettings({ quiz_custom_questions: [newItem, ...existing] });
+    for (const [, bot] of roomQuizBots.entries()) {
+      if (bot && bot.active) syncQuizBotQuestionQueue(bot, getEffectiveQuizBank());
+    }
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إضافة سؤال لبنك المسابقات', details: cleanQ.slice(0, 60) });
     await db.flushWrites();
     return { status: 200, data: { ok: true, question: newItem, questions: updated.quiz_custom_questions } };
@@ -7808,6 +8016,9 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       a: ansList.length ? ansList : [cleanDisp]
     };
     const updated = db.updateSiteSettings({ quiz_custom_questions: curList });
+    for (const [, bot] of roomQuizBots.entries()) {
+      if (bot && bot.active) syncQuizBotQuestionQueue(bot, getEffectiveQuizBank());
+    }
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تعديل سؤال في المسابقات', details: cleanQ.slice(0, 60) });
     await db.flushWrites();
     return { status: 200, data: { ok: true, questions: updated.quiz_custom_questions } };
@@ -7817,6 +8028,9 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     const curList = Array.isArray(db.getSiteSettings().quiz_custom_questions) ? [...db.getSiteSettings().quiz_custom_questions] : [];
     const nextList = curList.filter((item) => item.id !== String(questionId || ''));
     const updated = db.updateSiteSettings({ quiz_custom_questions: nextList });
+    for (const [, bot] of roomQuizBots.entries()) {
+      if (bot && bot.active) syncQuizBotQuestionQueue(bot, getEffectiveQuizBank());
+    }
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'حذف سؤال من المسابقات', details: String(questionId || '') });
     await db.flushWrites();
     return { status: 200, data: { ok: true, questions: updated.quiz_custom_questions } };
@@ -11300,17 +11514,14 @@ async function start() {
       io.emit('ranks', ranks || db.getAllRanks());
     },
     onSettingsChanged(settings) {
+      reconcileQuizBotWithSettings(settings);
       if (!io) return;
       io.emit('settings', db.getPublicSiteSettings(settings));
     }
   });
 
-  // Clear stale quiz_bot_active flags on rooms after fresh server boot; active quiz room wakes cleanly on join
-  for (const rm of db.getAllRooms()) {
-    if (rm && rm.quiz_bot_active) {
-      db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
-    }
-  }
+  // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
+  restoreQuizBotOnStartup();
 
   // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
   startVirtualMembersLoop();

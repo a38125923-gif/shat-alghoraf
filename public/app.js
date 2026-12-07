@@ -859,7 +859,11 @@
       try {
         const a = new Audio();
         a.preload = 'auto';
+        a.playsInline = true;
+        a.setAttribute('playsinline', '');
+        a.muted = false;
         a.src = url;
+        if (typeof a.load === 'function') a.load();
         htmlAudioPool.set(url, a);
       } catch {
         // ignore HTMLAudioElement creation failure
@@ -1077,16 +1081,33 @@
       preloadCustomSoundUrl(customUrl);
       try {
         let aud = htmlAudioPool.get(customUrl);
-        if (!aud) {
+        if (!aud || aud.error) {
           aud = new Audio(customUrl);
           aud.preload = 'auto';
+          aud.playsInline = true;
+          aud.setAttribute('playsinline', '');
+          aud.muted = false;
           htmlAudioPool.set(customUrl, aud);
         }
         aud.volume = gainScalar;
-        try { aud.currentTime = 0; } catch {}
+        if (aud.readyState >= 1) {
+          try { aud.currentTime = 0; } catch {}
+        }
         const pr = aud.play();
         if (pr && typeof pr.catch === 'function') {
-          pr.catch(() => playSynthNotificationTone(kind, volLevel));
+          pr.catch(() => {
+            try {
+              const freshAud = new Audio(customUrl);
+              freshAud.playsInline = true;
+              freshAud.volume = gainScalar;
+              const pr2 = freshAud.play();
+              if (pr2 && typeof pr2.catch === 'function') {
+                pr2.catch(() => playSynthNotificationTone(kind, volLevel));
+              }
+            } catch {
+              playSynthNotificationTone(kind, volLevel);
+            }
+          });
         }
         return;
       } catch {
