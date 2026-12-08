@@ -1,10 +1,13 @@
 (function (global) {
   'use strict';
 
+  const MAX_ORIGINAL_IMAGE_BYTES = 8 * 1024 * 1024;
   const MAX_GIF_BYTES = Math.round(2.5 * 1024 * 1024);
   const MAX_EMOJI_GIF_BYTES = 4 * 1024 * 1024;
   const MAX_FRAME_GIF_BYTES = 5 * 1024 * 1024;
-  const MAX_STATIC_BYTES = 300 * 1024;
+  const MAX_STATIC_BYTES = 100 * 1024;
+  const MAX_LOGO_BYTES = 220 * 1024;
+  const DEFAULT_COMPRESS_QUALITY = 0.75;
 
   function isSvgFile(file) {
     if (!file) return false;
@@ -34,12 +37,17 @@
     return false;
   }
 
-  function isApngHeaderBytes(bytes) {
-    if (!bytes || bytes.length < 24) return false;
-    const isPng =
+  function isPngBytes(bytes) {
+    return Boolean(
+      bytes &&
+      bytes.length >= 8 &&
       bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
-      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
-    if (!isPng) return false;
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    );
+  }
+
+  function isApngHeaderBytes(bytes) {
+    if (!bytes || bytes.length < 24 || !isPngBytes(bytes)) return false;
     let offset = 8;
     while (offset + 8 <= bytes.length) {
       const len =
@@ -57,9 +65,17 @@
     return hasAsciiFourCC(bytes, 'acTL', 8);
   }
 
+  function isWebpBytes(bytes) {
+    return Boolean(
+      bytes &&
+      bytes.length >= 12 &&
+      readAscii(bytes, 0, 4) === 'RIFF' &&
+      readAscii(bytes, 8, 4) === 'WEBP'
+    );
+  }
+
   function isAnimatedWebpBytes(bytes) {
-    if (!bytes || bytes.length < 21) return false;
-    if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') return false;
+    if (!bytes || bytes.length < 21 || !isWebpBytes(bytes)) return false;
     let offset = 12;
     while (offset + 8 <= bytes.length) {
       const chunkId = readAscii(bytes, offset, 4);
@@ -82,10 +98,15 @@
     return hasAsciiFourCC(bytes, 'ANIM', 12) || hasAsciiFourCC(bytes, 'ANMF', 12);
   }
 
-  async function detectAnimatedImageInfo(file) {
+  async function detectMediaSignatureInfo(file) {
     if (!file) return null;
     const t = String(file.type || '').toLowerCase().split(';')[0].trim();
     const name = String(file.name || '');
+
+    if (isSvgFile(file)) {
+      return { isAnimated: false, isGif: false, isWebp: false, isSvg: true, mimeType: 'image/svg+xml', ext: 'svg' };
+    }
+
     try {
       if (typeof file.slice === 'function') {
         const probeSize = Math.min(Number(file.size) || 524288, 524288);
@@ -94,33 +115,49 @@
         if (bytes.length >= 6) {
           const sig = readAscii(bytes, 0, 6);
           if (sig === 'GIF87a' || sig === 'GIF89a') {
-            return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+            return { isAnimated: true, isGif: true, isWebp: false, isSvg: false, mimeType: 'image/gif', ext: 'gif' };
           }
         }
-        if (isAnimatedWebpBytes(bytes)) {
-          return { isAnimated: true, mimeType: 'image/webp', ext: 'webp' };
+        if (isWebpBytes(bytes)) {
+          const animWebp = isAnimatedWebpBytes(bytes);
+          return { isAnimated: animWebp, isGif: animWebp, isWebp: true, isSvg: false, mimeType: 'image/webp', ext: 'webp' };
         }
         if (isApngHeaderBytes(bytes)) {
-          return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+          return { isAnimated: true, isGif: true, isWebp: false, isSvg: false, mimeType: 'image/png', ext: 'png' };
         }
-        if (t === 'image/gif') {
-          return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+        if (isPngBytes(bytes)) {
+          return { isAnimated: false, isGif: false, isWebp: false, isSvg: false, mimeType: 'image/png', ext: 'png' };
         }
-        if (t === 'image/apng') {
-          return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+        if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+          return { isAnimated: false, isGif: false, isWebp: false, isSvg: false, mimeType: 'image/jpeg', ext: 'jpg' };
         }
-        return null;
       }
     } catch {
       // ignore signature probe failure
     }
+
     if (t === 'image/gif' || /\.gif$/i.test(name)) {
-      return { isAnimated: true, mimeType: 'image/gif', ext: 'gif' };
+      return { isAnimated: true, isGif: true, isWebp: false, isSvg: false, mimeType: 'image/gif', ext: 'gif' };
+    }
+    if (t === 'image/webp' || /\.webp$/i.test(name)) {
+      return { isAnimated: false, isGif: false, isWebp: true, isSvg: false, mimeType: 'image/webp', ext: 'webp' };
     }
     if (t === 'image/apng' || /\.apng$/i.test(name)) {
-      return { isAnimated: true, mimeType: 'image/png', ext: 'png' };
+      return { isAnimated: true, isGif: true, isWebp: false, isSvg: false, mimeType: 'image/png', ext: 'png' };
+    }
+    if (t === 'image/png' || /\.png$/i.test(name)) {
+      return { isAnimated: false, isGif: false, isWebp: false, isSvg: false, mimeType: 'image/png', ext: 'png' };
+    }
+    if (t === 'image/jpeg' || t === 'image/jpg' || /\.(jpe?g)$/i.test(name)) {
+      return { isAnimated: false, isGif: false, isWebp: false, isSvg: false, mimeType: 'image/jpeg', ext: 'jpg' };
     }
     return null;
+  }
+
+  async function detectAnimatedImageInfo(file) {
+    const info = await detectMediaSignatureInfo(file);
+    if (!info || !info.isAnimated) return null;
+    return info;
   }
 
   async function isGifFile(file) {
@@ -263,62 +300,7 @@
     return false;
   }
 
-  function knockoutOpaqueWhiteFrameBackground(ctx, size) {
-    const imgData = ctx.getImageData(0, 0, size, size);
-    const d = imgData.data;
-    if (hasAnyTransparentPixels(d)) return;
-
-    const isNearWhite = (idx) =>
-      d[idx] >= 242 && d[idx + 1] >= 242 && d[idx + 2] >= 242 && d[idx + 3] >= 240;
-
-    const total = size * size;
-    const visited = new Uint8Array(total);
-    const queue = new Int32Array(total);
-    let head = 0;
-    let tail = 0;
-
-    const trySeed = (x, y) => {
-      if (x < 0 || y < 0 || x >= size || y >= size) return;
-      const p = y * size + x;
-      if (visited[p]) return;
-      if (isNearWhite(p * 4)) {
-        visited[p] = 1;
-        queue[tail++] = p;
-      }
-    };
-
-    // Seed from outer edges and center circle (so avatar center isn't blocked if JPEG had white center)
-    for (let i = 0; i < size; i += 1) {
-      trySeed(i, 0);
-      trySeed(i, size - 1);
-      trySeed(0, i);
-      trySeed(size - 1, i);
-    }
-    const mid = Math.floor(size / 2);
-    for (let dy = -6; dy <= 6; dy += 2) {
-      for (let dx = -6; dx <= 6; dx += 2) {
-        trySeed(mid + dx, mid + dy);
-      }
-    }
-
-    if (tail === 0) return;
-
-    while (head < tail) {
-      const p = queue[head++];
-      const idx = p * 4;
-      d[idx + 3] = 0;
-      const x = p % size;
-      const y = (p - x) / size;
-
-      if (x > 0) trySeed(x - 1, y);
-      if (x + 1 < size) trySeed(x + 1, y);
-      if (y > 0) trySeed(x, y - 1);
-      if (y + 1 < size) trySeed(x, y + 1);
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }
-
-  async function renderFixedSquarePng(decoded, squareSize, options = {}) {
+  async function renderFixedSquarePng(decoded, squareSize) {
     const canvas = document.createElement('canvas');
     canvas.width = squareSize;
     canvas.height = squareSize;
@@ -338,10 +320,6 @@
       const dy = Math.floor((squareSize - drawH) / 2);
       ctx.drawImage(decoded.source, dx, dy, drawW, drawH);
 
-      if (options.knockoutWhiteFrame) {
-        knockoutOpaqueWhiteFrameBackground(ctx, squareSize);
-      }
-
       const blob = await canvasToBlobAsync(canvas, 'image/png', 0.92);
       return {
         blob,
@@ -355,11 +333,57 @@
     }
   }
 
+  async function renderTransparentLogoPng(decoded, opts = {}) {
+    const maxWidth = Number(opts.maxWidth) || 512;
+    const maxHeight = Number(opts.maxHeight) || 512;
+    const maxBytes = Number(opts.maxBytes) || MAX_LOGO_BYTES;
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      releaseCanvas(canvas);
+      throw new Error('المتصفح لا يدعم معالجة الصور.');
+    }
+    try {
+      const scaleFactors = [1, 0.8, 0.65, 0.5, 0.38];
+      let best = null;
+      for (const factor of scaleFactors) {
+        const capW = Math.max(96, Math.round(maxWidth * factor));
+        const capH = Math.max(96, Math.round(maxHeight * factor));
+        const scale = Math.min(1, capW / decoded.width, capH / decoded.height);
+        const w = Math.max(1, Math.round(decoded.width * scale));
+        const h = Math.max(1, Math.round(decoded.height * scale));
+        canvas.width = w;
+        canvas.height = h;
+        ctx.clearRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(decoded.source, 0, 0, w, h);
+
+        const pngBlob = await canvasToBlobAsync(canvas, 'image/png', 0.92);
+        if (!best || pngBlob.size < best.blob.size) {
+          best = { blob: pngBlob, mimeType: 'image/png', ext: 'png', width: w, height: h };
+        }
+        if (pngBlob.size <= maxBytes) {
+          return { blob: pngBlob, mimeType: 'image/png', ext: 'png', width: w, height: h };
+        }
+      }
+      if (best) return best;
+      throw new Error('تعذر تجهيز شعار الموقع بصيغة PNG.');
+    } finally {
+      releaseCanvas(canvas);
+    }
+  }
+
   async function renderCompressedProportional(decoded, opts = {}) {
-    const maxWidth = Number(opts.maxWidth) || 800;
-    const maxHeight = Number(opts.maxHeight) || 800;
+    if (opts.allowJpegFallback === false) {
+      return renderTransparentLogoPng(decoded, opts);
+    }
+
+    const maxWidth = Number(opts.maxWidth) || 600;
+    const maxHeight = Number(opts.maxHeight) || 600;
     const maxBytes = Number(opts.maxBytes) || MAX_STATIC_BYTES;
-    const preserveAlphaIfPngFits = Boolean(opts.preserveAlpha);
+    const baseQuality = Number(opts.quality) || DEFAULT_COMPRESS_QUALITY;
 
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -369,29 +393,74 @@
     }
 
     try {
-      if (preserveAlphaIfPngFits) {
-        const alphaScale = Math.min(1, maxWidth / decoded.width, maxHeight / decoded.height);
-        const aw = Math.max(1, Math.round(decoded.width * alphaScale));
-        const ah = Math.max(1, Math.round(decoded.height * alphaScale));
-        canvas.width = aw;
-        canvas.height = ah;
-        ctx.clearRect(0, 0, aw, ah);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(decoded.source, 0, 0, aw, ah);
-        const checkData = ctx.getImageData(0, 0, aw, ah).data;
-        if (hasAnyTransparentPixels(checkData)) {
-          const pngBlob = await canvasToBlobAsync(canvas, 'image/png', 0.92);
-          if (pngBlob.size <= maxBytes) {
-            return { blob: pngBlob, mimeType: 'image/png', ext: 'png', width: aw, height: ah };
-          }
-        }
+      const initScale = Math.min(1, maxWidth / decoded.width, maxHeight / decoded.height);
+      const initW = Math.max(1, Math.round(decoded.width * initScale));
+      const initH = Math.max(1, Math.round(decoded.height * initScale));
+      canvas.width = initW;
+      canvas.height = initH;
+      ctx.clearRect(0, 0, initW, initH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(decoded.source, 0, 0, initW, initH);
+
+      let sourceHasAlpha = false;
+      try {
+        const checkData = ctx.getImageData(0, 0, initW, initH).data;
+        sourceHasAlpha = hasAnyTransparentPixels(checkData);
+      } catch {
+        sourceHasAlpha = false;
       }
 
-      const scaleFactors = [1, 0.82, 0.65, 0.5];
-      const qualities = [0.86, 0.76, 0.66, 0.56, 0.45];
-      let best = null;
+      const scaleFactors = [1, 0.85, 0.7, 0.55];
+      const qualities = [baseQuality, 0.65, 0.55, 0.45];
 
+      if (sourceHasAlpha) {
+        let bestAlpha = null;
+        for (const factor of scaleFactors) {
+          const capW = Math.max(120, Math.round(maxWidth * factor));
+          const capH = Math.max(120, Math.round(maxHeight * factor));
+          const scale = Math.min(1, capW / decoded.width, capH / decoded.height);
+          const w = Math.max(1, Math.round(decoded.width * scale));
+          const h = Math.max(1, Math.round(decoded.height * scale));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.clearRect(0, 0, w, h);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(decoded.source, 0, 0, w, h);
+
+          for (const q of qualities) {
+            try {
+              const webpBlob = await canvasToBlobAsync(canvas, 'image/webp', q);
+              if (webpBlob && String(webpBlob.type || '').toLowerCase() === 'image/webp') {
+                if (!bestAlpha || webpBlob.size < bestAlpha.blob.size) {
+                  bestAlpha = { blob: webpBlob, mimeType: 'image/webp', ext: 'webp', width: w, height: h };
+                }
+                if (webpBlob.size <= maxBytes) {
+                  return { blob: webpBlob, mimeType: 'image/webp', ext: 'webp', width: w, height: h };
+                }
+              }
+            } catch {
+              // ignore WebP unsupported
+            }
+          }
+
+          try {
+            const pngBlob = await canvasToBlobAsync(canvas, 'image/png', 0.9);
+            if (!bestAlpha || pngBlob.size < bestAlpha.blob.size) {
+              bestAlpha = { blob: pngBlob, mimeType: 'image/png', ext: 'png', width: w, height: h };
+            }
+            if (pngBlob.size <= maxBytes) {
+              return { blob: pngBlob, mimeType: 'image/png', ext: 'png', width: w, height: h };
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (bestAlpha) return bestAlpha;
+      }
+
+      let best = null;
       for (const factor of scaleFactors) {
         const capW = Math.max(120, Math.round(maxWidth * factor));
         const capH = Math.max(120, Math.round(maxHeight * factor));
@@ -425,77 +494,95 @@
 
   const PRESETS = {
     rank_icon: { kind: 'square_png', size: 64 },
-    emoji: { kind: 'square_png', size: 64 },
-    frame: { kind: 'square_png', size: 250, knockoutWhiteFrame: true },
-    wallpaper: { kind: 'proportional', maxWidth: 800, maxHeight: 1100, maxBytes: MAX_STATIC_BYTES },
-    cover: { kind: 'proportional', maxWidth: 800, maxHeight: 600, maxBytes: MAX_STATIC_BYTES },
-    avatar: { kind: 'proportional', maxWidth: 400, maxHeight: 400, maxBytes: MAX_STATIC_BYTES },
-    bot_avatar: { kind: 'proportional', maxWidth: 400, maxHeight: 400, maxBytes: MAX_STATIC_BYTES },
-    logo: { kind: 'proportional', maxWidth: 320, maxHeight: 320, maxBytes: MAX_STATIC_BYTES, preserveAlpha: true },
-    chat_image: { kind: 'proportional', maxWidth: 900, maxHeight: 900, maxBytes: MAX_STATIC_BYTES },
-    news: { kind: 'proportional', maxWidth: 800, maxHeight: 800, maxBytes: MAX_STATIC_BYTES }
+    emoji: { kind: 'bypass', maxBytes: MAX_EMOJI_GIF_BYTES },
+    frame: { kind: 'bypass', maxBytes: MAX_FRAME_GIF_BYTES },
+    wallpaper: { kind: 'proportional', maxWidth: 800, maxHeight: 800, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY },
+    cover: { kind: 'proportional', maxWidth: 800, maxHeight: 800, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY },
+    avatar: { kind: 'proportional', maxWidth: 300, maxHeight: 300, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY },
+    bot_avatar: { kind: 'proportional', maxWidth: 300, maxHeight: 300, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY },
+    logo: { kind: 'proportional', maxWidth: 512, maxHeight: 512, maxBytes: MAX_LOGO_BYTES, preserveAlpha: true, allowJpegFallback: false },
+    chat_image: { kind: 'proportional', maxWidth: 600, maxHeight: 600, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY },
+    news: { kind: 'proportional', maxWidth: 600, maxHeight: 600, maxBytes: MAX_STATIC_BYTES, quality: DEFAULT_COMPRESS_QUALITY }
   };
+
+  function buildPassthroughResult(file, mediaInfo) {
+    const rawType = String(file.type || '').toLowerCase().split(';')[0].trim();
+    const rawName = String(file.name || '').trim();
+    const targetMime = mediaInfo?.mimeType || rawType || 'image/png';
+    const targetExt = mediaInfo?.ext || (targetMime === 'image/webp' ? 'webp' : (targetMime === 'image/gif' ? 'gif' : 'png'));
+    const expectedExtRe = new RegExp(`\\.${targetExt}$`, 'i');
+    const needsTypeOrNameFix = Boolean(
+      mediaInfo?.mimeType && (rawType !== mediaInfo.mimeType || !rawName || !expectedExtRe.test(rawName))
+    );
+    const outFile = needsTypeOrNameFix
+      ? buildOutputFile(file, rawName || 'media', targetExt, targetMime)
+      : file;
+    return {
+      file: outFile,
+      blob: outFile,
+      fileName: outFile.name || rawName || `media.${targetExt}`,
+      mimeType: targetMime,
+      isGif: Boolean(mediaInfo?.isAnimated),
+      isAnimated: Boolean(mediaInfo?.isAnimated),
+      isWebp: Boolean(mediaInfo?.isWebp),
+      bypassed: true,
+      width: 0,
+      height: 0,
+      sizeBytes: outFile.size || file.size || 0
+    };
+  }
 
   async function processImage(file, presetName = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار أي ملف.');
-    if (presetName === 'frame' && (file.size || 0) > MAX_FRAME_GIF_BYTES) {
-      throw new Error('حجم الإطار يجب ألا يتجاوز 5 ميجابايت.');
-    }
-    const animatedInfo = await detectAnimatedImageInfo(file);
-    if (animatedInfo) {
-      const gifLimit = presetName === 'frame'
-        ? MAX_FRAME_GIF_BYTES
-        : (presetName === 'emoji' ? MAX_EMOJI_GIF_BYTES : MAX_GIF_BYTES);
-      if (file.size > gifLimit) {
-        throw new Error(
-          presetName === 'frame'
-            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 5 ميجابايت.'
-            : presetName === 'emoji'
-              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 4 ميجابايت.'
-              : 'حجم الصورة المتحركة يجب أن يكون أقل من 2.5 ميجابايت.'
-        );
-      }
-      const rawType = String(file.type || '').toLowerCase().split(';')[0].trim();
-      const rawName = String(file.name || '').trim();
-      const expectedExtRe = new RegExp(`\\.${animatedInfo.ext}$`, 'i');
-      const needsTypeOrNameFix =
-        rawType !== animatedInfo.mimeType || !rawName || !expectedExtRe.test(rawName);
-      const outFile = needsTypeOrNameFix
-        ? buildOutputFile(file, rawName || 'animated', animatedInfo.ext, animatedInfo.mimeType)
-        : file;
-      return {
-        file: outFile,
-        blob: outFile,
-        fileName: outFile.name || `animated.${animatedInfo.ext}`,
-        mimeType: animatedInfo.mimeType,
-        isGif: true,
-        isAnimated: true,
-        width: 0,
-        height: 0,
-        sizeBytes: outFile.size || file.size
-      };
-    }
-
-    if (isSvgFile(file) && (presetName === 'frame' || presetName === 'rank_icon' || presetName === 'emoji' || presetName === 'logo')) {
-      if (file.size <= MAX_STATIC_BYTES) {
-        return {
-          file,
-          blob: file,
-          fileName: file.name || 'graphic.svg',
-          mimeType: 'image/svg+xml',
-          isGif: false,
-          width: 0,
-          height: 0,
-          sizeBytes: file.size
-        };
-      }
+    const origBytes = Number(file.size) || 0;
+    if (origBytes > MAX_ORIGINAL_IMAGE_BYTES) {
+      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (8 ميجابايت). يرجى اختيار صورة أصغر.');
     }
 
     const spec = PRESETS[presetName] || PRESETS.chat_image;
-    const decoded = await decodeImage(file);
+    const mediaInfo = await detectMediaSignatureInfo(file);
+
+    // Strict exclusion: NEVER compress or re-encode GIF, WebP (animated or static), APNG, frames/wings, or owner emojis/stickers.
+    if (spec.kind === 'bypass') {
+      const cap = spec.maxBytes || MAX_FRAME_GIF_BYTES;
+      if (origBytes > cap) {
+        throw new Error(
+          presetName === 'frame'
+            ? 'حجم الإطار يجب ألا يتجاوز 5 ميجابايت.'
+            : 'حجم الفيس أو الملصق يجب ألا يتجاوز 4 ميجابايت.'
+        );
+      }
+      return buildPassthroughResult(file, mediaInfo);
+    }
+
+    if (mediaInfo && (mediaInfo.isAnimated || mediaInfo.isGif)) {
+      if (origBytes > MAX_GIF_BYTES) {
+        throw new Error('حجم الصورة المتحركة يجب أن يكون أقل من 2.5 ميجابايت.');
+      }
+      return buildPassthroughResult(file, mediaInfo);
+    }
+
+    if (mediaInfo && mediaInfo.isWebp) {
+      return buildPassthroughResult(file, mediaInfo);
+    }
+
+    if (mediaInfo && mediaInfo.isSvg && (presetName === 'rank_icon' || presetName === 'logo')) {
+      if (origBytes <= MAX_LOGO_BYTES) {
+        return buildPassthroughResult(file, mediaInfo);
+      }
+    }
+
+    let decoded = null;
     try {
+      decoded = await decodeImage(file);
+
+      // Preserve existing crisp transparent PNG logo without unnecessary re-encoding or JPEG conversion
+      if (presetName === 'logo' && mediaInfo?.mimeType === 'image/png' && decoded.width <= spec.maxWidth && decoded.height <= spec.maxHeight && origBytes <= spec.maxBytes) {
+        return buildPassthroughResult(file, mediaInfo);
+      }
+
       const rendered = spec.kind === 'square_png'
-        ? await renderFixedSquarePng(decoded, spec.size, { knockoutWhiteFrame: Boolean(spec.knockoutWhiteFrame) })
+        ? await renderFixedSquarePng(decoded, spec.size)
         : await renderCompressedProportional(decoded, spec);
 
       const outFile = buildOutputFile(rendered.blob, file.name, rendered.ext, rendered.mimeType);
@@ -505,20 +592,33 @@
         fileName: outFile.name || `upload.${rendered.ext}`,
         mimeType: rendered.mimeType,
         isGif: false,
+        isAnimated: false,
+        isWebp: rendered.mimeType === 'image/webp',
+        bypassed: false,
         width: rendered.width,
         height: rendered.height,
         sizeBytes: rendered.blob.size
       };
+    } catch (err) {
+      const msg = String(err?.message || '').trim();
+      throw new Error(msg || 'تعذر معالجة الصورة أو ضغطها في المتصفح.');
     } finally {
-      decoded.close();
+      if (decoded && typeof decoded.close === 'function') {
+        try { decoded.close(); } catch { /* ignore */ }
+      }
     }
   }
 
   global.AsilMediaResizer = {
+    MAX_ORIGINAL_IMAGE_BYTES,
     MAX_GIF_BYTES,
     MAX_EMOJI_GIF_BYTES,
     MAX_FRAME_GIF_BYTES,
     MAX_STATIC_BYTES,
+    MAX_LOGO_BYTES,
+    DEFAULT_COMPRESS_QUALITY,
+    PRESETS,
+    detectMediaSignatureInfo,
     detectAnimatedImageInfo,
     isGifFile,
     processImage,

@@ -491,11 +491,20 @@
 
     async function processAdminMediaFile(file, preset = 'chat_image') {
       if (!file) throw new Error('لم يتم اختيار صورة.');
+      if ((Number(file.size) || 0) > 8 * 1024 * 1024) {
+        throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (8 ميجابايت). يرجى اختيار صورة أصغر.');
+      }
       if (window.AsilMediaResizer?.processImage) {
         const res = await window.AsilMediaResizer.processImage(file, preset);
-        return { file: res.file || file, isGif: Boolean(res.isGif), isAnimated: Boolean(res.isAnimated || res.isGif), mimeType: res.mimeType || '' };
+        return {
+          file: res.file || file,
+          isGif: Boolean(res.isGif),
+          isAnimated: Boolean(res.isAnimated || res.isGif),
+          isWebp: Boolean(res.isWebp),
+          mimeType: res.mimeType || ''
+        };
       }
-      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
+      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|apng)$/i.test(file.name || '');
       const gifCap = preset === 'frame' ? 5 * 1024 * 1024 : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
       if (isGif && file.size > gifCap) {
         throw new Error(
@@ -506,7 +515,7 @@
               : 'حجم الصورة المتحركة يجب ألا يتجاوز 2.5 ميجابايت.'
         );
       }
-      return { file, isGif, isAnimated: isGif, mimeType: file.type || '' };
+      return { file, isGif, isAnimated: isGif, isWebp: /\.webp$/i.test(file.name || '') || String(file.type || '').toLowerCase() === 'image/webp', mimeType: file.type || '' };
     }
 
     function countryFlagEmoji(rawCountry) {

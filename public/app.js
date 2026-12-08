@@ -11097,11 +11097,14 @@
       return window.AsilMediaResizer.isGifFile(file);
     }
     if (!file) return false;
-    return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|webp|apng)$/i.test(file.name || '');
+    return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|apng)$/i.test(file.name || '');
   }
 
   async function processAppImageFile(file, preset = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار صورة.');
+    if ((Number(file.size) || 0) > 8 * 1024 * 1024) {
+      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (8 ميجابايت). يرجى اختيار صورة أصغر.');
+    }
     if (window.AsilMediaResizer?.processImage) {
       return window.AsilMediaResizer.processImage(file, preset);
     }
@@ -11115,7 +11118,7 @@
     if (isGif && file.size > gifCap) {
       throw new Error(
         preset === 'frame'
-          ? 'حجم إطار GIF المتحرك يجب ألا يتجاوز 5 ميجابايت.'
+          ? 'حجم الإطار المتحرك يجب ألا يتجاوز 5 ميجابايت.'
           : 'حجم الصورة المتحركة يجب ألا يتجاوز الحد المسموح.'
       );
     }
