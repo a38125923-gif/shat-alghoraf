@@ -11,8 +11,37 @@
   const USER_CACHE_KEY = 'arabic_chat_user_cache_v1';
   const MIRROR_CACHE_KEY = 'arabic_chat_mirror_v1';
   const SEEN_BROADCASTS_KEY = 'asil_seen_broadcasts_v1';
+  const SIMPLE_MODE_KEY = 'asil_simple_mode_v1';
+  const QUIZ_POINTS_VISIBLE_KEY = 'asil_show_quiz_points_v1';
+  const PRESENCE_STATUS_KEY = 'asil_presence_status_v1';
+  const CUSTOM_UI_CACHE_KEY = 'asil_ui_style_cache_v1';
   const PAGE_BOOT_TS = Date.now();
   const CLIENT_BUILD_VERSION = String(window.__APP_BUILD_VERSION__ || '').trim();
+
+  const UI_FONT_FAMILIES = [
+    { id: 'Cairo', label: 'Cairo' },
+    { id: 'Tajawal', label: 'Tajawal' },
+    { id: 'Amiri', label: 'Amiri' },
+    { id: 'Lemonada', label: 'Lemonada' },
+    { id: 'Kalam', label: 'Kalam' },
+    { id: 'Comfortaa', label: 'Comfortaa' },
+    { id: 'Orbitron', label: 'Orbitron' }
+  ];
+
+  const UI_WEIGHT_STYLES = [
+    { id: 'Normal', label: 'Normal (عادي)' },
+    { id: 'Bold', label: 'Bold (عريض)' },
+    { id: 'Heavy', label: 'Heavy (ثقيل جداً)' },
+    { id: 'Italic', label: 'Italic (مائل)' },
+    { id: 'BoldItalic', label: 'Bold italic (عريض مائل)' },
+    { id: 'HeavyItalic', label: 'Heavy italic (ثقيل مائل)' }
+  ];
+
+  const QUICK_STATUS_META = {
+    online: { key: 'online', label: 'متصل', dotClass: 'status-online' },
+    busy: { key: 'busy', label: 'مشغول', dotClass: 'status-busy' },
+    away: { key: 'away', label: 'خامل', dotClass: 'status-away' }
+  };
 
   // Strip temporary cache-bust query param cleanly without affecting deep-link params
   try {
@@ -628,6 +657,9 @@
     ytMicPaused: false,
     ytLocalClosedVideoId: '',
     lastRoyalEntranceShownAt: 0,
+    lastRankEntranceShownAt: 0,
+    lastDiceRollAt: 0,
+    diceCooldownTimer: null,
     quizBotState: { active: false, hintSent: false, enabledSetting: true },
     activeCustomizeTab: 'info',
     pendingAvatarDataUrl: undefined,
@@ -707,7 +739,15 @@
     replyTo: null,
     dismissedWelcomeBarKey: '',
     pendingResetMsgStyle: false,
-    customizeInitialMsgStyle: null
+    customizeInitialMsgStyle: null,
+    simpleMode: localStorage.getItem(SIMPLE_MODE_KEY) === '1',
+    showQuizPoints: localStorage.getItem(QUIZ_POINTS_VISIBLE_KEY) !== '0',
+    presenceStatus: ['online', 'busy', 'away'].includes(localStorage.getItem(PRESENCE_STATUS_KEY) || '')
+      ? localStorage.getItem(PRESENCE_STATUS_KEY)
+      : 'online',
+    cfpTarget: 'name',
+    cfpColorTab: 'color',
+    cfpDraft: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1973,8 +2013,9 @@
 
     // 2) Profile Dropdown Admin/Owner Items
     const profDrop = $('profileDropdown');
-    const dropLogout = $('dropLogoutBtn');
-    if (profDrop && dropLogout) {
+    const dropLogout = $('dropLeaveRoomBtn') || $('dropLogoutBtn');
+    const dropAnchorParent = dropLogout?.parentNode || profDrop;
+    if (profDrop && dropLogout && dropAnchorParent) {
       if (canStealth) {
         if (!$('dropStealthBtn')) {
           const btn = document.createElement('button');
@@ -1986,12 +2027,12 @@
             const next = !Boolean(state.user?.isStealth || state.user?.isHidden);
             await applyStealthState(next);
           });
-          profDrop.insertBefore(btn, dropLogout);
+          dropAnchorParent.insertBefore(btn, dropLogout);
         }
         const isCurrentlyStealth = Boolean(u.isStealth || u.isHidden);
         $('dropStealthBtn').innerHTML = isCurrentlyStealth
-          ? '<i class="fa-solid fa-eye"></i> إلغاء وضع التخفي'
-          : '<i class="fa-solid fa-user-secret"></i> تفعيل وضع التخفي';
+          ? '<span class="drop-item-main"><i class="fa-solid fa-eye" style="color:#0284c7;"></i><span>إلغاء وضع التخفي</span></span>'
+          : '<span class="drop-item-main"><i class="fa-solid fa-user-secret" style="color:#475569;"></i><span>تفعيل وضع التخفي</span></span>';
       } else {
         $('dropStealthBtn')?.remove();
       }
@@ -2002,12 +2043,12 @@
           btn.type = 'button';
           btn.id = 'dropOwnerSuiteBtn';
           btn.className = 'drop-item';
-          btn.innerHTML = '<i class="fa-solid fa-crown" style="color:#d97706"></i> جناح المالك الحصري';
+          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-crown" style="color:#d97706"></i><span>جناح المالك الحصري</span></span>';
           btn.addEventListener('click', () => {
             $('profileDropdown')?.classList.add('hidden');
             openAdminPanel('owner_suite');
           });
-          profDrop.insertBefore(btn, dropLogout);
+          dropAnchorParent.insertBefore(btn, dropLogout);
         }
       } else {
         $('dropOwnerSuiteBtn')?.remove();
@@ -2019,12 +2060,12 @@
           btn.type = 'button';
           btn.id = 'dropAdminBtn';
           btn.className = 'drop-item';
-          btn.innerHTML = '<i class="fa-solid fa-crown" style="color:#F59E0B"></i> مركز القيادة والإدارة';
+          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-crown" style="color:#F59E0B"></i><span>مركز القيادة والإدارة</span></span>';
           btn.addEventListener('click', () => {
             $('profileDropdown')?.classList.add('hidden');
             openAdminPanel('ranks_matrix');
           });
-          profDrop.insertBefore(btn, dropLogout);
+          dropAnchorParent.insertBefore(btn, dropLogout);
         }
       } else {
         $('dropAdminBtn')?.remove();
@@ -2032,21 +2073,21 @@
     }
 
     // 3) Profile Dropdown Admin Notice & Clear Room Actions
-    if (profDrop && dropLogout) {
+    if (profDrop && dropLogout && dropAnchorParent) {
       if (canNotice) {
         if (!$('dropAdminNoticeBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.id = 'dropAdminNoticeBtn';
           btn.className = 'drop-item';
-          btn.innerHTML = '<i class="fa-solid fa-bullhorn"></i> إرسال كإشعار إدارة';
+          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-bullhorn" style="color:#ea580c;"></i><span>إرسال كإشعار إدارة</span></span>';
           btn.addEventListener('click', () => {
             $('profileDropdown')?.classList.add('hidden');
             state.adminNoticeMode = true;
             $('adminNoticeModePill')?.classList.remove('hidden');
             $('messageInput')?.focus();
           });
-          profDrop.insertBefore(btn, dropLogout);
+          dropAnchorParent.insertBefore(btn, dropLogout);
         }
       } else {
         $('dropAdminNoticeBtn')?.remove();
@@ -2058,7 +2099,7 @@
           btn.type = 'button';
           btn.id = 'dropClearRoomBtn';
           btn.className = 'drop-item danger';
-          btn.innerHTML = '<i class="fa-solid fa-broom"></i> مسح رسائل الغرفة';
+          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-broom"></i><span>مسح رسائل الغرفة</span></span>';
           btn.addEventListener('click', async () => {
             $('profileDropdown')?.classList.add('hidden');
             if (!confirm('مسح جميع رسائل هذه الغرفة؟')) return;
@@ -2070,7 +2111,7 @@
               showToast(err.message, true);
             }
           });
-          profDrop.insertBefore(btn, dropLogout);
+          dropAnchorParent.insertBefore(btn, dropLogout);
         }
       } else {
         $('dropClearRoomBtn')?.remove();
@@ -2116,33 +2157,13 @@
       }
     }
 
-    // 5) Stealth Box inside Profile Customizer
-    const logoutWrap = $('custMoreLogoutWrap');
-    if (canStealth && logoutWrap?.parentNode) {
-      if (!$('custStealthCard')) {
-        const card = document.createElement('div');
-        card.id = 'custStealthCard';
-        card.className = 'stealth-box';
-        card.style.marginTop = '8px';
-        card.innerHTML = `
-          <div>
-            <strong><i class="fa-solid fa-user-secret"></i> وضع التخفي للإدارة والمالك</strong>
-            <p>إخفاء دخولك ومغادرتك واسمك من قوائم المتواجدين بالكامل.</p>
-          </div>
-          <label class="switch-label">
-            <input type="checkbox" id="custStealthToggle" />
-            <span>تفعيل التخفي</span>
-          </label>
-        `;
-        logoutWrap.parentNode.insertBefore(card, logoutWrap);
-        $('custStealthToggle')?.addEventListener('change', async () => {
-          const checked = Boolean($('custStealthToggle')?.checked);
-          await applyStealthState(checked);
-        });
-      }
-      if ($('custStealthToggle')) $('custStealthToggle').checked = Boolean(u.isStealth || u.isHidden);
-    } else {
-      $('custStealthCard')?.remove();
+    // 5) Conditional Admin Quick Tab inside Profile Customizer (strictly mod/owner)
+    const adminQuickTabBtn = $('custAdminQuickTabBtn');
+    if (adminQuickTabBtn) {
+      adminQuickTabBtn.classList.toggle('hidden', !(isOwner || hasPerm('access_panel')));
+    }
+    if ($('subStealthToggle')) {
+      $('subStealthToggle').checked = Boolean(u.isStealth || u.isHidden);
     }
 
     // 6) Admin Panel access lives in external authorized bundle (/admin-panel.js) or dedicated /admin dashboard.
@@ -2352,6 +2373,7 @@
 
   function patchUserInLists(userPatch) {
     if (!userPatch || !userPatch.key) return;
+    if (typeof cacheUserCustomUiStyles === 'function') cacheUserCustomUiStyles(userPatch);
     const mediaChanged = trackUserMediaUpdate(userPatch);
     const applyPatch = (arr) => {
       if (!Array.isArray(arr)) return;
@@ -2466,14 +2488,273 @@
     return `<span class="rank-badge rank-capsule ${meta.tierClass} ${styleClass}" style="background:${escapeHtml(r.bg_color)};color:${escapeHtml(r.text_color)}">${iconHtml}<span>${escapeHtml(r.label)}</span></span>`;
   }
 
+  const uiCustomStyleByKey = new Map();
+  try {
+    const rawCache = JSON.parse(localStorage.getItem(CUSTOM_UI_CACHE_KEY) || '{}');
+    if (rawCache && typeof rawCache === 'object') {
+      Object.entries(rawCache).forEach(([k, v]) => {
+        if (k && v && typeof v === 'object') uiCustomStyleByKey.set(String(k), v);
+      });
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  function persistUiCustomStyleCache() {
+    try {
+      const entries = Array.from(uiCustomStyleByKey.entries()).slice(-120);
+      localStorage.setItem(CUSTOM_UI_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  function cacheUserCustomUiStyles(userObj) {
+    if (!userObj) return;
+    const uKey = String(userObj.sender_key || userObj.key || '').trim();
+    if (!uKey) return;
+    const cf = userObj.customFields || userObj.custom_fields;
+    if (!cf || typeof cf !== 'object') return;
+    const picked = {};
+    [
+      'ui_name_font_family', 'ui_msg_font_family', 'ui_name_font_style',
+      'ui_msg_font_style', 'ui_msg_glow', 'ui_msg_bg', 'presence_status'
+    ].forEach((k) => {
+      if (cf[k] !== undefined) picked[k] = String(cf[k] || '').trim();
+    });
+    if (Object.keys(picked).length > 0) {
+      const prev = uiCustomStyleByKey.get(uKey) || {};
+      uiCustomStyleByKey.set(uKey, { ...prev, ...picked });
+      persistUiCustomStyleCache();
+    }
+  }
+
+  function getMergedUserCustomFields(userObj) {
+    if (!userObj || typeof userObj !== 'object') return {};
+    const uKey = String(userObj.sender_key || userObj.key || '').trim();
+    const out = {};
+    if (uKey && uiCustomStyleByKey.has(uKey)) {
+      Object.assign(out, uiCustomStyleByKey.get(uKey));
+    }
+    if (uKey) {
+      if (state.user?.key === uKey && state.user.customFields && typeof state.user.customFields === 'object') {
+        Object.assign(out, state.user.customFields);
+      } else {
+        const listHit = (state.roomUsers || []).find((x) => x?.key === uKey && x.customFields)
+          || (state.onlineUsers || []).find((x) => x?.key === uKey && x.customFields)
+          || (state.persistentMembers || []).find((x) => x?.key === uKey && x.customFields);
+        if (listHit?.customFields && typeof listHit.customFields === 'object') {
+          Object.assign(out, listHit.customFields);
+        }
+      }
+    }
+    const directCf = userObj.customFields || userObj.custom_fields;
+    if (directCf && typeof directCf === 'object') {
+      Object.assign(out, directCf);
+    }
+    return out;
+  }
+
+  const IGNORED_USERS_STORAGE_PREFIX = 'asil_ignored_users_v1:';
+  const LOGIN_AUTO_PREF_KEY = 'asil_auto_login_pref_v1';
+
+  function parsePrivacySettings(userObj = state.user) {
+    const cf = getMergedUserCustomFields(userObj);
+    const mask = String(cf.priv_mask || '1111111').padEnd(7, '1');
+    return {
+      age: mask[0] !== '0',
+      gender: mask[1] !== '0',
+      location: mask[2] !== '0',
+      friends: mask[3] !== '0',
+      gifts: mask[4] !== '0',
+      points: mask[5] !== '0',
+      pmRequests: mask[6] !== '0' && userObj?.allowPm !== false
+    };
+  }
+
+  function encodePrivacyMask(priv = {}) {
+    return [
+      priv.age !== false ? '1' : '0',
+      priv.gender !== false ? '1' : '0',
+      priv.location !== false ? '1' : '0',
+      priv.friends !== false ? '1' : '0',
+      priv.gifts !== false ? '1' : '0',
+      priv.points !== false ? '1' : '0',
+      priv.pmRequests !== false ? '1' : '0'
+    ].join('');
+  }
+
+  function parseRecordFlags(userObj = state.user) {
+    const cf = getMergedUserCustomFields(userObj);
+    const raw = String(cf.rec_flags || '11').padEnd(2, '1');
+    return {
+      recordVisits: raw[0] !== '0',
+      recordActivity: raw[1] !== '0'
+    };
+  }
+
+  function getIgnoredStorageKey() {
+    return `${IGNORED_USERS_STORAGE_PREFIX}${String(state.user?.key || 'anon')}`;
+  }
+
+  function getIgnoredUserKeys() {
+    const set = new Set();
+    const cf = state.user?.customFields && typeof state.user.customFields === 'object' ? state.user.customFields : {};
+    const remoteList = String(cf.ignored_keys || '').split(',').map((s) => s.trim()).filter(Boolean);
+    for (const k of remoteList) set.add(k);
+    try {
+      const localRaw = JSON.parse(localStorage.getItem(getIgnoredStorageKey()) || '[]');
+      if (Array.isArray(localRaw)) {
+        for (const k of localRaw) {
+          if (k) set.add(String(k).trim());
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return Array.from(set);
+  }
+
+  function isUserIgnored(targetKey) {
+    const k = String(targetKey || '').trim();
+    if (!k) return false;
+    if (state.user?.key && k === state.user.key) return false;
+    if (k.startsWith('system:') || k.startsWith('virtual:')) return false;
+    return getIgnoredUserKeys().includes(k);
+  }
+
+  async function setUserIgnored(targetKey, shouldIgnore) {
+    const k = String(targetKey || '').trim();
+    if (!k) return [];
+    const current = new Set(getIgnoredUserKeys());
+    if (shouldIgnore) current.add(k);
+    else current.delete(k);
+    const list = Array.from(current).slice(0, 12);
+    try {
+      localStorage.setItem(getIgnoredStorageKey(), JSON.stringify(list));
+    } catch {
+      // ignore
+    }
+    if (state.user && !state.user.isGuest) {
+      await commitUserCustomizationPatch({
+        customFields: { ignored_keys: list.join(',').slice(0, 175) }
+      }, { silentToast: true });
+    }
+    renderAllMessages({ preserveScrollIfReadingUp: true });
+    renderRoomUsers(true);
+    return list;
+  }
+
+  function parseColoredBorderConfig(userObj) {
+    if (!userObj || state.simpleMode) return null;
+    const cf = getMergedUserCustomFields(userObj);
+    const raw = String(cf.colored_border || '').trim();
+    if (!raw) return null;
+    const [hexRaw, styleRaw, widthRaw] = raw.split('|');
+    const color = /^#[0-9a-f]{6}$/i.test(String(hexRaw || '').trim()) ? String(hexRaw).trim() : '';
+    if (!color) return null;
+    const style = ['solid', 'double', 'dashed', 'glow'].includes(styleRaw) ? styleRaw : 'solid';
+    const width = Math.max(2, Math.min(5, Number(widthRaw) || 3));
+    return { color, style, width };
+  }
+
+  function getColoredBorderInlineStyle(userObj) {
+    const cfg = parseColoredBorderConfig(userObj);
+    if (!cfg) return '';
+    if (cfg.style === 'glow') {
+      return `border:${cfg.width}px solid ${cfg.color};box-shadow:0 0 10px ${cfg.color},0 0 18px ${cfg.color}88;`;
+    }
+    return `border:${cfg.width}px ${cfg.style} ${cfg.color};`;
+  }
+
+  function getProfileAccentColor(userObj) {
+    if (!userObj || state.simpleMode) return '';
+    const cf = getMergedUserCustomFields(userObj);
+    const raw = String(cf.profile_accent || '').trim();
+    return /^#[0-9a-f]{6}$/i.test(raw) ? raw : '';
+  }
+
+  async function commitUserCustomizationPatch(patchBody = {}, opts = {}) {
+    if (!state.user || state.user.isGuest) {
+      throw new Error('حفظ التعديلات متاح للأعضاء المسجلين فقط.');
+    }
+    const existingCf = (state.user.customFields && typeof state.user.customFields === 'object')
+      ? { ...state.user.customFields }
+      : {};
+    const nextCf = patchBody.customFields && typeof patchBody.customFields === 'object'
+      ? { ...existingCf, ...patchBody.customFields }
+      : existingCf;
+    const payload = {
+      ...patchBody,
+      customFields: nextCf
+    };
+    const res = await api('/api/profile/customize', { method: 'POST', body: payload });
+    if (res?.user) {
+      state.user = res.user;
+    } else {
+      state.user = { ...state.user, ...payload, customFields: nextCf };
+    }
+    cacheUserCustomUiStyles(state.user);
+    patchUserInLists(state.user);
+    persistSessionState(state.user, state.token, state.sessionId);
+    window.AsilRealtime?.updateUser?.(state.user);
+    syncLocalMirror();
+    renderUserIdentity();
+    renderRoomUsers();
+    renderAllMessages({ preserveScrollIfReadingUp: true });
+    if ($('customizeModal') && !$('customizeModal').classList.contains('hidden')) {
+      updateCustomizePreview();
+    }
+    if (!opts.silentToast) {
+      showToast(opts.toastMsg || 'تم حفظ التعديلات في Firebase بنجاح!');
+    }
+    return state.user;
+  }
+
+  function normalizeUiFontStyle(raw) {
+    const clean = String(raw || '').trim().replace(/\s+/g, '');
+    if (/^HeavyItalic$/i.test(clean)) return 'HeavyItalic';
+    if (/^Heavy$/i.test(clean)) return 'Heavy';
+    if (/^BoldItalic$/i.test(clean)) return 'BoldItalic';
+    if (/^Bold$/i.test(clean)) return 'Bold';
+    if (/^Italic$/i.test(clean)) return 'Italic';
+    return 'Normal';
+  }
+
+  function mapUiStyleToServer(raw) {
+    const norm = normalizeUiFontStyle(raw);
+    if (norm === 'Heavy') return 'Bold';
+    if (norm === 'HeavyItalic') return 'BoldItalic';
+    return norm;
+  }
+
+  function mapUiFontToServer(raw) {
+    const clean = String(raw || '').trim();
+    const serverFonts = [
+      'Lemonada', 'Cairo', 'Amiri', 'Aref Ruqaa', 'Reem Kufi',
+      'Tajawal', 'Lalezar', 'Changa', 'Marhey', 'Rakkas', 'Almarai'
+    ];
+    return serverFonts.includes(clean) ? clean : 'Cairo';
+  }
+
+  function getFontWeightItalicCss(styleVal) {
+    const norm = normalizeUiFontStyle(styleVal);
+    if (norm === 'Heavy') return { weight: '900', style: 'normal' };
+    if (norm === 'HeavyItalic') return { weight: '900', style: 'italic' };
+    if (norm === 'Bold') return { weight: '800', style: 'normal' };
+    if (norm === 'BoldItalic') return { weight: '800', style: 'italic' };
+    if (norm === 'Italic') return { weight: '600', style: 'italic' };
+    return { weight: '600', style: 'normal' };
+  }
+
   function resolveFontFamilyCss(ff) {
     const clean = String(ff || '').trim();
     const allowed = [
-      'Cairo', 'Tajawal', 'Amiri', 'Lemonada', 'Aref Ruqaa',
-      'Reem Kufi', 'Lalezar', 'Changa', 'Marhey', 'Rakkas', 'Almarai'
+      'Cairo', 'Tajawal', 'Amiri', 'Lemonada', 'Kalam', 'Comfortaa', 'Orbitron',
+      'Aref Ruqaa', 'Reem Kufi', 'Lalezar', 'Changa', 'Marhey', 'Rakkas', 'Almarai'
     ];
     if (!clean || clean === 'Normal' || !allowed.includes(clean)) return "'Cairo', 'Tajawal', sans-serif";
-    return `'${escapeHtml(clean)}', 'Cairo', sans-serif`;
+    return `'${escapeHtml(clean)}', 'Cairo', 'Tajawal', sans-serif`;
   }
 
   function canManageTargetUser(target) {
@@ -2554,8 +2835,9 @@
     const nameColor = userObj.name_color || userObj.nameColor || '#f8fafc';
     const nameBg = userObj.name_bg_color || userObj.nameBgColor || '';
     const neon = userObj.neon_color || userObj.neonColor || '';
-    const ff = userObj.font_family || userObj.fontFamily || 'Cairo';
-    const fs = userObj.name_font_style || userObj.nameFontStyle || userObj.font_style || userObj.fontStyle || 'Normal';
+    const mergedCf = getMergedUserCustomFields(userObj);
+    const ff = mergedCf.ui_name_font_family || userObj.name_font_family || userObj.nameFontFamily || userObj.font_family || userObj.fontFamily || 'Cairo';
+    const fs = normalizeUiFontStyle(mergedCf.ui_name_font_style || userObj.name_font_style || userObj.nameFontStyle || userObj.font_style || userObj.fontStyle || 'Normal');
     const nameFontSize = Math.max(13, Math.min(18, Number(userObj.name_font_size || userObj.nameFontSize) || 14));
     const nameStyleMode = ['solid', 'gradient', 'glow'].includes(String(userObj.name_style_mode || userObj.nameStyleMode || ''))
       ? String(userObj.name_style_mode || userObj.nameStyleMode)
@@ -2595,8 +2877,9 @@
       styles.push(`text-shadow:0 0 8px ${escapeHtml(glowHex)}, 0 0 16px ${escapeHtml(glowHex)}`);
     }
     styles.push(`font-family:${resolveFontFamilyCss(ff)}`);
-    if (fs === 'Bold' || fs === 'BoldItalic') styles.push('font-weight:800');
-    if (fs === 'Italic' || fs === 'BoldItalic') styles.push('font-style:italic');
+    const weightItalic = getFontWeightItalicCss(fs);
+    if (weightItalic.weight !== '600') styles.push(`font-weight:${weightItalic.weight}`);
+    if (weightItalic.style === 'italic') styles.push('font-style:italic');
     styles.push(`font-size:${nameFontSize}px`);
 
     const leftWing = wings ? '<span class="vip-wing">🪽</span>' : isExclusiveOwner ? '<span class="vip-wing">👑</span>' : '';
@@ -2680,7 +2963,11 @@
     const inner = avatarUrl
       ? `<img src="${escapeHtml(avatarUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(name)}" />`
       : `<span class="avatar-letter">${letter}</span>`;
-    return `<span class="avatar-wrap ${sizeClass} frame-${escapeHtml(frame)}"><span class="avatar-core-circle">${inner}</span>${frameOrnamentHtml(frame, isOwnerGalaxy)}</span>`;
+    const borderInline = getColoredBorderInlineStyle({
+      key: userObj.sender_key || userObj.key,
+      customFields: userObj.customFields || userObj.custom_fields
+    });
+    return `<span class="avatar-wrap ${sizeClass} frame-${escapeHtml(frame)}"><span class="avatar-core-circle"${borderInline ? ` style="${borderInline}"` : ''}>${inner}</span>${frameOrnamentHtml(frame, isOwnerGalaxy)}</span>`;
   }
 
   function formatTimeAgo(dateInput) {
@@ -3455,13 +3742,21 @@
     return Boolean(nightOn || r.bg_theme === 'royal_night' || r.wallpaper_url || r.bg_custom);
   }
 
+  function isRankedRoyaltyRole(roleKey) {
+    const clean = String(roleKey || '').trim().toLowerCase();
+    if (!clean || clean === 'guest' || clean === 'member') return false;
+    if (clean === 'site_owner') return true;
+    const rk = getRank(clean);
+    return Number(rk?.power || 0) >= 3 || clean.includes('vip') || clean.includes('admin') || clean.includes('owner');
+  }
+
   function showCinematicEntrance(userObj) {
     if (!userObj || Number(state.settings?.fx_cinematic_entrance ?? 1) === 0) return;
     const host = $('cinematicEntranceHost');
     if (!host) return;
     const isOwnerTarget = isExclusiveOwnerObj(userObj);
     const rk = getRank(userObj.role || 'member');
-    const isVipOrHigh = isOwnerTarget || Number(rk?.power || 0) >= 7 || String(rk?.key || '').toLowerCase().includes('vip');
+    const isVipOrHigh = isOwnerTarget || isRankedRoyaltyRole(userObj.role);
     if (!isVipOrHigh) return;
 
     if (state.cinematicTimer) {
@@ -3471,8 +3766,14 @@
     host.innerHTML = '';
 
     const card = document.createElement('div');
+    const accentHex = /^#[0-9a-fA-F]{3,8}$/.test(String(rk?.bg_color || '').trim()) ? rk.bg_color.trim() : '#38bdf8';
     card.className = `cinematic-entrance-card ${isOwnerTarget ? 'is-owner' : 'is-vip'}`;
-    const titleLabel = isOwnerTarget ? 'مؤسس ومالك الشات • دخول ملكي' : `${rk?.label || 'كبار الشخصيات'} • تشريف خاص`;
+    if (!isOwnerTarget) {
+      card.style.setProperty('--royal-rank-accent', accentHex);
+    }
+    const titleLabel = isOwnerTarget
+      ? 'مؤسس ومالك الشات • دخول ملكي'
+      : `دخول ملكي • ${rk?.label || 'عضو مميز'}`;
     card.innerHTML = `
       <span class="cinematic-gold-dust" aria-hidden="true"></span>
       <div class="cinematic-avatar-box">${formatAvatarHTML(userObj, 'lg')}</div>
@@ -3488,7 +3789,7 @@
       setTimeout(() => {
         if (card.parentNode === host) card.remove();
       }, 320);
-    }, 1700);
+    }, 1900);
   }
 
   let _lastTypingBarSig = '';
@@ -3696,10 +3997,272 @@
     updateNewsAndWallRedDots();
   }
 
+  function applyPresenceStatusUi(statusKey = state.presenceStatus) {
+    const clean = QUICK_STATUS_META[statusKey] ? statusKey : 'online';
+    state.presenceStatus = clean;
+    try {
+      localStorage.setItem(PRESENCE_STATUS_KEY, clean);
+    } catch {
+      // ignore
+    }
+    const dot = document.querySelector('#profileMenuBtn .online-dot');
+    if (dot) {
+      dot.classList.remove('status-online', 'status-busy', 'status-away');
+      dot.classList.add(QUICK_STATUS_META[clean].dotClass);
+      dot.title = `الحالة: ${QUICK_STATUS_META[clean].label}`;
+    }
+    $('dropStatusPillsRow')?.querySelectorAll('.drop-status-pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.presence === clean);
+    });
+    const quickBtn = $('dropQuickStatusToggleBtn');
+    if (quickBtn) {
+      const colorMap = { online: '#22c55e', busy: '#ef4444', away: '#f59e0b' };
+      quickBtn.title = `الحالة الحالية: ${QUICK_STATUS_META[clean].label}`;
+      quickBtn.innerHTML = `<i class="fa-solid fa-circle" style="font-size:11px;color:${colorMap[clean] || '#22c55e'};"></i>`;
+    }
+  }
+
+  function applySimpleModeUi(enabled) {
+    const on = Boolean(enabled);
+    state.simpleMode = on;
+    try {
+      localStorage.setItem(SIMPLE_MODE_KEY, on ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    document.body.classList.toggle('simple-lite-mode', on);
+    const badge = $('dropSimpleModeBadge');
+    if (badge) {
+      badge.textContent = on ? 'مفعّل' : 'متوقف';
+      badge.classList.toggle('is-on', on);
+    }
+  }
+
+  function applyQuizPointsPrefUi(enabled) {
+    const show = Boolean(enabled);
+    state.showQuizPoints = show;
+    try {
+      localStorage.setItem(QUIZ_POINTS_VISIBLE_KEY, show ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    document.body.classList.toggle('hide-quiz-points-ui', !show);
+    const badge = $('dropQuizPointsBadge');
+    if (badge) {
+      badge.textContent = show ? 'ظاهرة' : 'مخفية';
+      badge.classList.toggle('is-on', show);
+    }
+  }
+
+  async function saveCustomPrefFieldToFirebase(patchFields) {
+    if (!state.user || state.user.isGuest || !state.token) return;
+    const prevCf = (state.user.customFields && typeof state.user.customFields === 'object') ? state.user.customFields : {};
+    const nextCf = { ...prevCf, ...patchFields };
+    state.user = { ...state.user, customFields: nextCf };
+    cacheUserCustomUiStyles(state.user);
+    persistSessionState(state.user, state.token, state.sessionId);
+    try {
+      const res = await api('/api/profile/customize', {
+        method: 'POST',
+        body: { customFields: nextCf }
+      });
+      if (res?.user) {
+        state.user = res.user;
+        cacheUserCustomUiStyles(state.user);
+        patchUserInLists(state.user);
+        persistSessionState(state.user, state.token, state.sessionId);
+      }
+    } catch {
+      // keep local preference applied without disrupting UX
+    }
+  }
+
+  async function setQuickPresenceStatus(statusKey) {
+    const clean = QUICK_STATUS_META[statusKey] ? statusKey : 'online';
+    applyPresenceStatusUi(clean);
+    showToast(`تم تغيير حالتك إلى: ${QUICK_STATUS_META[clean].label}`);
+    await saveCustomPrefFieldToFirebase({ presence_status: clean });
+  }
+
+  async function toggleSimpleModePreference() {
+    const next = !Boolean(state.simpleMode);
+    applySimpleModeUi(next);
+    showToast(next
+      ? 'تم تفعيل الوضع البسيط لتسريع التصفح (بياناتك وزخارفك محفوظة).'
+      : 'تم إيقاف الوضع البسيط واستعادة المؤثرات.');
+    await saveCustomPrefFieldToFirebase({ simple_mode: next ? '1' : '0' });
+  }
+
+  async function toggleQuizPointsPreference() {
+    const next = !Boolean(state.showQuizPoints);
+    applyQuizPointsPrefUi(next);
+    showToast(next ? 'تم إظهار شريط نقاط المسابقة.' : 'تم إخفاء شريط نقاط المسابقة على جهازك.');
+    await saveCustomPrefFieldToFirebase({ show_quiz_points: next ? '1' : '0' });
+  }
+
+  function openLevelInfoModal() {
+    const u = state.user;
+    if (!u) return;
+    const sortedRanks = [...(state.ranks || [])]
+      .filter((r) => r && r.key !== 'guest')
+      .sort((a, b) => (Number(a.power) || 0) - (Number(b.power) || 0));
+    const curRank = getRank(u.role);
+    const curPower = Number(curRank?.power) || 1;
+    const myLvl = Math.max(1, Number(u.level) || curPower || 1);
+    const actPts = Math.max(0, Number(u.activityPoints) || 0);
+    const curIdx = sortedRanks.findIndex((r) => r.key === u.role);
+    const nextRank = curIdx >= 0 && curIdx + 1 < sortedRanks.length ? sortedRanks[curIdx + 1] : null;
+    const prevMin = Math.max(0, Number(curRank?.min_activity_points || (curIdx > 0 ? curIdx * 250 : 0)));
+    const nextMin = nextRank
+      ? Math.max(prevMin + 100, Number(nextRank.min_activity_points || (curIdx + 1) * 350))
+      : Math.max(actPts, 100);
+    const pct = nextRank
+      ? Math.max(4, Math.min(100, Math.round(((actPts - prevMin) / Math.max(1, nextMin - prevMin)) * 100)))
+      : 100;
+
+    $('socialModalTitle').textContent = '📊 معلومات المستوى والرتبة';
+    $('socialModalBody').innerHTML = `
+      <div class="admin-list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>${roleBadgeHTML(u.role)}</div>
+          <span class="lvl-pill-mini">المستوى ${myLvl}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700;">
+          <span>نقاط التفاعل الحالية: <strong style="color:#f59e0b;">${actPts}</strong></span>
+          <span>${nextRank ? `الرتبة التالية: ${escapeHtml(nextRank.label)} (${nextMin} نقطة)` : 'أعلى رتبة متاحة 👑'}</span>
+        </div>
+        <div class="level-progress-track">
+          <div class="level-progress-fill" style="width:${pct}%;"></div>
+        </div>
+        <div class="muted" style="font-size:12px;">نسبة التقدم: ${pct}% • تزداد نقاطك بالمشاركة في الغرف والتفاعل والمسابقات.</div>
+      </div>
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
+        <strong style="font-size:13px;"><i class="fa-solid fa-layer-group" style="color:#38bdf8;"></i> تسلسل رتب الموقع</strong>
+        ${sortedRanks.slice(0, 12).map((r) => `
+          <div class="admin-list-card" style="padding:7px 10px;${r.key === u.role ? 'border-color:#f59e0b;' : ''}">
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${roleBadgeHTML(r.key)}
+              <span class="muted" style="font-size:11.5px;">المستوى ${Number(r.power) || 1}</span>
+            </div>
+            <span class="muted" style="font-size:11.5px;">${r.key === u.role ? 'رتبتك الحالية ✓' : ''}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    openModal('socialModal');
+  }
+
+  function openRubyWalletModal() {
+    const u = state.user;
+    if (!u) return;
+    const coins = Math.max(0, Number(u.coins) || 0);
+    const quizPts = Math.max(0, Number(u.quizPoints) || 0);
+    const actPts = Math.max(0, Number(u.activityPoints) || 0);
+    const msgCount = Math.max(0, Number(u.messagesCount) || 0);
+
+    $('socialModalTitle').textContent = '💎 محفظة الروبي';
+    $('socialModalBody').innerHTML = `
+      <div class="admin-list-card" style="flex-direction:column;align-items:stretch;gap:10px;background:linear-gradient(145deg,#1e293b,#0f172a);color:#f8fafc;border-color:rgba(244,63,94,0.35);">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:13px;color:#cbd5e1;">الرصيد المتاح حالياً</span>
+          <strong style="font-size:20px;color:#fda4af;"><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> ${coins} روبي</strong>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-mini"><span>نقاط المسابقات</span><strong>${quizPts} 🏆</strong></div>
+          <div class="stat-mini"><span>نقاط التفاعل</span><strong>${actPts} 🔥</strong></div>
+        </div>
+        <div class="muted" style="font-size:12px;">إجمالي المشاركات المسجلة: ${msgCount} رسالة • يمكنك استخدام الروبي في الهدايا والمتجر والإطارات.</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px;">
+        <button type="button" id="walletLuckyBoxBtn" class="btn-primary"><i class="fa-solid fa-box-open"></i> صندوق الحظ اليومي</button>
+        <button type="button" id="walletGiftsBtn" class="btn-secondary"><i class="fa-solid fa-gift"></i> الهدايا والأصدقاء</button>
+        <button type="button" id="walletRichBtn" class="btn-secondary"><i class="fa-solid fa-coins"></i> قائمة الأثرياء</button>
+        <button type="button" id="walletStoreBtn" class="btn-secondary"><i class="fa-solid fa-store"></i> المتجر والإطارات</button>
+      </div>
+    `;
+    openModal('socialModal');
+    $('walletLuckyBoxBtn')?.addEventListener('click', () => {
+      closeModal('socialModal');
+      claimDailyLuckyBox();
+    });
+    $('walletGiftsBtn')?.addEventListener('click', () => {
+      closeModal('socialModal');
+      openCustomizeModal('friends_gifts');
+    });
+    $('walletRichBtn')?.addEventListener('click', () => {
+      closeModal('socialModal');
+      openLeaderboardsModal('rich');
+    });
+    $('walletStoreBtn')?.addEventListener('click', () => {
+      closeModal('socialModal');
+      if (typeof openStoreModal === 'function') openStoreModal('store');
+      else openCustomizeModal('frames_bg');
+    });
+  }
+
+  async function leaveCurrentRoomAction() {
+    $('profileDropdown')?.classList.add('hidden');
+    try {
+      clearTimeout(state.typingTimeout);
+      state.typingTimeout = null;
+      state._lastTypingEmitAt = 0;
+      window.AsilRealtime?.setTyping?.(false);
+    } catch {
+      // ignore
+    }
+    try {
+      if (isUserHoldingAnyMic()) {
+        await leaveVoiceMic();
+      } else {
+        stopLocalMicStream();
+        closeAllMicPeers();
+      }
+    } catch {
+      stopLocalMicStream();
+      closeAllMicPeers();
+    }
+    state.typingUsers.clear();
+    _lastTypingBarSig = '';
+    renderTypingAvatarsBar();
+    state.ytLocalClosedVideoId = state.currentRoom?.youtube_video_id || '';
+    const ytFrame = $('ytIframe');
+    if (ytFrame && ytFrame.src !== 'about:blank') ytFrame.src = 'about:blank';
+    $('micMiniYoutubeBar')?.classList.add('hidden');
+    $('roomYoutubeBar')?.classList.add('hidden');
+    state.messages = [];
+    state.mics = [];
+    state.roomUsers = [];
+    state.currentRoom = null;
+    if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = 'اختر غرفة';
+    if ($('topicBannerText')) $('topicBannerText').textContent = '';
+    if ($('chatFeed')) {
+      $('chatFeed').innerHTML = '<div class="muted" style="text-align:center;padding:32px 16px;font-weight:700;">لقد غادرت الغرفة الحالية — اختر غرفة للدخول من القائمة.</div>';
+    }
+    renderMics();
+    renderRoomUsers();
+    openSlideSheetDrawer('rooms');
+    showToast('غادرت الغرفة الحالية. اختر غرفة للانضمام.');
+  }
+
   function renderUserIdentity() {
     const u = state.user;
     if (!u) return;
+    cacheUserCustomUiStyles(u);
     if (state.token) persistSessionState(u, state.token);
+    const cf = getMergedUserCustomFields(u);
+    if (cf.presence_status && QUICK_STATUS_META[cf.presence_status]) {
+      state.presenceStatus = cf.presence_status;
+    }
+    if (cf.simple_mode !== undefined) {
+      state.simpleMode = cf.simple_mode === '1' || cf.simple_mode === true;
+    }
+    if (cf.show_quiz_points !== undefined) {
+      state.showQuizPoints = !(cf.show_quiz_points === '0' || cf.show_quiz_points === false);
+    }
+    applyPresenceStatusUi(state.presenceStatus);
+    applySimpleModeUi(state.simpleMode);
+    applyQuizPointsPrefUi(state.showQuizPoints);
+
     const isOwner = isExclusiveOwnerObj(u);
     const isOwnerGalaxy = isOwner && isOwnerGalaxyVisualEnabled();
     let effectiveFrame = u.avatarFrame || 'none';
@@ -3713,14 +4276,33 @@
     wrap.className = `avatar-wrap frame-${effectiveFrame}`;
     syncFrameOrnament(wrap, effectiveFrame, isOwnerGalaxy);
     if (u.avatarUrl) {
-      $('topAvatarImg').src = withSafeExternalCacheBust(u.avatarUrl, getUserMediaBustToken(u));
+      const avSrc = withSafeExternalCacheBust(u.avatarUrl, getUserMediaBustToken(u));
+      $('topAvatarImg').src = avSrc;
       $('topAvatarImg').classList.remove('hidden');
       $('topAvatarLetter').classList.add('hidden');
+      if ($('dropHeaderAvatarImg')) {
+        $('dropHeaderAvatarImg').src = avSrc;
+        $('dropHeaderAvatarImg').classList.remove('hidden');
+      }
+      $('dropHeaderAvatarLetter')?.classList.add('hidden');
     } else {
       $('topAvatarImg').src = DEFAULT_AVATAR_SVG;
       $('topAvatarImg').classList.add('hidden');
       $('topAvatarLetter').classList.remove('hidden');
       $('topAvatarLetter').textContent = (u.name || 'ع').slice(0, 1);
+      if ($('dropHeaderAvatarImg')) {
+        $('dropHeaderAvatarImg').src = DEFAULT_AVATAR_SVG;
+        $('dropHeaderAvatarImg').classList.add('hidden');
+      }
+      if ($('dropHeaderAvatarLetter')) {
+        $('dropHeaderAvatarLetter').classList.remove('hidden');
+        $('dropHeaderAvatarLetter').textContent = (u.name || 'ع').slice(0, 1);
+      }
+    }
+    const dropAvWrap = $('dropHeaderAvatarWrap');
+    if (dropAvWrap) {
+      dropAvWrap.className = `avatar-wrap frame-${effectiveFrame}`;
+      syncFrameOrnament(dropAvWrap, effectiveFrame, isOwnerGalaxy);
     }
 
     ensureAdminUiMounted();
@@ -5146,15 +5728,30 @@
       : '';
     const isRegularMsg = !isAdminNotice && !isWelcomeBotMsg && !isQuizBotMsg;
     const rawMsgColor = String(msg.text_color || '').trim();
+    const senderCustomFields = getMergedUserCustomFields({
+      key: msg.sender_key,
+      customFields: msg.customFields || msg.custom_fields
+    });
+    const customMsgFont = String(senderCustomFields.ui_msg_font_family || '').trim();
+    const customMsgStyle = String(senderCustomFields.ui_msg_font_style || '').trim();
+    const customMsgGlow = /^#[0-9a-fA-F]{3,8}$/.test(String(senderCustomFields.ui_msg_glow || '').trim())
+      ? String(senderCustomFields.ui_msg_glow).trim()
+      : '';
+    const customMsgBg = /^#[0-9a-fA-F]{3,8}$/.test(String(senderCustomFields.ui_msg_bg || '').trim())
+      ? String(senderCustomFields.ui_msg_bg).trim()
+      : '';
+
     const hasCustomColor = isRegularMsg && (
       msg.msg_custom_color === true ||
       (msg.msg_custom_color === undefined && Boolean(rawMsgColor) && !['#e2e8f0', '#0f172a', '#ffffff', '#f8fafc'].includes(rawMsgColor.toLowerCase()))
     );
     const hasCustomFont = isRegularMsg && (
+      Boolean(customMsgFont) ||
       msg.msg_custom_font === true ||
       (msg.msg_custom_font === undefined && Boolean(msg.font_family) && msg.font_family !== 'Cairo')
     );
     const hasCustomStyle = isRegularMsg && (
+      Boolean(customMsgStyle) ||
       msg.msg_custom_style === true ||
       (msg.msg_custom_style === undefined && Boolean(msg.font_style) && msg.font_style !== 'Normal')
     );
@@ -5162,8 +5759,12 @@
       msg.msg_custom_size === true ||
       (msg.msg_custom_size === undefined && Boolean(Number(msg.font_size || msg.fontSize)) && Number(msg.font_size || msg.fontSize) !== 14)
     );
-    const effFontFamily = isRegularMsg ? (hasCustomFont ? (msg.font_family || defMsgFont) : defMsgFont) : (msg.font_family || 'Cairo');
-    const effFontStyle = isRegularMsg ? (hasCustomStyle ? (msg.font_style || defMsgStyle) : defMsgStyle) : (msg.font_style || 'Normal');
+    const effFontFamily = isRegularMsg
+      ? (customMsgFont || (hasCustomFont ? (msg.font_family || defMsgFont) : defMsgFont))
+      : (msg.font_family || 'Cairo');
+    const effFontStyle = isRegularMsg
+      ? normalizeUiFontStyle(customMsgStyle || (hasCustomStyle ? (msg.font_style || defMsgStyle) : defMsgStyle))
+      : normalizeUiFontStyle(msg.font_style || 'Normal');
     const msgFontSize = isRegularMsg
       ? Math.max(12, Math.min(20, Number(hasCustomSize ? (msg.font_size || msg.fontSize) : defMsgSize) || 14))
       : Math.max(12, Math.min(20, Number(msg.font_size || msg.fontSize) || 14));
@@ -5276,6 +5877,15 @@
         readableColor = stageIsDark ? '#fecaca' : '#991b1b';
       } else if (isWelcomeBotMsg) {
         if (wbotCustomTxt) readableColor = escapeHtml(wbotCustomTxt);
+      } else if (customMsgBg) {
+        const bgIsLight = isReadableOnDarkBg(customMsgBg);
+        if (rawTxtColor) {
+          readableColor = bgIsLight
+            ? (isReadableOnLightBg(rawTxtColor) ? escapeHtml(rawTxtColor) : '#0f172a')
+            : (isReadableOnDarkBg(rawTxtColor) ? escapeHtml(rawTxtColor) : '#f8fafc');
+        } else {
+          readableColor = bgIsLight ? '#0f172a' : '#f8fafc';
+        }
       } else {
         if (rawTxtColor) {
           if (rowIsDarkSurface) {
@@ -5286,22 +5896,47 @@
         }
       }
       const ff = `font-family:${resolveFontFamilyCss(effFontFamily)};`;
-      const mfs = String(effFontStyle || 'Normal');
-      const fw = (mfs === 'Bold' || mfs === 'BoldItalic') ? 'font-weight:800;' : '';
-      const fi = (mfs === 'Italic' || mfs === 'BoldItalic') ? 'font-style:italic;' : '';
+      const mWi = getFontWeightItalicCss(effFontStyle);
+      const fw = mWi.weight !== '600' ? `font-weight:${mWi.weight};` : '';
+      const fi = mWi.style === 'italic' ? 'font-style:italic;' : '';
       const colorCss = readableColor ? `color:${readableColor};` : '';
-      inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}font-size:${msgFontSize}px;${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
+      const glowCss = (isRegularMsg && customMsgGlow)
+        ? `text-shadow:0 0 8px ${escapeHtml(customMsgGlow)}, 0 0 16px ${escapeHtml(customMsgGlow)};`
+        : '';
+      const bgCss = (isRegularMsg && customMsgBg)
+        ? `background-color:${escapeHtml(customMsgBg)};padding:2px 7px;border-radius:7px;`
+        : '';
+      const diceMatch = isRegularMsg
+        ? String(msg.content || '').trim().match(/^🎲\s*رمى النرد وحصل على الرقم:\s*\[([1-6])\]$/)
+        : null;
+      if (diceMatch) {
+        const dieNum = diceMatch[1];
+        const diceFaces = { '1': '⚀', '2': '⚁', '3': '⚂', '4': '⚃', '5': '⚄', '6': '⚅' };
+        inlineTextHtml = `<span class="msg-dice-result-pill"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على الرقم:</span><strong class="dice-num-badge">${escapeHtml(diceFaces[dieNum] || '🎲')} ${escapeHtml(dieNum)}</strong></span>`;
+      } else {
+        inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}${bgCss}${glowCss}font-size:${msgFontSize}px;${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
+      }
+    }
+
+    const isRankedJoinMsg = isJoinSystemMsg && isRankedRoyaltyRole(msg.sender_role);
+    const joinRankObj = isRankedJoinMsg ? getRank(msg.sender_role) : null;
+    if (isRankedJoinMsg && !useOwnerPortal) {
+      const rankAccent = /^#[0-9a-fA-F]{3,8}$/.test(String(joinRankObj?.bg_color || '').trim())
+        ? joinRankObj.bg_color.trim()
+        : '#f59e0b';
+      row.style.setProperty('--royal-rank-accent', rankAccent);
+      inlineTextHtml = `<span class="join-royal-rank-badge"><i class="fa-solid fa-crown"></i> دخول ملكي • ${escapeHtml(joinRankObj?.label || 'رتبة مميزة')}</span> <span class="msg-text-inline msg-auto-color">${escapeHtml(rawContent || 'انضم إلى الغرفة')}</span>`;
     }
 
     const quizSizeKey = ['small', 'medium', 'large'].includes(msg.quiz_card_size || state.settings?.quiz_card_size)
       ? (msg.quiz_card_size || state.settings?.quiz_card_size)
       : 'medium';
-    row.className = `cody-msg-row ${tierMeta.tierClass}${isMemberChatMsg ? ' member-chat-msg' : ''}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)} wbar-size-${escapeHtml(wbotSizeKey)}${wbotBorderKey ? ` wbar-border-${escapeHtml(wbotBorderKey)}` : ''}` : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
-    if (isWelcomeBotMsg && wbotCustomBg) {
+    row.className = `cody-msg-row ${tierMeta.tierClass}${isMemberChatMsg ? ' member-chat-msg' : ''}${useGlassBubbles ? ` glass-bubble-msg ${rankTierClass}` : ''}${isQuizBotMsg ? ` quiz-bot-msg-card quiz-style-${escapeHtml(quizStyleKey)} quiz-size-${escapeHtml(quizSizeKey)}` : ''}${isWelcomeBotMsg && !isRankedJoinMsg ? ` welcome-bot-msg-card wbot-color-${escapeHtml(wbotColorKey)} wbar-size-${escapeHtml(wbotSizeKey)}${wbotBorderKey ? ` wbar-border-${escapeHtml(wbotBorderKey)}` : ''}` : ''}${isRankedJoinMsg ? ' cody-join-row royal-rank-join-card' : ''}${isAdminNotice ? ' admin-notice-row' : ''}${isGift ? ' gift-msg-row' : ''}${mentionsMe ? ' mention-for-me' : ''}${useOwnerPortal ? ' owner-royal-msg-row owner-portal-card' : (isOwnerSender && !isAdminNotice ? ' owner-gold-glass-fallback' : '')}`;
+    if (isWelcomeBotMsg && !isRankedJoinMsg && wbotCustomBg) {
       row.style.background = wbotCustomBg;
       if (wbotCustomTxt) row.style.color = wbotCustomTxt;
     }
-    if (useGlassBubbles && !useOwnerPortal) {
+    if (useGlassBubbles && !useOwnerPortal && !isRankedJoinMsg) {
       row.style.setProperty('--msg-rank-glow', rankGlowColor);
     }
     if (msg.client_msg_id) row.dataset.clientMsgId = msg.client_msg_id;
@@ -5787,7 +6422,7 @@
     const prevBottomOffset = preserveScroll ? Math.max(0, feed.scrollHeight - feed.scrollTop) : 0;
     state.activeChatYtCardEl = null;
     const maxDom = getMaxFeedDomCount();
-    const list = (state.messages || []).slice(-maxDom);
+    const list = (state.messages || []).filter((m) => !isUserIgnored(m?.sender_key)).slice(-maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
       const ts = Number(m.created_at_ms) || 0;
@@ -5824,6 +6459,7 @@
     const maxDom = getMaxFeedDomCount();
     const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 130;
     if (state.messages.length > maxBuf) state.messages.shift();
+    if (isUserIgnored(msg.sender_key)) return;
     feed.appendChild(createMessageRowElement(msg));
     while (feed.childElementCount > maxDom && feed.firstElementChild) {
       feed.firstElementChild.remove();
@@ -5840,20 +6476,28 @@
     const isJoinObj = payload && typeof payload === 'object' && (payload.kind === 'join' || payload.kind === 'royal_join') && payload.user;
     if (isJoinObj) {
       const u = payload.user;
-      const isRoyal = (payload.kind === 'royal_join' || isExclusiveOwnerObj(u)) && isOwnerGalaxyVisualEnabled();
+      const isRoyalOwner = (payload.kind === 'royal_join' || isExclusiveOwnerObj(u)) && isOwnerGalaxyVisualEnabled();
+      const isRankedEntry = isRoyalOwner || isRankedRoyaltyRole(u.role);
+      const rk = getRank(u.role || 'member');
       const customJoinTxt = String(payload.joinMessage || payload.text || '').trim();
-      const defaultRoyalJoin = `انضم إلى الغرفه مؤسس ومالك الشات ${escapeHtml(u.name || '')} • أهلاً بك`;
+      const defaultRoyalJoin = isRoyalOwner
+        ? `انضم إلى الغرفه مؤسس ومالك الشات ${escapeHtml(u.name || '')} • أهلاً بك`
+        : `دخول ملكي • ${escapeHtml(rk?.label || 'رتبة مميزة')} انضم إلى الغرفة`;
       const row = document.createElement('div');
-      row.className = `cody-msg-row cody-join-row${isRoyal ? ' owner-royal-msg-row owner-portal-card' : ''}`;
+      row.className = `cody-msg-row cody-join-row${isRankedEntry ? ' royal-rank-join-card' : ''}${isRoyalOwner ? ' owner-royal-msg-row owner-portal-card' : ''}`;
+      if (isRankedEntry && !isRoyalOwner) {
+        const accentHex = /^#[0-9a-fA-F]{3,8}$/.test(String(rk?.bg_color || '').trim()) ? rk.bg_color.trim() : '#f59e0b';
+        row.style.setProperty('--royal-rank-accent', accentHex);
+      }
       row.innerHTML = `
-        ${isRoyal ? '<span class="owner-portal-edge-dots" aria-hidden="true"></span>' : ''}
+        ${isRoyalOwner ? '<span class="owner-portal-edge-dots" aria-hidden="true"></span>' : ''}
         <div class="msg-avatar-trigger" style="cursor:pointer" title="بطاقة العضو">${formatAvatarHTML(u, '')}</div>
         <div class="msg-body-col">
           <div class="msg-head-line">
             <div class="msg-inline-main">
               ${roleBadgeHTML(u.role, true)}
-              <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(u, { surface: isRoyal ? 'dark' : 'stage' })}</span>
-              <span class="${isRoyal ? 'join-royal-bar' : 'join-maroon-bar'}"><i class="fa-solid ${isRoyal ? 'fa-crown' : 'fa-check'}"></i> ${isRoyal ? escapeHtml(customJoinTxt || defaultRoyalJoin) : 'انضم إلى الغرفة الآن'}</span>
+              <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(u, { surface: isRankedEntry ? 'dark' : 'stage' })}</span>
+              <span class="${isRoyalOwner ? 'join-royal-bar' : (isRankedEntry ? 'join-royal-rank-badge' : 'join-maroon-bar')}"><i class="fa-solid ${isRankedEntry ? 'fa-crown' : 'fa-check'}"></i> ${isRankedEntry ? escapeHtml(customJoinTxt || defaultRoyalJoin) : 'انضم إلى الغرفة الآن'}</span>
             </div>
             <span class="msg-time">${formatTimeAgo(Date.now())}</span>
           </div>
@@ -6290,23 +6934,35 @@
   // SEND MESSAGES (INSTANT OPTIMISTIC RENDERING)
   // ==========================================
   async function sendTextMessage() {
+    const input = $('messageInput');
+    const text = input?.value.trim() || '';
+    if (!text) return;
+    await dispatchRoomTextMessage(text, { fromComposer: true });
+  }
+
+  async function dispatchRoomTextMessage(rawText, { fromComposer = false } = {}) {
     if (state.activeMute && state.activeMute.expiresAtMs > Date.now()) {
       showToast('أنت مكتوم مؤقتاً — انتظر انتهاء العد التنازلي.', true);
-      return;
+      return false;
     }
     if (Number(state.settings?.global_chat_mute) === 1 && state.user?.role !== 'site_owner') {
       showToast('الدردشة العامة مكتومة مؤقتاً من قبل المالك.', true);
-      return;
+      return false;
     }
-    const input = $('messageInput');
-    const text = input.value.trim();
-    if (!text || !state.token || !state.currentRoom) return;
+    if (state.user?.isFrozen && state.user?.role !== 'site_owner') {
+      showToast('حسابك مجمد مؤقتاً (قراءة فقط).', true);
+      return false;
+    }
+    const text = String(rawText || '').trim();
+    if (!text || !state.token || !state.currentRoom) return false;
 
+    const input = $('messageInput');
     const u = state.user;
     const clientMsgId = `cm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const isAdminNotice = state.adminNoticeMode && (u.role === 'site_owner' || hasPerm('access_panel'));
+    const isAdminNotice = Boolean(fromComposer && state.adminNoticeMode && (u.role === 'site_owner' || hasPerm('access_panel')));
 
     const hasValidMention = Boolean(
+      fromComposer &&
       state.mentionedUserId &&
       state.mentionedUserName &&
       doesInputContainCleanName(text, state.mentionedUserName)
@@ -6314,11 +6970,12 @@
     const mentionedUserId = hasValidMention ? state.mentionedUserId : null;
     const mentionedUserName = hasValidMention ? state.mentionedUserName : '';
 
-    // Reset mention ID & reply quote immediately on send
-    state.mentionedUserId = null;
-    state.mentionedUserName = '';
-    const replyPayload = state.replyTo ? { ...state.replyTo } : null;
-    clearReplyTarget();
+    if (fromComposer) {
+      state.mentionedUserId = null;
+      state.mentionedUserName = '';
+    }
+    const replyPayload = fromComposer && state.replyTo ? { ...state.replyTo } : null;
+    if (fromComposer) clearReplyTarget();
 
     const optSet = state.settings || {};
     const optCustomColor = Boolean(u.hasCustomMsgColor);
@@ -6364,16 +7021,18 @@
     };
 
     appendOrReconcileMessage(optimistic);
-    input.value = '';
-    clearTimeout(state.typingTimeout);
-    state.typingTimeout = null;
-    state._lastTypingEmitAt = 0;
-    window.AsilRealtime?.setTyping(false);
-    if (state.adminNoticeMode) {
-      state.adminNoticeMode = false;
-      $('adminNoticeModePill')?.classList.add('hidden');
+    if (fromComposer && input) input.value = '';
+    if (fromComposer) {
+      clearTimeout(state.typingTimeout);
+      state.typingTimeout = null;
+      state._lastTypingEmitAt = 0;
+      window.AsilRealtime?.setTyping(false);
+      if (state.adminNoticeMode) {
+        state.adminNoticeMode = false;
+        $('adminNoticeModePill')?.classList.add('hidden');
+      }
+      window.AsilRealtime?.setTyping(false);
     }
-    window.AsilRealtime?.setTyping(false);
 
     try {
       const msgPayload = {
@@ -6544,12 +7203,23 @@
     const canGiveCoins = Boolean(targetUserId) && (isOwner || (allowedByImmunity && hasPerm('give_coins')));
     const showAdminTab = Boolean(!isSelfPreview && allowedByImmunity && (canMod || canBan || canKick || canRoomBan || canClearRoom || canRank || canGiveCoins || isOwner));
     const canGift = !isMe && !isBotTarget && !state.user?.isGuest && isFeatureEnabled('feat_gifts') && isFeatureEnabled('feat_profile_gifts') && (isOwner || hasPerm('gifts'));
-    const canPmTarget = !isMe && !isBotTarget && u.allowPm !== false && isFeatureEnabled('feat_pm') && !isPmLockedForMe() && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+    const viewerCanBypassPrivacy = Boolean(isOwner || isSelfPreview || isMe);
+    const targetPrivacy = parsePrivacySettings(u);
+    const canSeeAge = viewerCanBypassPrivacy || targetPrivacy.age;
+    const canSeeGender = viewerCanBypassPrivacy || targetPrivacy.gender;
+    const canSeeLocation = viewerCanBypassPrivacy || targetPrivacy.location;
+    const canSeeFriends = viewerCanBypassPrivacy || targetPrivacy.friends;
+    const canSeeGifts = viewerCanBypassPrivacy || targetPrivacy.gifts;
+    const canSeePoints = viewerCanBypassPrivacy || targetPrivacy.points;
+    const canSeePmRequests = viewerCanBypassPrivacy || targetPrivacy.pmRequests;
+    const canPmTarget = !isMe && !isBotTarget && canSeePmRequests && u.allowPm !== false && isFeatureEnabled('feat_pm') && !isPmLockedForMe() && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
+    const canIgnoreTarget = Boolean(!isSelfPreview && !isMe && !isBotTarget && !isTargetOwner && u.key);
+    const isTargetIgnored = canIgnoreTarget && isUserIgnored(u.key);
     const allowProfLikes = isFeatureEnabled('feat_profile_likes');
     const allowProfRating = isFeatureEnabled('feat_profile_rating');
     const allowProfMusic = isFeatureEnabled('feat_profile_music');
-    const allowProfFriends = isFeatureEnabled('feat_profile_friends');
-    const allowProfGifts = isFeatureEnabled('feat_profile_gifts');
+    const allowProfFriends = isFeatureEnabled('feat_profile_friends') && canSeeFriends;
+    const allowProfGifts = isFeatureEnabled('feat_profile_gifts') && canSeeGifts;
     const allowProfRelations = isFeatureEnabled('feat_profile_relations');
     const allowProfWall = isFeatureEnabled('feat_profile_wall');
     const hasMusic = allowProfMusic && Boolean(u.profileMusic && String(u.profileMusic).trim());
@@ -6564,6 +7234,7 @@
     const bgEffectClass = u.profileBgEffect && u.profileBgEffect !== 'none' ? `bg-effect-${u.profileBgEffect}` : '';
     const isLikedByMe = Boolean(!isSelfPreview && state.user?.key && Array.isArray(u.likedBy) && u.likedBy.includes(state.user.key));
     const hasAnyBgEffect = Boolean(isTargetOwnerGalaxy || bgEffectClass);
+    const profileAccentHex = getProfileAccentColor(u);
 
     const userWallPosts = Array.isArray(fetchedProfile?.wallPosts)
       ? fetchedProfile.wallPosts
@@ -6573,7 +7244,8 @@
       : (Array.isArray(fetchedProfile?.friends) ? fetchedProfile.friends : []);
     const profileLink = `${window.location.origin}/?profile=${encodeURIComponent(u.key)}`;
     const dynFields = (state.settings?.custom_profile_fields || []).filter((f) => f && f.enabled !== false && f.label);
-    const uCustomFields = (u.customFields && typeof u.customFields === 'object') ? u.customFields : {};
+    const uCustomFields = getMergedUserCustomFields(u);
+    const miniMsgText = String(uCustomFields.mini_msg || '').trim();
     const dynFieldsHtml = dynFields.map((fld) => {
       const val = String(uCustomFields[fld.id] || '').trim();
       return `<div class="info-kv-row"><span><i class="fa-solid fa-tag"></i> ${escapeHtml(fld.label)}</span><strong>${escapeHtml(val || 'غير محدد')}</strong></div>`;
@@ -6596,7 +7268,7 @@
     const targetMicSlot = (state.mics || []).find((m) => m && m.holderKey === u.key);
 
     $('quickUserBody').innerHTML = `
-      <div class="profile-luxury-card${isTargetOwnerGalaxy ? ' owner-black-gold-theme owner-galaxy-theme' : ''}" data-has-bg-effect="${hasAnyBgEffect ? '1' : '0'}">
+      <div class="profile-luxury-card${isTargetOwnerGalaxy ? ' owner-black-gold-theme owner-galaxy-theme' : ''}" data-has-bg-effect="${hasAnyBgEffect ? '1' : '0'}"${profileAccentHex ? ` style="--profile-accent:${escapeHtml(profileAccentHex)};border-color:${escapeHtml(profileAccentHex)};"` : ''}>
         <div id="quBgEffectLayer" class="${isTargetOwnerGalaxy ? 'owner-cosmic-bg-layer' : `profile-bg-effect-layer ${escapeHtml(bgEffectClass || 'bg-effect-none')}`}"></div>
         ${isSelfPreview ? `
           <div class="qu-self-preview-pill">
@@ -6647,6 +7319,7 @@
           </div>
           <div class="profile-role-subtitle" id="quHeaderRoleSub">${isTargetOwnerGalaxy ? '<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مؤسس ومالك الشات</span> ' : ''}${escapeHtml(getRank(u.role).label)} • المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)} ${u.vipFamily ? `• <i class="fa-solid fa-crown"></i> ${escapeHtml(u.vipFamily)}` : ''}</div>
           ${u.statusText ? `<div class="profile-status-pill"><i class="fa-solid fa-circle-dot"></i> ${escapeHtml(u.statusText)}</div>` : ''}
+          ${miniMsgText ? `<div class="profile-mini-msg-pill"><i class="fa-solid fa-comment-dots"></i> ${escapeHtml(miniMsgText)}</div>` : ''}
           ${u.bio ? `<p class="profile-bio-line">${escapeHtml(u.bio)}</p>` : ''}
           <div class="profile-cover-stats-bar qu-profile-stats-row">
             <span class="hero-stat-pill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="quVisitorsCountVal">${Number(u.visitorsCount || 0)}</strong> <small>الزوار</small></span>
@@ -6668,6 +7341,7 @@
             ${(isSelfPreview || canPmTarget) ? '<button type="button" class="btn-primary btn-xs" id="quPmBtn"><i class="fa-solid fa-envelope"></i> رسالة</button>' : ''}
             ${(isSelfPreview || (allowProfFriends && !isMe && !state.user?.isGuest && isReg)) ? '<button type="button" class="btn-secondary btn-xs" id="quFriendBtn"><i class="fa-solid fa-user-plus"></i> صداقة</button>' : ''}
             ${(isSelfPreview || canGift) ? '<button type="button" class="btn-primary btn-xs" style="background:#db2777" id="quGiftBtn"><i class="fa-solid fa-gift"></i> هدية</button>' : ''}
+            ${canIgnoreTarget ? `<button type="button" class="btn-secondary btn-xs${isTargetIgnored ? ' is-ignored-active' : ''}" id="quIgnoreBtn"><i class="fa-solid fa-ban"></i> ${isTargetIgnored ? 'إلغاء التجاهل' : 'تجاهل'}</button>` : ''}
           </div>
         </div>
 
@@ -6685,27 +7359,30 @@
 
           <div class="profile-tab-content">
             <div id="quPane_info" class="qu-pane">
-              <div class="rank-duo-grid">
-                <div class="rank-duo-card rich rich-green">
-                  <span class="rd-label"><i class="fa-solid fa-gem"></i> ترتيب الأثرياء</span>
-                  <strong>${!isReg ? '-' : (richRank > 0 ? `#${richRank}` : '-')}</strong>
+              ${canSeePoints ? `
+                <div class="rank-duo-grid">
+                  <div class="rank-duo-card rich rich-green">
+                    <span class="rd-label"><i class="fa-solid fa-gem"></i> ترتيب الأثرياء</span>
+                    <strong>${!isReg ? '-' : (richRank > 0 ? `#${richRank}` : '-')}</strong>
+                  </div>
+                  <div class="rank-duo-card interaction interaction-blue">
+                    <span class="rd-label"><i class="fa-solid fa-fire"></i> ترتيب التفاعل</span>
+                    <strong>${!isReg ? '-' : (interactionRank > 0 ? `#${interactionRank}` : '-')}</strong>
+                  </div>
                 </div>
-                <div class="rank-duo-card interaction interaction-blue">
-                  <span class="rd-label"><i class="fa-solid fa-fire"></i> ترتيب التفاعل</span>
-                  <strong>${!isReg ? '-' : (interactionRank > 0 ? `#${interactionRank}` : '-')}</strong>
-                </div>
-              </div>
+              ` : ''}
               ${u.bio ? `<div class="profile-about-card"><strong><i class="fa-solid fa-message"></i> نبذة عني</strong><p>${escapeHtml(u.bio)}</p></div>` : ''}
               <div class="info-kv-list">
                 <div class="info-kv-row"><span><i class="fa-solid fa-ranking-star"></i> المستوى</span><strong>المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)}</strong></div>
                 <div class="info-kv-row"><span><i class="fa-solid fa-circle-dot"></i> الحالة</span><strong>${escapeHtml(u.statusText || (u.online === false ? 'غير متصل' : 'متصل'))}</strong></div>
-                <div class="info-kv-row"><span><i class="fa-solid fa-cake-candles"></i> العمر</span><strong>${u.age ? escapeHtml(String(u.age)) : 'غير محدد'}</strong></div>
-                <div class="info-kv-row"><span><i class="fa-solid fa-venus-mars"></i> الجنس</span><strong>${escapeHtml(u.gender || 'غير محدد')}</strong></div>
-                <div class="info-kv-row"><span><i class="fa-solid fa-earth-asia"></i> البلد</span><strong>${escapeHtml(u.country || 'غير محدد')}</strong></div>
+                ${canSeeAge ? `<div class="info-kv-row"><span><i class="fa-solid fa-cake-candles"></i> العمر</span><strong>${u.age ? escapeHtml(String(u.age)) : 'غير محدد'}</strong></div>` : ''}
+                ${canSeeGender ? `<div class="info-kv-row"><span><i class="fa-solid fa-venus-mars"></i> الجنس</span><strong>${escapeHtml(u.gender || 'غير محدد')}</strong></div>` : ''}
+                ${canSeeLocation ? `<div class="info-kv-row"><span><i class="fa-solid fa-earth-asia"></i> البلد</span><strong>${escapeHtml(u.country || 'غير محدد')}</strong></div>` : ''}
                 <div class="info-kv-row"><span><i class="fa-solid fa-language"></i> اللغة</span><strong>${escapeHtml(u.language || 'العربية')}</strong></div>
                 ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-calendar-check"></i> تاريخ الانضمام</span><strong>${escapeHtml(joinDateText)}</strong></div>` : ''}
                 ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-clock-rotate-left"></i> آخر تواجد</span><strong>${escapeHtml(lastSeenText)}</strong></div>` : ''}
-                <div class="info-kv-row"><span><i class="fa-solid fa-bolt"></i> نقاط التفاعل</span><strong>${Number(u.activityPoints || 0)}</strong></div>
+                ${canSeePoints ? `<div class="info-kv-row"><span><i class="fa-solid fa-bolt"></i> نقاط التفاعل</span><strong>${Number(u.activityPoints || 0)}</strong></div>` : ''}
+                ${canSeePoints && isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> نقاط الروبي</span><strong>${Number(u.coins || 0)} روبي</strong></div>` : ''}
                 ${dynFieldsHtml}
               </div>
               ${isReg ? `
@@ -6981,6 +7658,17 @@
     };
     $('quGiftBtn')?.addEventListener('click', openGiftAction);
     $('quSendGiftInsideTabBtn')?.addEventListener('click', openGiftAction);
+    $('quIgnoreBtn')?.addEventListener('click', async () => {
+      if (!canIgnoreTarget) return;
+      const nextIgnored = !isUserIgnored(u.key);
+      await setUserIgnored(u.key, nextIgnored);
+      const btn = $('quIgnoreBtn');
+      if (btn) {
+        btn.classList.toggle('is-ignored-active', nextIgnored);
+        btn.innerHTML = `<i class="fa-solid fa-ban"></i> ${nextIgnored ? 'إلغاء التجاهل' : 'تجاهل'}`;
+      }
+      showToast(nextIgnored ? `تم تجاهل "${u.name}" وإخفاء رسائله وتنبيهاته عنك.` : `تم إلغاء تجاهل "${u.name}".`);
+    });
 
     // Inline Admin Tab Actions (inside #quPane_admin without popups)
     const inlineBox = $('quAdminInlineActionBox');
@@ -7729,61 +8417,94 @@
   }
 
   // ==========================================
-  // LUXURY 6-TAB OWN PROFILE & SETTINGS MODAL
+  // CLASSIC 4-TAB OWN PROFILE & 8 ADD-ONS MODAL
   // ==========================================
-  function switchNameStyleTab(tab) {
-    state.activeNameStyleTab = tab;
-    $('nameStyleSubTabs')?.querySelectorAll('.sub-pill-tab').forEach((b) => {
-      b.classList.toggle('active', b.dataset.namestyleTab === tab);
-    });
-    ['color', 'gradient', 'neon', 'bg'].forEach((t) => {
-      $(`nameStylePane_${t}`)?.classList.toggle('hidden', t !== tab);
-    });
-    $('nameColorSwatches')?.classList.toggle('hidden', tab === 'gradient');
-    if (tab === 'color') state.nameStyleMode = 'solid';
-    else if (tab === 'gradient') state.nameStyleMode = 'gradient';
-    else if (tab === 'neon') state.nameStyleMode = 'glow';
-    renderNameColorSwatches();
-    updateCustomizePreview();
-  }
+  const PROFILE_MUSIC_PRESETS = [
+    { id: 'preset:calm_lofi', label: 'أنغام هادئة', desc: 'إيقاع ناعم مريح لزوار ملفك' },
+    { id: 'preset:royal_oud', label: 'نغمة ملكية', desc: 'أوتار عود كلاسيكية فاخرة' },
+    { id: 'preset:ambient_stars', label: 'أوتار ليلية', desc: 'مقطوعة ليلية حالمة' }
+  ];
 
-  function renderNameColorSwatches() {
-    const box = $('nameColorSwatches');
-    if (!box) return;
-    let activeHex = '';
-    if (state.activeNameStyleTab === 'color' && $('custNameColor')) {
-      activeHex = ($('custNameColor').value || '').toLowerCase();
-    } else if (state.activeNameStyleTab === 'neon' && $('custNeonColor')) {
-      activeHex = $('custNeonColor').dataset.cleared === '1' ? '' : ($('custNeonColor').value || '').toLowerCase();
-    } else if (state.activeNameStyleTab === 'bg' && $('custNameBgColor')) {
-      activeHex = $('custNameBgColor').dataset.cleared === '1' ? '' : ($('custNameBgColor').value || '').toLowerCase();
+  const MUSIC_LABEL_MAP = {
+    'preset:calm_lofi': 'أنغام هادئة',
+    'preset:royal_oud': 'نغمة ملكية',
+    'preset:ambient_stars': 'أوتار ليلية'
+  };
+
+  function closeCustomizeSubModal() {
+    $('custSubEditorModal')?.classList.add('hidden');
+    if ($('custSubEditorBody')) $('custSubEditorBody').innerHTML = '';
+    if ($('custSubEditorFooter')) {
+      $('custSubEditorFooter').innerHTML = '';
+      $('custSubEditorFooter').classList.add('hidden');
     }
-    box.innerHTML = NAME_COLOR_SWATCHES.map((hex) => {
-      const isActive = activeHex && activeHex === hex.toLowerCase();
-      const whiteCheckFix = isActive && hex.toLowerCase() === '#ffffff'
-        ? 'color:#0f172a;text-shadow:none;'
-        : '';
-      return `<button type="button" class="swatch-dot${isActive ? ' active' : ''}" data-swatch="${hex}" style="background:${hex};${whiteCheckFix}" title="${hex}">${isActive ? '<i class="fa-solid fa-check"></i>' : ''}</button>`;
-    }).join('');
-    box.querySelectorAll('.swatch-dot').forEach((dot) => {
-      dot.addEventListener('click', () => {
-        const hex = dot.dataset.swatch;
-        if (state.activeNameStyleTab === 'color' && $('custNameColor')) {
-          $('custNameColor').value = hex;
-        } else if (state.activeNameStyleTab === 'neon' && $('custNeonColor')) {
-          $('custNeonColor').value = hex;
-          $('custNeonColor').dataset.cleared = '0';
-        } else if (state.activeNameStyleTab === 'bg' && $('custNameBgColor')) {
-          $('custNameBgColor').value = hex;
-          $('custNameBgColor').dataset.cleared = '0';
-        }
-        updateCustomizePreview();
-      });
-    });
+    state.activeCustSubEditor = '';
   }
 
-  async function openCustomizeModal(initialTab = 'info') {
+  function refreshCustomizeDynamicSubtitles() {
+    const u = state.user;
+    if (!u) return;
+    const isGuestUser = Boolean(u.isGuest || u.role === 'guest');
+    const cf = getMergedUserCustomFields(u);
+    const priv = parsePrivacySettings(u);
+    const privCount = Object.values(priv).filter(Boolean).length;
+    const ignoredCount = getIgnoredUserKeys().length;
+    const borderCfg = parseColoredBorderConfig(u);
+    const accentHex = getProfileAccentColor(u);
+    const activeMusic = String(u.profileMusic || '').trim();
+    const isAutoLogin = (() => {
+      try {
+        return localStorage.getItem(LOGIN_AUTO_PREF_KEY) !== '0';
+      } catch {
+        return true;
+      }
+    })();
+
+    const setSub = (id, text) => {
+      const el = $(id);
+      if (el) el.textContent = text;
+    };
+
+    setSub('acctSub_edit_data', [u.age ? `${u.age} سنة` : '', u.gender || '', u.country || ''].filter(Boolean).join(' • ') || 'العمر، الجنس، الدولة، العائلة');
+    setSub('acctSub_edit_bio', u.bio ? String(u.bio).slice(0, 42) : 'النبذة التعريفية والحقول المخصصة');
+    setSub('acctSub_edit_name', u.displayName || u.name || '');
+    setSub('acctSub_edit_status', u.statusText || 'متاح الآن');
+    setSub('acctSub_mini_msg', cf.mini_msg ? String(cf.mini_msg).slice(0, 40) : 'عبارة تظهر أسفل اسمك في البروفايل');
+    setSub('acctSub_name_color', `${u.nameColor || '#f8fafc'} • ${cf.ui_name_font_family || u.fontFamily || 'Cairo'}`);
+    setSub('acctSub_msg_color', `${u.textColor || '#e2e8f0'} • ${cf.ui_msg_font_family || u.fontFamily || 'Cairo'}`);
+    setSub('acctSub_privacy', `${privCount} من 7 بنود ظاهرة`);
+    setSub('acctSub_sounds', state.soundMuted ? 'مكتوم' : `الصوت ${readEffectiveSoundVolume()} / 10`);
+    setSub('acctSub_records', isGuestUser ? 'متاح للأعضاء المسجلين' : 'رابط الملف والدعوات وسجل التفاعل');
+
+    const acceptedFriends = (state.social?.friends || []).filter((f) => f.status === 'accepted').length;
+    const pendingFriends = (state.social?.friends || []).filter((f) => f.status !== 'accepted').length;
+    setSub('optSub_friends', pendingFriends ? `${acceptedFriends} صديق • ${pendingFriends} طلب معلق` : `${acceptedFriends} صديق`);
+    setSub('optSub_ignore', ignoredCount ? `${ignoredCount} عضو متجاهل` : 'لا يوجد أعضاء في قائمة التجاهل');
+    setSub('optSub_pm_settings', u.allowPm !== false ? 'الخاص مفتوح' : 'الخاص مغلق');
+    setSub('optSub_rank_status', `${getRank(u.role).label} • المستوى ${Math.max(1, Number(u.level) || Number(getRank(u.role).power) || 1)}`);
+    setSub('optSub_lang_location', `${u.language || 'العربية'}${u.country ? ` • ${u.country}` : ''}`);
+    setSub('optSub_login_pref', isAutoLogin ? 'تذكر الجلسة تلقائياً: مفعل' : 'تسجيل يدوي عند الدخول');
+    setSub('optSub_edit_email', u.email || 'لم يتم إضافة بريد');
+    setSub('optSub_edit_password', 'تحديث كلمة المرور الحالية');
+    setSub('optSub_logout_opts', 'إدارة الجلسة وتسجيل الخروج');
+    setSub('optSub_delete_account', isExclusiveOwnerObj(u) ? 'محمي لحساب المالك' : 'تقديم طلب حذف الحساب');
+
+    const frameObj = (state.shopItems?.frames || []).find((f) => f.id === (u.avatarFrame || 'none'));
+    const shineObj = (state.shopItems?.shines || []).find((s) => s.id === (u.nameShine || 'none'));
+    const bgEffObj = (state.shopItems?.profileBackgrounds || []).find((b) => b.id === (u.profileBgEffect || 'none'));
+    setSub('addonBadge_frames', frameObj && frameObj.id !== 'none' ? frameObj.label : 'بدون إطار');
+    setSub('addonBadge_shine', shineObj && shineObj.id !== 'none' ? shineObj.label : 'افتراضي');
+    setSub('addonBadge_avatar', u.avatarUrl ? 'صورة مفعلة' : 'حرف افتراضي');
+    setSub('addonBadge_name_bg', u.nameBgColor ? u.nameBgColor : 'شفاف');
+    setSub('addonBadge_name_glow', u.vipWings ? 'أجنحة + توهج' : (u.neonColor ? 'توهج مفعل' : 'عادي'));
+    setSub('addonBadge_profile_colors', accentHex || (bgEffObj && bgEffObj.id !== 'none' ? bgEffObj.label : 'كلاسيكي'));
+    setSub('addonBadge_colored_border', state.simpleMode ? 'معطل بالبسيط' : (borderCfg ? `${borderCfg.color}` : 'غير مفعل'));
+    setSub('addonBadge_profile_music', activeMusic ? (MUSIC_LABEL_MAP[activeMusic] || 'MP3 مرفوع') : 'بدون موسيقى');
+  }
+
+  async function openCustomizeModal(initialTab = 'account') {
     if (!state.user) return;
+    if (!ensureChatAppShellMounted()) return;
     const isGuestUser = Boolean(state.user.isGuest || state.user.role === 'guest');
 
     try {
@@ -7805,7 +8526,6 @@
       state.pendingAvatarBlob = null;
       state.pendingCoverBlob = null;
     }
-    $('saveCustomizeBtn')?.classList.remove('has-pending-media');
     syncProfileUploadControlsForRole(u);
     $('custCoverHero')?.classList.remove('cover-preview-clean');
     document.querySelector('#customizeModal .profile-luxury-card')?.classList.remove('profile-card-preview-mode');
@@ -7813,143 +8533,45 @@
       $('custCoverPreviewToggleBtn').classList.remove('active');
       $('custCoverPreviewToggleBtn').innerHTML = '<i class="fa-solid fa-eye"></i>';
     }
+
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
-    $('custProfileLinkWrap')?.classList.toggle('hidden', isGuestUser);
-    $('custInfoIdentityGrid')?.classList.toggle('hidden', isGuestUser);
-    $('custInfoLocationGrid')?.classList.toggle('hidden', isGuestUser);
-    $('custBioWrap')?.classList.toggle('hidden', isGuestUser);
     $('custBelowCoverActionsBar')?.classList.toggle('hidden', isGuestUser);
-    $('custWallComposerBox')?.classList.toggle('hidden', isGuestUser);
-    $('custModalFooter')?.classList.toggle('hidden', isGuestUser);
 
-    if ($('custDisplayName')) $('custDisplayName').value = u.displayName || u.name || '';
-    if ($('custVipFamily')) $('custVipFamily').value = u.vipFamily || '';
-    if ($('custStatusInput')) $('custStatusInput').value = u.statusText || '';
-    if ($('custBioInput')) $('custBioInput').value = u.bio || '';
-    if ($('custAgeInput')) $('custAgeInput').value = u.age ? String(u.age) : '';
-    if ($('custGenderSelect')) $('custGenderSelect').value = u.gender || '';
-    if ($('custCountryInput')) $('custCountryInput').value = u.country || '';
-    if ($('custLanguageSelect')) $('custLanguageSelect').value = u.language || 'العربية';
+    const isOwner = isExclusiveOwnerObj(u);
+    const canAdminTab = !isGuestUser && (isOwner || hasPerm('access_panel'));
+    $('custAdminQuickTabBtn')?.classList.toggle('hidden', !canAdminTab);
 
-    state.pendingResetMsgStyle = false;
-    const custSiteSet = state.settings || {};
-    const effectiveInitColor = u.hasCustomMsgColor && /^#[0-9a-f]{6}$/i.test(u.textColor || '')
-      ? u.textColor
-      : (/^#[0-9a-f]{6}$/i.test(custSiteSet.default_msg_text_color || '') ? custSiteSet.default_msg_text_color : (isCurrentStageDark() ? '#e2e8f0' : '#0f172a'));
-    const effectiveInitFont = u.hasCustomMsgFont ? (u.fontFamily || 'Cairo') : (custSiteSet.default_msg_font_family || 'Cairo');
-    const effectiveInitStyle = u.hasCustomMsgStyle ? (u.fontStyle || 'Normal') : (custSiteSet.default_msg_font_style || 'Normal');
-    const effectiveInitSize = u.hasCustomMsgSize ? (Number(u.fontSize) || 14) : (Number(custSiteSet.default_msg_font_size) || 14);
-
-    $('custNameColor').value = /^#[0-9a-f]{6}$/i.test(u.nameColor || '') ? u.nameColor : '#f8fafc';
-    $('custTextColor').value = effectiveInitColor;
-    $('custNameBgColor').value = /^#[0-9a-f]{6}$/i.test(u.nameBgColor || '') ? u.nameBgColor : '#1e293b';
-    $('custNameBgColor').dataset.cleared = u.nameBgColor ? '0' : '1';
-    $('custNeonColor').value = /^#[0-9a-f]{6}$/i.test(u.neonColor || '') ? u.neonColor : '#38bdf8';
-    $('custNeonColor').dataset.cleared = u.neonColor ? '0' : '1';
-    const fontSelect = $('custFontFamily');
-    if (fontSelect) {
-      const hasOption = Array.from(fontSelect.options).some((opt) => opt.value === effectiveInitFont);
-      fontSelect.value = hasOption ? effectiveInitFont : 'Cairo';
-    }
-    if ($('custNameFontStyle')) {
-      $('custNameFontStyle').value = u.nameFontStyle || u.fontStyle || 'Normal';
-    }
-    $('custFontStyle').value = effectiveInitStyle;
-    if ($('custNameFontSize')) {
-      const nfsz = Math.max(13, Math.min(18, Number(u.nameFontSize) || 14));
-      $('custNameFontSize').value = String(nfsz);
-      if ($('custNameFontSizeVal')) $('custNameFontSizeVal').textContent = String(nfsz);
-    }
-    if ($('custFontSize')) {
-      const fsz = Math.max(13, Math.min(18, Number(effectiveInitSize) || 14));
-      $('custFontSize').value = String(fsz);
-      if ($('custFontSizeVal')) $('custFontSizeVal').textContent = String(fsz);
-    }
-    state.customizeInitialMsgStyle = {
-      textColor: $('custTextColor')?.value || effectiveInitColor,
-      fontFamily: $('custFontFamily')?.value || effectiveInitFont,
-      fontStyle: $('custFontStyle')?.value || effectiveInitStyle,
-      fontSize: Number($('custFontSize')?.value || effectiveInitSize || 14)
-    };
-    state.nameStyleMode = ['solid', 'gradient', 'glow'].includes(u.nameStyleMode) ? u.nameStyleMode : 'solid';
-    if ($('custNameGradient')) {
-      $('custNameGradient').value = u.nameGradient || 'gold_royal';
-    }
-    syncMemberSoundVolumeUI();
-    if ($('custEnableWebPushBtn') && 'Notification' in window) {
-      $('custEnableWebPushBtn').textContent = Notification.permission === 'granted' ? 'الإشعارات مفعّلة ✓' : 'تفعيل الإشعارات';
-    }
-    if ($('custNameAnim')) $('custNameAnim').value = u.nameAnim || 'none';
-    if ($('custNameAnimSpeed')) $('custNameAnimSpeed').value = u.nameAnimSpeed || 'normal';
-    renderCustNameAnimPills();
-    $('custVipWingsToggle').checked = Boolean(u.vipWings);
-
-    if ($('custAllowCallsToggle')) $('custAllowCallsToggle').checked = u.allowCalls !== false;
-    if ($('custAllowPmToggle')) $('custAllowPmToggle').checked = u.allowPm !== false;
-    if ($('custCredEmail')) $('custCredEmail').value = u.email || '';
-    if ($('custCredCurrentPass')) $('custCredCurrentPass').value = '';
-    if ($('custCredNewPass')) $('custCredNewPass').value = '';
-
-    const pmusic = String(u.profileMusic || '').trim();
-    if ($('custDeleteMusicBtn')) $('custDeleteMusicBtn').classList.toggle('hidden', !pmusic);
-    if ($('custMusicPreviewBtn')) $('custMusicPreviewBtn').classList.toggle('hidden', !pmusic);
-    if ($('custMusicFileLabel')) {
-      $('custMusicFileLabel').textContent = pmusic
-        ? 'تم رفع أغنية البروفايل بنجاح (جاهزة للتشغيل تلقائياً لزوار ملفك).'
-        : 'لا توجد أغنية مرفوعة حالياً (الحد الأقصى: MP3 حتى 40 ثانية و 2MB).';
-    }
-
-    const isOwner = u.role === 'site_owner';
-    const canStealth = !isGuestUser && (isOwner || hasPerm('stealth'));
-    $('custStealthCard')?.classList.toggle('hidden', !canStealth);
-    if ($('custStealthToggle')) $('custStealthToggle').checked = Boolean(u.isStealth);
-
-    // Cover hero & live rank cards (الزوار | التقييم | الإعجابات)
     if ($('custVisitorsCountVal')) $('custVisitorsCountVal').textContent = String(u.visitorsCount || 0);
     if ($('custLikesCountVal')) $('custLikesCountVal').textContent = String(u.likesCount || 0);
     const avg = u.ratingCount > 0 ? (Number(u.ratingSum || 0) / Number(u.ratingCount)).toFixed(1) : '5.0';
     if ($('custRatingAvgVal')) $('custRatingAvgVal').textContent = isGuestUser ? '-' : avg;
 
-    const { interactionRank, richRank } = computeUserRanks(u.key);
-    if ($('custInteractionRankNum')) $('custInteractionRankNum').textContent = isGuestUser ? '-' : (interactionRank > 0 ? `#${interactionRank}` : '-');
-    if ($('custRichRankNum')) $('custRichRankNum').textContent = isGuestUser ? '-' : (richRank > 0 ? `#${richRank}` : '-');
-    if ($('custProfileLinkInput')) $('custProfileLinkInput').value = isGuestUser ? '' : `${window.location.origin}/?profile=${encodeURIComponent(u.key)}`;
+    const featLikes = isFeatureEnabled('feat_profile_likes');
+    const featRating = isFeatureEnabled('feat_profile_rating') && !isGuestUser;
+    const featMusic = isFeatureEnabled('feat_profile_music');
+    const canMusic = !isGuestUser && featMusic && (isOwner || (hasPerm('profile_music') && passesSettingRankThreshold('min_rank_music', 'member')));
+    $('custLikesStatPill')?.classList.toggle('hidden', !featLikes);
+    $('custRatingStatPill')?.classList.toggle('hidden', !featRating);
+    $('custMiniMusicPlayer')?.classList.toggle('hidden', !canMusic);
 
-    const refBox = $('custReferralBox');
-    if (refBox) {
-      if (!isGuestUser && u.userId) {
-        const refLink = `${window.location.origin}/?ref=${u.userId}`;
-        const bonus = Number(state.settings?.referral_bonus) || 200;
-        refBox.classList.remove('hidden');
-        refBox.innerHTML = `
-          <strong><i class="fa-solid fa-share-nodes"></i> رابط الدعوة والمكافآت (عدد دعواتك: ${Number(u.invitesCount || 0)} • +${bonus} عملة لكل مدعو)</strong>
-          <div class="profile-link-box">
-            <input type="text" id="custReferralLinkInput" readonly value="${escapeHtml(refLink)}" />
-            <button type="button" id="custCopyReferralBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-copy"></i> نسخ رابط الدعوة</button>
-          </div>
-        `;
-        $('custCopyReferralBtn')?.addEventListener('click', () => {
-          navigator.clipboard?.writeText(refLink).then(
-            () => showToast('تم نسخ رابط الدعوة الخاص بك!'),
-            () => showToast('انسخ رابط الدعوة من الحقل.')
-          );
-        });
-      } else {
-        refBox.classList.add('hidden');
-      }
-    }
+    const canAvatar = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
+    const canCover = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
+    $('custUploadAvatarBtn')?.classList.toggle('hidden', !canAvatar);
+    $('custDeleteAvatarBtn')?.classList.toggle('hidden', !canAvatar || !u.avatarUrl);
+    $('custUploadCoverBtn')?.classList.toggle('hidden', !canCover);
+    $('custDeleteCoverBtn')?.classList.toggle('hidden', !canCover || !u.coverUrl);
 
-    // Friends & Gifts tab
+    // Gifts & Friends pane population
     const friends = isGuestUser ? [] : (state.social.friends || []);
     if ($('custFriendsList')) {
       $('custFriendsList').innerHTML = friends.length
-        ? friends.map((f) => `
+        ? friends.slice(0, 10).map((f) => `
             <div class="admin-list-card">
               <div><strong>${escapeHtml(f.friend_name)}</strong><div class="muted">${f.status === 'accepted' ? 'صديق' : 'طلب معلق'}</div></div>
               <button type="button" class="btn-secondary btn-xs cust-fr-pm" data-fk="${escapeHtml(f.friend_key)}" data-fn="${escapeHtml(f.friend_name)}">مراسلة</button>
             </div>
           `).join('')
-        : `<div class="muted" style="text-align:center;padding:12px;">${isGuestUser ? 'سجّل عضوية دائمة لإضافة الأصدقاء.' : 'لا يوجد أصدقاء مضافون بعد.'}</div>`;
+        : `<div class="muted" style="text-align:center;padding:10px;">${isGuestUser ? 'سجّل عضوية دائمة لإضافة الأصدقاء.' : 'لا يوجد أصدقاء مضافون بعد.'}</div>`;
       $('custFriendsList').querySelectorAll('.cust-fr-pm').forEach((b) => {
         b.addEventListener('click', () => {
           closeModal('customizeModal');
@@ -7958,185 +8580,68 @@
       });
     }
 
-    $('custCoinsBalance').textContent = String(u.coins || 0);
-    $('custGiftsReceivedCount').textContent = String(u.giftsReceived || 0);
-    $('custGiftsSentCount').textContent = String(u.giftsSent || 0);
-    $('custActivityPoints').textContent = String(u.activityPoints || 0);
+    if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(u.coins || 0);
+    if ($('custGiftsReceivedCount')) $('custGiftsReceivedCount').textContent = String(u.giftsReceived || 0);
+    if ($('custGiftsSentCount')) $('custGiftsSentCount').textContent = String(u.giftsSent || 0);
+    if ($('custActivityPoints')) $('custActivityPoints').textContent = String(u.activityPoints || 0);
     const recList = isGuestUser ? [] : (state.social.myGifts?.received || []);
-    $('custReceivedGiftsList').innerHTML = recList.length
-      ? recList.map((g) => `
-          <div class="gift-card">
-            <div class="gift-emoji-big">${escapeHtml(g.gift_emoji || '🎁')}</div>
-            <strong>${escapeHtml(g.gift_name)}</strong>
-            <span class="muted">من: ${escapeHtml(g.from_name)}</span>
-          </div>
-        `).join('')
-      : '<div class="muted">لم تستلم هدايا بعد.</div>';
+    if ($('custReceivedGiftsList')) {
+      $('custReceivedGiftsList').innerHTML = recList.length
+        ? recList.map((g) => `
+            <div class="gift-card">
+              <div class="gift-emoji-big">${escapeHtml(g.gift_emoji || '🎁')}</div>
+              <strong>${escapeHtml(g.gift_name)}</strong>
+              <span class="muted">من: ${escapeHtml(g.from_name)}</span>
+            </div>
+          `).join('')
+        : '<div class="muted" style="grid-column:1/-1;text-align:center;padding:10px;">لم تستلم هدايا بعد.</div>';
+    }
 
     if ($('custRelationsBox')) {
       $('custRelationsBox').innerHTML = `
         <div class="admin-list-card">
           <div>
             <strong><i class="fa-solid fa-crown" style="color:#d97706;"></i> العائلة الملكية</strong>
-            <div class="muted">${u.vipFamily ? escapeHtml(u.vipFamily) : 'اكتب اسم عائلتك من تبويب المعلومات'}</div>
+            <div class="muted">${u.vipFamily ? escapeHtml(u.vipFamily) : 'اضبط اسم عائلتك من "تحرير البيانات"'}</div>
           </div>
           <strong>${friends.filter((f) => f.status === 'accepted').length} صديق</strong>
         </div>
       `;
     }
 
-    // Posts tab
-    if ($('custUserPostsList')) {
-      const myPosts = isGuestUser ? [] : (state.social.wallPosts || []).filter((p) => p.author_key === u.key);
-      $('custUserPostsList').innerHTML = myPosts.length
-        ? myPosts.map((p) => `
-            <div class="news-card">
-              <div><strong>${escapeHtml(p.author_name)}</strong></div>
-              <p style="margin-top:4px;">${escapeHtml(p.content)}</p>
-              <span class="muted"><i class="fa-solid fa-heart"></i> ${p.likes_count || 0}</span>
-            </div>
-          `).join('')
-        : `<div class="muted" style="text-align:center;padding:10px;">${isGuestUser ? 'النشر على الجدار متاح للأعضاء المسجلين فقط.' : 'لم تنشر منشورات على حائطك بعد.'}</div>`;
-    }
-
-    // Global Profile Feature Toggles + Total UI Concealment Gating
-    const featLikes = isFeatureEnabled('feat_profile_likes');
-    const featRating = isFeatureEnabled('feat_profile_rating') && !isGuestUser;
-    const featMusic = isFeatureEnabled('feat_profile_music');
-    const featFriends = isFeatureEnabled('feat_profile_friends') && !isGuestUser;
-    const featGifts = isFeatureEnabled('feat_profile_gifts') && !isGuestUser;
-    const featRelations = isFeatureEnabled('feat_profile_relations') && !isGuestUser;
-    const featWall = isFeatureEnabled('feat_profile_wall') && !isGuestUser;
-
-    const canChangeName = !isGuestUser && (isOwner || hasPerm('change_name'));
-    const canAddons = !isGuestUser && (isOwner || hasPerm('use_addons'));
-    const canAvatar = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
-    const canCover = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
-    const canBgEff = canAddons && passesSettingRankThreshold('min_rank_bg_effect', 'member');
-    const canMusic = !isGuestUser && featMusic && (isOwner || (hasPerm('profile_music') && passesSettingRankThreshold('min_rank_music', 'member')));
-    const canNameStyle = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_name_style', 'member'));
-    const canMsgStyle = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_msg_style', 'member'));
-
-    // Total concealment: hide unavailable fields, buttons, and tabs instead of disabling
-    $('custDisplayNameWrap')?.classList.toggle('hidden', !canChangeName);
-    $('custUploadAvatarBtn')?.classList.toggle('hidden', !canAvatar);
-    $('custDeleteAvatarBtn')?.classList.toggle('hidden', !canAvatar || !u.avatarUrl);
-    $('custUploadCoverBtn')?.classList.toggle('hidden', !canCover);
-    $('custDeleteCoverBtn')?.classList.toggle('hidden', !canCover || !u.coverUrl);
-
-    $('custProfileMusicSection')?.classList.toggle('hidden', !canMusic);
-    $('custMiniMusicPlayer')?.classList.toggle('hidden', !canMusic);
-
-    $('nameStyleSubTabs')?.classList.toggle('hidden', !canNameStyle);
-    $('nameColorSwatches')?.classList.toggle('hidden', !canNameStyle);
-    ['color', 'gradient', 'neon', 'bg'].forEach((t) => {
-      if (!canNameStyle) $(`nameStylePane_${t}`)?.classList.add('hidden');
-    });
-    $('custNameFontStyleWrap')?.classList.toggle('hidden', !canNameStyle);
-    $('custNameFontSizeWrap')?.classList.toggle('hidden', !canNameStyle);
-    $('custNameAnimSection')?.classList.toggle('hidden', !canNameStyle);
-
-    $('custTextColorWrap')?.classList.toggle('hidden', !canMsgStyle);
-    $('custFontFamilyWrap')?.classList.toggle('hidden', !canMsgStyle);
-    $('custMsgFontStyleWrap')?.classList.toggle('hidden', !canMsgStyle);
-    $('custFontSizeWrap')?.classList.toggle('hidden', !canMsgStyle);
-    $('custFontColorsGrid')?.classList.toggle('hidden', !canMsgStyle);
-    $('custFontStylesGrid')?.classList.toggle('hidden', !canNameStyle && !canMsgStyle);
-    $('custFontSizesGrid')?.classList.toggle('hidden', !canNameStyle && !canMsgStyle);
-    $('custNameStyleSection')?.classList.toggle('hidden', !canNameStyle && !canMsgStyle);
-
-    $('custAddonsLockNotice')?.classList.add('hidden');
-    $('custVipWingsToggle')?.closest('label')?.classList.toggle('hidden', !canAddons);
-    const bgSubhead = $('custBgEffectsGrid')?.previousElementSibling;
-    if (bgSubhead?.classList?.contains('unified-section-subhead')) {
-      bgSubhead.classList.toggle('hidden', !canBgEff);
-    }
-    $('custBgEffectsGrid')?.classList.toggle('hidden', !canBgEff);
-    const shineSubhead = $('custShineGrid')?.previousElementSibling;
-    if (shineSubhead?.classList?.contains('unified-section-subhead')) {
-      shineSubhead.classList.toggle('hidden', !canAddons);
-    }
-    $('custShineGrid')?.classList.toggle('hidden', !canAddons);
-    $('custNameplatesGrid')?.classList.toggle('hidden', !canAddons);
-
-    const showAppearanceTab = !isGuestUser && (canNameStyle || canMsgStyle || canMusic);
-    const showFramesTab = !isGuestUser;
-    $('custLikesStatPill')?.classList.toggle('hidden', !featLikes);
-    $('custRatingStatPill')?.classList.toggle('hidden', !featRating);
-    document.querySelector('#customizeModal .cust-tab[data-cust-tab="appearance"]')?.classList.toggle('hidden', !showAppearanceTab);
-    document.querySelector('#customizeModal .cust-tab[data-cust-tab="frames_bg"]')?.classList.toggle('hidden', !showFramesTab);
-    document.querySelector('#customizeModal .cust-tab[data-cust-tab="friends_gifts"]')?.classList.toggle('hidden', !(featFriends || featGifts || featRelations));
-    document.querySelector('#customizeModal .cust-tab[data-cust-tab="posts"]')?.classList.toggle('hidden', !featWall);
-    document.querySelector('#customizeModal .cust-tab[data-cust-tab="account_privacy"]')?.classList.toggle('hidden', isGuestUser);
-
-    if ($('saveCustomizeBtn')) {
-      $('saveCustomizeBtn').innerHTML = '<i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات';
-    }
-
-    const dynWrap = $('custDynamicProfileFieldsWrap');
-    if (dynWrap) {
-      const enabledDynFields = isGuestUser
-        ? []
-        : (state.settings?.custom_profile_fields || []).filter((f) => f && f.enabled !== false && f.label);
-      const uCustom = (u.customFields && typeof u.customFields === 'object') ? u.customFields : {};
-      if (enabledDynFields.length) {
-        dynWrap.classList.remove('hidden');
-        dynWrap.innerHTML = enabledDynFields.map((fld) => `
-          <div>
-            <label class="muted">${escapeHtml(fld.label)}</label>
-            <input type="text" class="cust-dynamic-field-inp" data-field-id="${escapeHtml(fld.id)}" value="${escapeHtml(uCustom[fld.id] || '')}" placeholder="${escapeHtml(fld.placeholder || fld.label)}" maxlength="120" />
-          </div>
-        `).join('');
-      } else {
-        dynWrap.innerHTML = '';
-        dynWrap.classList.add('hidden');
-      }
-    }
-
-    renderCustomizeAddonsGrids(canAddons, canBgEff);
-    const initialModeTab = state.nameStyleMode === 'gradient' ? 'gradient' : (state.nameStyleMode === 'glow' ? 'neon' : (state.activeNameStyleTab || 'color'));
-    if (canNameStyle) switchNameStyleTab(initialModeTab);
+    document.querySelector('#customizeModal .cust-tab[data-cust-tab="gifts"]')?.classList.toggle('hidden', isGuestUser);
+    document.querySelector('#customizeModal .cust-tab[data-cust-tab="options"]')?.classList.toggle('hidden', isGuestUser);
+    document.querySelector('#customizeModal .cust-tab[data-cust-tab="addons"]')?.classList.toggle('hidden', isGuestUser);
 
     let resolvedTab = normalizeCustomizeTabKey(initialTab);
-    if (
-      (resolvedTab === 'appearance' && !showAppearanceTab) ||
-      (resolvedTab === 'frames_bg' && !showFramesTab) ||
-      (resolvedTab === 'friends_gifts' && !(featFriends || featGifts || featRelations)) ||
-      (resolvedTab === 'posts' && !featWall) ||
-      (resolvedTab === 'account_privacy' && isGuestUser)
-    ) {
-      resolvedTab = 'info';
-    }
+    if (isGuestUser && resolvedTab !== 'account') resolvedTab = 'account';
     switchCustomizeTab(resolvedTab);
     updateCustomizePreview();
     openModal('customizeModal');
-    if ((initialTab === 'options' || initialTab === 'appearance') && showAppearanceTab) {
-      setTimeout(() => {
-        $('custNameStyleSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
-    }
   }
 
   function renderCustomizeAddonsGrids(canAddons, canBgEff = canAddons) {
     const u = state.user;
-
-    const bgHtml = (state.shopItems.profileBackgrounds || []).map((bg) => `
-      <div class="addon-card ${(u.profileBgEffect || 'none') === bg.id ? 'active' : ''}">
-        <div class="bg-swatch-mini ${bg.id !== 'none' ? `bg-effect-${bg.id}` : ''}"></div>
-        <strong style="font-size:12px;">${escapeHtml(bg.label)}</strong>
-        <button type="button" class="btn-primary btn-xs pick-bg-effect-btn" data-bg-id="${bg.id}" ${!canBgEff && bg.id !== 'none' ? 'disabled' : ''}>
-          ${(u.profileBgEffect || 'none') === bg.id ? 'مفعل' : 'تطبيق'}
-        </button>
-      </div>
-    `).join('');
+    if (!u) return;
 
     if ($('custBgEffectsGrid')) {
+      const bgHtml = (state.shopItems.profileBackgrounds || []).map((bg) => `
+        <div class="addon-card ${(u.profileBgEffect || 'none') === bg.id ? 'active' : ''}">
+          <div class="bg-swatch-mini ${bg.id !== 'none' ? `bg-effect-${bg.id}` : ''}"></div>
+          <strong style="font-size:12px;">${escapeHtml(bg.label)}</strong>
+          <button type="button" class="btn-primary btn-xs pick-bg-effect-btn" data-bg-id="${bg.id}" ${!canBgEff && bg.id !== 'none' ? 'disabled' : ''}>
+            ${(u.profileBgEffect || 'none') === bg.id ? 'مفعل' : 'تطبيق'}
+          </button>
+        </div>
+      `).join('');
       $('custBgEffectsGrid').innerHTML = bgHtml;
       $('custBgEffectsGrid').querySelectorAll('.pick-bg-effect-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           try {
             const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'bg_effect', itemId: btn.dataset.bgId } });
             state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
             renderCustomizeAddonsGrids(canAddons, canBgEff);
             updateCustomizePreview();
             renderUserIdentity();
@@ -8148,66 +8653,72 @@
       });
     }
 
-    $('custShineGrid').innerHTML = (state.shopItems.shines || []).map((s) => `
-      <div class="addon-card ${u.nameShine === s.id ? 'active' : ''}">
-        <div class="${s.id !== 'none' ? `shine-${s.id}` : ''}" style="font-weight:800;font-size:15px;">${escapeHtml(u.name || 'نموذج')}</div>
-        <span class="muted">${escapeHtml(s.label)}</span>
-        <button type="button" class="btn-primary btn-xs pick-shine-btn" data-shine-id="${s.id}" ${!canAddons && s.id !== 'none' ? 'disabled' : ''}>
-          ${u.nameShine === s.id ? 'مفعل' : 'تفعيل'}
-        </button>
-      </div>
-    `).join('');
-
-    $('custShineGrid').querySelectorAll('.pick-shine-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'shine', itemId: btn.dataset.shineId } });
-          state.user = res.user;
-          renderCustomizeAddonsGrids(canAddons, canBgEff);
-          updateCustomizePreview();
-          renderUserIdentity();
-          showToast('تم تحديث لمعة الاسم.');
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      });
-    });
-
-    const ownedFramesList = Array.isArray(u.ownedFrames) ? u.ownedFrames : [];
-    const isOwnerSelf = u.role === 'site_owner';
-    const allFrames = (state.shopItems.frames || []).filter((f) => f.id !== 'none' && (!f.ownerOnly || isOwnerSelf));
-    const renderFramesCardList = (list) => list.map((f) => {
-      const price = Number(f.price || 0);
-      const isFreeFrame = !f.ownerOnly && (Boolean(f.isFree) || price === 0);
-      const owned = isOwnerSelf || isFreeFrame || ownedFramesList.includes(f.id);
-      const canAfford = (Number(u.coins) || 0) >= price;
-      return `
-        <div class="addon-card store-frame-card ${u.avatarFrame === f.id ? 'active' : ''}">
-          <div class="store-avatar-stage">${formatAvatarHTML({ ...u, avatarFrame: f.id }, 'lg')}</div>
-          <strong style="font-size:12px;">${escapeHtml(f.label)}</strong>
-          ${isFreeFrame
-            ? '<span class="store-free-badge"><i class="fa-solid fa-sparkles"></i> مجاني للأعضاء</span>'
-            : owned
-              ? '<span class="store-owned-badge"><i class="fa-solid fa-check"></i> مملوك</span>'
-              : `<span class="store-price-pill"><i class="fa-solid fa-gem"></i> ${price} روبي</span>`}
-          <div class="addon-card-actions">
-            ${u.avatarFrame === f.id
-              ? '<button type="button" class="btn-danger btn-xs remove-frame-btn">إزالة</button>'
-              : owned
-                ? `<button type="button" class="btn-primary btn-xs equip-frame-btn" data-frame-id="${escapeHtml(f.id)}">تفعيل</button>`
-                : `<button type="button" class="btn-primary btn-xs buy-frame-btn" style="background:${canAfford ? '#be123c' : '#475569'};" data-frame-id="${escapeHtml(f.id)}" data-price="${price}" ${canAfford ? '' : 'disabled'}>${canAfford ? 'شراء بالروبي' : 'روبي غير كافٍ'}</button>`}
-          </div>
+    if ($('custShineGrid')) {
+      $('custShineGrid').innerHTML = (state.shopItems.shines || []).map((s) => `
+        <div class="addon-card ${u.nameShine === s.id ? 'active' : ''}">
+          <div class="${s.id !== 'none' ? `shine-${s.id}` : ''}" style="font-weight:800;font-size:15px;">${escapeHtml(u.name || 'نموذج')}</div>
+          <span class="muted">${escapeHtml(s.label)}</span>
+          <button type="button" class="btn-primary btn-xs pick-shine-btn" data-shine-id="${s.id}" ${!canAddons && s.id !== 'none' ? 'disabled' : ''}>
+            ${u.nameShine === s.id ? 'مفعل' : 'تفعيل'}
+          </button>
         </div>
-      `;
-    }).join('');
+      `).join('');
 
-    const bindFrameGridActions = (gridEl) => {
-      if (!gridEl) return;
+      $('custShineGrid').querySelectorAll('.pick-shine-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'shine', itemId: btn.dataset.shineId } });
+            state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
+            renderCustomizeAddonsGrids(canAddons, canBgEff);
+            updateCustomizePreview();
+            renderUserIdentity();
+            showToast('تم تحديث لمعة الاسم.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      });
+    }
+
+    if ($('custFramesGrid')) {
+      const ownedFramesList = Array.isArray(u.ownedFrames) ? u.ownedFrames : [];
+      const isOwnerSelf = u.role === 'site_owner';
+      const allFrames = (state.shopItems.frames || []).filter((f) => f.id !== 'none' && (!f.ownerOnly || isOwnerSelf));
+      const framesHtml = allFrames.map((f) => {
+        const price = Number(f.price || 0);
+        const isFreeFrame = !f.ownerOnly && (Boolean(f.isFree) || price === 0);
+        const owned = isOwnerSelf || isFreeFrame || ownedFramesList.includes(f.id);
+        const canAfford = (Number(u.coins) || 0) >= price;
+        return `
+          <div class="addon-card store-frame-card ${u.avatarFrame === f.id ? 'active' : ''}">
+            <div class="store-avatar-stage">${formatAvatarHTML({ ...u, avatarFrame: f.id }, 'lg')}</div>
+            <strong style="font-size:12px;">${escapeHtml(f.label)}</strong>
+            ${isFreeFrame
+              ? '<span class="store-free-badge"><i class="fa-solid fa-sparkles"></i> مجاني</span>'
+              : owned
+                ? '<span class="store-owned-badge"><i class="fa-solid fa-check"></i> مملوك</span>'
+                : `<span class="store-price-pill"><i class="fa-solid fa-gem"></i> ${price} روبي</span>`}
+            <div class="addon-card-actions">
+              ${u.avatarFrame === f.id
+                ? '<button type="button" class="btn-danger btn-xs remove-frame-btn">إزالة</button>'
+                : owned
+                  ? `<button type="button" class="btn-primary btn-xs equip-frame-btn" data-frame-id="${escapeHtml(f.id)}">تفعيل</button>`
+                  : `<button type="button" class="btn-primary btn-xs buy-frame-btn" style="background:${canAfford ? '#be123c' : '#475569'};" data-frame-id="${escapeHtml(f.id)}" data-price="${price}" ${canAfford ? '' : 'disabled'}>${canAfford ? 'شراء بالروبي' : 'روبي غير كافٍ'}</button>`}
+            </div>
+          </div>
+        `;
+      }).join('');
+      const gridEl = $('custFramesGrid');
+      gridEl.innerHTML = framesHtml || '<div class="muted" style="grid-column:1/-1;text-align:center;padding:12px;">لا توجد إطارات متاحة حالياً.</div>';
       gridEl.querySelectorAll('.equip-frame-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           try {
             const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'frame', itemId: btn.dataset.frameId } });
             state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
             renderCustomizeAddonsGrids(canAddons, canBgEff);
             updateCustomizePreview();
             renderUserIdentity();
@@ -8226,6 +8737,8 @@
           try {
             const res = await api('/api/shop/buy', { method: 'POST', body: { type: 'frame', itemId: btn.dataset.frameId } });
             if (res?.user) state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
             if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(state.user?.coins || 0);
             renderCustomizeAddonsGrids(canAddons, canBgEff);
             updateCustomizePreview();
@@ -8241,6 +8754,8 @@
           try {
             const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'frame', itemId: 'none' } });
             state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
             renderCustomizeAddonsGrids(canAddons, canBgEff);
             updateCustomizePreview();
             renderUserIdentity();
@@ -8250,100 +8765,63 @@
           }
         });
       });
-    };
-
-    if ($('custFramesGrid')) {
-      $('custFramesGrid').innerHTML = renderFramesCardList(allFrames);
-      bindFrameGridActions($('custFramesGrid'));
     }
 
-    $('custNameplatesGrid').innerHTML = (state.shopItems.nameplates || []).map((np) => `
-      <div class="addon-card ${u.nameplateStyle === np.id ? 'active' : ''}">
-        <span class="sender-name-btn ${np.id !== 'default' ? `nameplate-${np.id}` : ''}" style="color:#f8fafc;">${escapeHtml(u.name || 'الاسم')}</span>
-        <span class="muted">${escapeHtml(np.label)}</span>
-        <button type="button" class="btn-secondary btn-xs pick-np-btn" data-np-id="${np.id}" ${!canAddons && np.id !== 'default' ? 'disabled' : ''}>
-          ${u.nameplateStyle === np.id ? 'مفعل' : 'تطبيق'}
-        </button>
-      </div>
-    `).join('');
+    if ($('custNameplatesGrid')) {
+      $('custNameplatesGrid').innerHTML = (state.shopItems.nameplates || []).map((np) => `
+        <div class="addon-card ${u.nameplateStyle === np.id ? 'active' : ''}">
+          <span class="sender-name-btn ${np.id !== 'default' ? `nameplate-${np.id}` : ''}" style="color:#f8fafc;">${escapeHtml(u.name || 'الاسم')}</span>
+          <span class="muted">${escapeHtml(np.label)}</span>
+          <button type="button" class="btn-secondary btn-xs pick-np-btn" data-np-id="${np.id}" ${!canAddons && np.id !== 'default' ? 'disabled' : ''}>
+            ${u.nameplateStyle === np.id ? 'مفعل' : 'تطبيق'}
+          </button>
+        </div>
+      `).join('');
 
-    $('custNameplatesGrid').querySelectorAll('.pick-np-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'nameplate', itemId: btn.dataset.npId } });
-          state.user = res.user;
-          renderCustomizeAddonsGrids(canAddons, canBgEff);
-          updateCustomizePreview();
-          renderUserIdentity();
-        } catch (err) {
-          showToast(err.message, true);
-        }
+      $('custNameplatesGrid').querySelectorAll('.pick-np-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            const res = await api('/api/shop/equip', { method: 'POST', body: { type: 'nameplate', itemId: btn.dataset.npId } });
+            state.user = res.user;
+            patchUserInLists(state.user);
+            persistSessionState(state.user, state.token, state.sessionId);
+            renderCustomizeAddonsGrids(canAddons, canBgEff);
+            updateCustomizePreview();
+            renderUserIdentity();
+            showToast('تم تحديث لوحة الاسم.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
       });
-    });
-  }
-
-  function renderCustNameAnimPills() {
-    const box = $('custNameAnimPills');
-    if (!box) return;
-    const current = $('custNameAnim')?.value || 'none';
-    box.innerHTML = NAME_ANIM_OPTIONS.map((opt) => `
-      <button type="button" class="name-anim-pill-btn${current === opt.id ? ' active' : ''}" data-anim-id="${opt.id}">
-        ${escapeHtml(opt.label)}
-      </button>
-    `).join('');
-    box.querySelectorAll('.name-anim-pill-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if ($('custNameAnim')) $('custNameAnim').value = btn.dataset.animId;
-        updateCustomizePreview();
-      });
-    });
+    }
   }
 
   function updateCustomizePreview() {
     const u = state.user;
     if (!u) return;
-    const selectedAnim = $('custNameAnim') ? $('custNameAnim').value : (u.nameAnim || 'none');
-    const selectedSpeed = $('custNameAnimSpeed') ? $('custNameAnimSpeed').value : (u.nameAnimSpeed || 'normal');
-    const previewObj = {
-      ...u,
-      name: $('custDisplayName').value.trim() || u.name,
-      nameColor: $('custNameColor').value,
-      nameBgColor: $('custNameBgColor').dataset.cleared === '1' ? '' : $('custNameBgColor').value,
-      neonColor: $('custNeonColor').dataset.cleared === '1' ? '' : $('custNeonColor').value,
-      fontFamily: $('custFontFamily').value,
-      fontStyle: $('custFontStyle').value,
-      nameFontStyle: $('custNameFontStyle') ? $('custNameFontStyle').value : (u.nameFontStyle || $('custFontStyle').value || 'Normal'),
-      fontSize: $('custFontSize') ? Number($('custFontSize').value) : (u.fontSize || 14),
-      nameFontSize: $('custNameFontSize') ? Number($('custNameFontSize').value) : (u.nameFontSize || 14),
-      nameStyleMode: state.nameStyleMode || u.nameStyleMode || 'solid',
-      nameGradient: $('custNameGradient') ? $('custNameGradient').value : (u.nameGradient || 'gold_royal'),
-      nameAnim: selectedAnim,
-      nameAnimSpeed: selectedSpeed,
-      vipWings: $('custVipWingsToggle').checked
-    };
-    if ($('custFontSizeVal') && $('custFontSize')) {
-      $('custFontSizeVal').textContent = $('custFontSize').value;
-    }
-    if ($('custNameFontSizeVal') && $('custNameFontSize')) {
-      $('custNameFontSizeVal').textContent = $('custNameFontSize').value;
-    }
-    const hintEl = $('custContrastHint');
-    if (hintEl) {
-      hintEl.classList.add('hidden');
-    }
     const isOwner = isExclusiveOwnerObj(u);
     const isOwnerGalaxy = isOwner && isOwnerGalaxyVisualEnabled();
+    const cf = getMergedUserCustomFields(u);
+
     let effectiveFrame = u.avatarFrame || 'none';
     if (isOwnerGalaxy && (!effectiveFrame || effectiveFrame === 'none' || effectiveFrame === 'gold_royal')) {
       effectiveFrame = 'owner_sovereign';
     } else if (!isOwnerGalaxy && effectiveFrame === 'owner_sovereign') {
       effectiveFrame = isOwner ? 'gold_royal' : 'none';
     }
+
     const wrap = $('custPreviewAvatarWrap');
     if (wrap) {
       wrap.className = `avatar-wrap profile-avatar-85 frame-${effectiveFrame}`;
       syncFrameOrnament(wrap, effectiveFrame, isOwnerGalaxy);
+      const coreCircle = wrap.querySelector('.avatar-core-circle');
+      if (coreCircle) {
+        const borderCss = getColoredBorderInlineStyle(u);
+        coreCircle.style.cssText = borderCss;
+      }
     }
+
     const custAvatarStage = wrap?.closest('.profile-avatar-85-stage');
     if (custAvatarStage) {
       custAvatarStage.classList.toggle('owner-cosmic-avatar-stage', isOwnerGalaxy);
@@ -8355,21 +8833,22 @@
         custAvatarStage.insertBefore(halo, custAvatarStage.firstChild);
       }
     }
+
     const effectiveAvatarUrl = state.pendingAvatarDataUrl !== undefined ? state.pendingAvatarDataUrl : (u.avatarUrl || '');
-    if (effectiveAvatarUrl) {
-      $('custPreviewAvatarImg').src = effectiveAvatarUrl;
-      $('custPreviewAvatarImg').classList.remove('hidden');
-      $('custPreviewAvatarLetter').classList.add('hidden');
-    } else {
-      $('custPreviewAvatarImg').src = DEFAULT_AVATAR_SVG;
-      $('custPreviewAvatarImg').classList.add('hidden');
-      $('custPreviewAvatarLetter').classList.remove('hidden');
-      $('custPreviewAvatarLetter').textContent = (previewObj.name || 'ع').slice(0, 1);
+    if ($('custPreviewAvatarImg') && $('custPreviewAvatarLetter')) {
+      if (effectiveAvatarUrl) {
+        $('custPreviewAvatarImg').src = effectiveAvatarUrl;
+        $('custPreviewAvatarImg').classList.remove('hidden');
+        $('custPreviewAvatarLetter').classList.add('hidden');
+      } else {
+        $('custPreviewAvatarImg').src = DEFAULT_AVATAR_SVG;
+        $('custPreviewAvatarImg').classList.add('hidden');
+        $('custPreviewAvatarLetter').classList.remove('hidden');
+        $('custPreviewAvatarLetter').textContent = (u.displayName || u.name || 'ع').slice(0, 1);
+      }
     }
     const canAv = !u.isGuest && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
-    if ($('custDeleteAvatarBtn')) {
-      $('custDeleteAvatarBtn').classList.toggle('hidden', !canAv || !effectiveAvatarUrl);
-    }
+    $('custDeleteAvatarBtn')?.classList.toggle('hidden', !canAv || !effectiveAvatarUrl);
 
     const effectiveCoverUrl = state.pendingCoverDataUrl !== undefined ? state.pendingCoverDataUrl : (u.coverUrl || '');
     if ($('custCoverImg') && $('custCoverHero')) {
@@ -8397,13 +8876,13 @@
       }
     }
     const canCov = !u.isGuest && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
-    if ($('custDeleteCoverBtn')) {
-      $('custDeleteCoverBtn').classList.toggle('hidden', !canCov || !effectiveCoverUrl);
-    }
+    $('custDeleteCoverBtn')?.classList.toggle('hidden', !canCov || !effectiveCoverUrl);
+
     const hasPendingMedia = state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined || Boolean(state.pendingAvatarBlob || state.pendingCoverBlob);
-    $('saveCustomizeBtn')?.classList.toggle('has-pending-media', hasPendingMedia);
+    $('custPendingMediaBar')?.classList.toggle('hidden', !hasPendingMedia);
 
     const hasBgEff = Boolean(u.profileBgEffect && u.profileBgEffect !== 'none');
+    const profileAccentHex = getProfileAccentColor(u);
     const card = document.querySelector('#customizeModal .profile-luxury-card');
     if (card) {
       const wasPreviewMode = card.classList.contains('profile-card-preview-mode');
@@ -8411,6 +8890,13 @@
       if (isOwnerGalaxy) card.classList.add('owner-black-gold-theme', 'owner-galaxy-theme');
       card.dataset.hasBgEffect = (isOwnerGalaxy || hasBgEff) ? '1' : '0';
       if (wasPreviewMode) card.classList.add('profile-card-preview-mode');
+      if (profileAccentHex) {
+        card.style.setProperty('--profile-accent', profileAccentHex);
+        card.style.borderColor = profileAccentHex;
+      } else {
+        card.style.removeProperty('--profile-accent');
+        card.style.borderColor = '';
+      }
     }
     const bgLayer = $('custBgEffectLayer');
     if (bgLayer) {
@@ -8420,82 +8906,67 @@
     }
 
     const lvlNum = Math.max(1, Number(u.level) || Number(getRank(u.role)?.power) || 1);
-    $('custPreviewNameRow').innerHTML = `${roleBadgeHTML(u.role, true)} ${formatNameHTML(previewObj)}`;
+    if ($('custPreviewNameRow')) {
+      $('custPreviewNameRow').innerHTML = `${roleBadgeHTML(u.role, true)} ${formatNameHTML(u)}`;
+    }
     if ($('custPreviewRoleLine')) {
       $('custPreviewRoleLine').innerHTML = isOwnerGalaxy
         ? `<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مؤسس ومالك الشات</span> ${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}`
-        : `${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}`;
+        : `${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}${u.vipFamily ? ` • ${escapeHtml(u.vipFamily)}` : ''}`;
     }
-    const curStatusVal = ($('custStatusInput')?.value ?? u.statusText ?? '').trim();
+
+    const curStatusVal = String(u.statusText || '').trim();
     if ($('custPreviewStatus')) {
       $('custPreviewStatus').textContent = curStatusVal;
       $('custPreviewStatus').classList.toggle('hidden', !curStatusVal);
     }
-    $('custPreviewBio').textContent = $('custBioInput').value || u.bio || '';
-
-    const liveBox = $('custNameStyleLivePreview');
-    if (liveBox) {
-      const fontCss = resolveFontFamilyCss(previewObj.fontFamily);
-      const rawTxtCol = $('custTextColor')?.value || u.textColor || '#e2e8f0';
-      const txtCol = escapeHtml(isReadableOnDarkBg(rawTxtCol) ? rawTxtCol : '#e2e8f0');
-      const mfs = String(previewObj.fontStyle || 'Normal');
-      const fWeight = (mfs === 'Bold' || mfs === 'BoldItalic') ? '800' : '600';
-      const fStyle = (mfs === 'Italic' || mfs === 'BoldItalic') ? 'italic' : 'normal';
-      const fSz = Math.max(13, Math.min(17, Number(previewObj.fontSize) || 14));
-      liveBox.innerHTML = `
-        <div class="namestyle-live-row">
-          ${roleBadgeHTML(u.role, true)}
-          ${formatNameHTML(previewObj)}
-          <span class="namestyle-live-sample" style="color:${txtCol};font-family:${fontCss};font-weight:${fWeight};font-style:${fStyle};font-size:${fSz}px;">معاينة شكل ولون وحجم الخط مباشرة</span>
-        </div>
-      `;
+    const miniMsgVal = String(cf.mini_msg || '').trim();
+    if ($('custPreviewMiniMsg')) {
+      $('custPreviewMiniMsg').innerHTML = miniMsgVal ? `<i class="fa-solid fa-comment-dots"></i> ${escapeHtml(miniMsgVal)}` : '';
+      $('custPreviewMiniMsg').classList.toggle('hidden', !miniMsgVal);
     }
-    $('custNameAnimPills')?.querySelectorAll('.name-anim-pill-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.animId === selectedAnim);
-    });
+    if ($('custPreviewBio')) {
+      $('custPreviewBio').textContent = u.bio || '';
+    }
+
     const activeMusicRef = String(u.profileMusic || '').trim();
-    const musicLabels = {
-      'preset:calm_lofi': 'أنغام هادئة',
-      'preset:royal_oud': 'نغمة ملكية',
-      'preset:ambient_stars': 'أوتار ليلية'
-    };
     if ($('custMiniMusicLabel')) {
       $('custMiniMusicLabel').textContent = activeMusicRef
-        ? (musicLabels[activeMusicRef] || 'أغنية البروفايل (MP3)')
+        ? (MUSIC_LABEL_MAP[activeMusicRef] || 'أغنية البروفايل (MP3)')
         : 'أغنية البروفايل: بدون أغنية';
     }
-    if ($('custMusicFileLabel')) {
-      $('custMusicFileLabel').textContent = activeMusicRef
-        ? 'تم رفع أغنية البروفايل بنجاح (جاهزة للتشغيل تلقائياً لزوار ملفك).'
-        : 'لا توجد أغنية مرفوعة حالياً (الحد الأقصى: MP3 حتى 40 ثانية و 2MB).';
-    }
-    if ($('custDeleteMusicBtn')) $('custDeleteMusicBtn').classList.toggle('hidden', !activeMusicRef);
-    if ($('custMusicPreviewBtn')) $('custMusicPreviewBtn').classList.toggle('hidden', !activeMusicRef);
     if ($('custMiniMusicPlayBtn')) {
       const playingThis = Boolean(activeMusicRef && state.activeMusicRef === activeMusicRef);
       $('custMiniMusicPlayBtn').innerHTML = playingThis ? '<i class="fa-solid fa-stop"></i>' : '<i class="fa-solid fa-play"></i>';
       $('custMiniMusicPlayBtn').disabled = !activeMusicRef;
     }
     if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(u.coins || 0);
-    renderNameColorSwatches();
+    refreshCustomizeDynamicSubtitles();
   }
 
   function normalizeCustomizeTabKey(rawTab) {
-    const t = String(rawTab || 'info').trim();
-    if (t === 'my_frames') return 'frames_bg';
-    if (t === 'friends' || t === 'gifts' || t === 'relations') return 'friends_gifts';
-    if (t === 'account') return 'info';
-    if (t === 'options' || t === 'addons' || t === 'more') return 'appearance';
-    if (t === 'privacy') return 'account_privacy';
-    const valid = ['info', 'appearance', 'frames_bg', 'friends_gifts', 'posts', 'account_privacy'];
-    return valid.includes(t) ? t : 'info';
+    const t = String(rawTab || 'account').trim();
+    if (t === 'admin') return 'admin';
+    if (t === 'info' || t === 'account') return 'account';
+    if (t === 'gifts' || t === 'friends_gifts' || t === 'friends' || t === 'relations' || t === 'posts') return 'gifts';
+    if (t === 'options' || t === 'account_privacy' || t === 'privacy') return 'options';
+    if (t === 'addons' || t === 'appearance' || t === 'frames_bg' || t === 'my_frames' || t === 'more') return 'addons';
+    return 'account';
   }
 
   function switchCustomizeTab(tab) {
     const resolved = normalizeCustomizeTabKey(tab);
+    if (resolved === 'admin') {
+      const u = state.user;
+      if (u && !u.isGuest && (isExclusiveOwnerObj(u) || hasPerm('access_panel'))) {
+        closeModal('customizeModal');
+        openAdminPanel('ranks_matrix');
+      }
+      return;
+    }
     state.activeCustomizeTab = resolved;
     document.querySelectorAll('.cust-tab').forEach((b) => b.classList.toggle('active', b.dataset.custTab === resolved));
-    ['info', 'appearance', 'frames_bg', 'friends_gifts', 'posts', 'account_privacy'].forEach((t) => {
+    ['account', 'gifts', 'options', 'addons'].forEach((t) => {
       $(`custPane_${t}`)?.classList.toggle('hidden', t !== resolved);
     });
   }
@@ -8504,62 +8975,20 @@
     if (!state.user || state.user.isGuest) {
       return showToast('حفظ وتعديل الملف الشخصي متاح للأعضاء المسجلين فقط.', true);
     }
-    const saveBtn = $('saveCustomizeBtn');
+    const saveBtn = $('custSavePendingMediaBtn');
     const prevHtml = saveBtn ? saveBtn.innerHTML : '';
     if (saveBtn) {
       saveBtn.disabled = true;
-      saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ في Firebase...';
+      saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
     }
     try {
-      const textColVal = $('custTextColor').value || '#0f172a';
-      const curFontFamilyVal = $('custFontFamily').value;
-      const curFontStyleVal = $('custFontStyle').value;
-      const curFontSizeVal = $('custFontSize') ? Number($('custFontSize').value) : 14;
-      const initStyleSnap = state.customizeInitialMsgStyle || {};
-      const customFields = { ...((state.user?.customFields && typeof state.user.customFields === 'object') ? state.user.customFields : {}) };
-      document.querySelectorAll('#custDynamicProfileFieldsWrap .cust-dynamic-field-inp').forEach((inp) => {
-        const fid = String(inp.dataset.fieldId || '').trim();
-        if (fid) customFields[fid] = inp.value.trim();
-      });
-      const bodyPayload = {
-        vipFamily: $('custVipFamily').value,
-        statusText: $('custStatusInput')?.value || '',
-        bio: $('custBioInput').value,
-        age: $('custAgeInput')?.value ? Number($('custAgeInput').value) : 0,
-        gender: $('custGenderSelect')?.value || '',
-        country: $('custCountryInput')?.value || '',
-        language: $('custLanguageSelect')?.value || 'العربية',
-        allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : true,
-        allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : true,
-        nameColor: $('custNameColor').value,
-        nameBgColor: $('custNameBgColor').dataset.cleared === '1' ? '' : $('custNameBgColor').value,
-        neonColor: $('custNeonColor').dataset.cleared === '1' ? '' : $('custNeonColor').value,
-        nameFontStyle: $('custNameFontStyle') ? $('custNameFontStyle').value : (curFontStyleVal || 'Normal'),
-        nameFontSize: $('custNameFontSize') ? Number($('custNameFontSize').value) : 14,
-        nameStyleMode: state.nameStyleMode || 'solid',
-        nameGradient: $('custNameGradient') ? $('custNameGradient').value : 'gold_royal',
-        nameAnim: $('custNameAnim')?.value || 'none',
-        nameAnimSpeed: $('custNameAnimSpeed')?.value || 'normal',
-        vipWings: $('custVipWingsToggle').checked,
-        customFields
-      };
-      if (state.pendingResetMsgStyle) {
-        bodyPayload.resetMsgStyle = true;
-      } else {
-        if (state.user?.hasCustomMsgColor || textColVal !== initStyleSnap.textColor) bodyPayload.textColor = textColVal;
-        if (state.user?.hasCustomMsgFont || curFontFamilyVal !== initStyleSnap.fontFamily) bodyPayload.fontFamily = curFontFamilyVal;
-        if (state.user?.hasCustomMsgStyle || curFontStyleVal !== initStyleSnap.fontStyle) bodyPayload.fontStyle = curFontStyleVal;
-        if (state.user?.hasCustomMsgSize || curFontSizeVal !== initStyleSnap.fontSize) bodyPayload.fontSize = curFontSizeVal;
-      }
+      const bodyPayload = {};
       if (state.pendingAvatarBlob) {
         const fdAv = new FormData();
         fdAv.append('file', state.pendingAvatarBlob);
         const avUp = await api('/api/upload/avatar', { method: 'POST', body: fdAv });
-        if (avUp?.user) {
-          state.user = avUp.user;
-        } else if (avUp?.url && state.user) {
-          state.user.avatarUrl = avUp.url;
-        }
+        if (avUp?.user) state.user = avUp.user;
+        else if (avUp?.url && state.user) state.user.avatarUrl = avUp.url;
       } else if (state.pendingAvatarDataUrl !== undefined) {
         bodyPayload.avatarUrl = state.pendingAvatarDataUrl;
       }
@@ -8568,22 +8997,21 @@
         const fdCov = new FormData();
         fdCov.append('file', state.pendingCoverBlob);
         const covUp = await api('/api/upload/cover', { method: 'POST', body: fdCov });
-        if (covUp?.user) {
-          state.user = covUp.user;
-        } else if (covUp?.url && state.user) {
-          state.user.coverUrl = covUp.url;
-        }
+        if (covUp?.user) state.user = covUp.user;
+        else if (covUp?.url && state.user) state.user.coverUrl = covUp.url;
       } else if (state.pendingCoverDataUrl !== undefined) {
         bodyPayload.coverUrl = state.pendingCoverDataUrl;
       }
 
-      if (!$('custDisplayNameWrap')?.classList.contains('hidden') && $('custDisplayName')) {
-        bodyPayload.displayName = $('custDisplayName').value;
+      if (Object.keys(bodyPayload).length) {
+        await commitUserCustomizationPatch(bodyPayload, { silentToast: true });
+      } else {
+        patchUserInLists(state.user);
+        persistSessionState(state.user, state.token, state.sessionId);
+        renderUserIdentity();
+        renderRoomUsers();
       }
-      const res = await api('/api/profile/customize', {
-        method: 'POST',
-        body: bodyPayload
-      });
+
       if (typeof clearPendingProfileMediaPreviews === 'function') {
         clearPendingProfileMediaPreviews();
       } else {
@@ -8592,24 +9020,1055 @@
         state.pendingAvatarBlob = null;
         state.pendingCoverBlob = null;
       }
-      state.user = res.user;
-      patchUserInLists(state.user);
-      persistSessionState(state.user, state.token);
-      syncLocalMirror();
-      renderUserIdentity();
-      renderRoomUsers();
       updateCustomizePreview();
-      showToast('تم حفظ وتطبيق تعديلات ملفك الشخصي في Firebase بنجاح!');
-      if (closeAfter) closeModal('customizeModal');
+      showToast('تم حفظ الصور وتحديث ملفك الشخصي في Firebase بنجاح!');
+      if (closeAfter) closeCustomizeSubModal();
     } catch (err) {
-      showToast(err.message, true);
+      showToast(err.message || 'فشل حفظ الصورة.', true);
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
-        saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات';
-        saveBtn.classList.toggle('has-pending-media', state.pendingAvatarDataUrl !== undefined || state.pendingCoverDataUrl !== undefined || Boolean(state.pendingAvatarBlob || state.pendingCoverBlob));
+        saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ الصورة/الغلاف';
       }
     }
+  }
+
+  function openCustomizeSubModal(kind) {
+    const u = state.user;
+    if (!u) return;
+    if (kind === 'name_color') return openColorFontPickerModal('name');
+    if (kind === 'msg_color') return openColorFontPickerModal('msg');
+    if (!ensureChatAppShellMounted()) return;
+
+    const modal = $('custSubEditorModal');
+    const titleEl = $('custSubEditorTitle');
+    const bodyEl = $('custSubEditorBody');
+    const footerEl = $('custSubEditorFooter');
+    if (!modal || !titleEl || !bodyEl || !footerEl) return;
+
+    const isGuestUser = Boolean(u.isGuest || u.role === 'guest');
+    const isOwner = isExclusiveOwnerObj(u);
+    const cf = getMergedUserCustomFields(u);
+    const canAddons = !isGuestUser && (isOwner || hasPerm('use_addons'));
+    const canBgEff = canAddons && passesSettingRankThreshold('min_rank_bg_effect', 'member');
+
+    state.activeCustSubEditor = kind;
+    footerEl.innerHTML = '';
+    footerEl.classList.add('hidden');
+
+    const withLoadingSave = (btn, handler) => {
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const orig = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        try {
+          await handler();
+        } catch (err) {
+          showToast(err.message || 'تعذر الحفظ.', true);
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = orig;
+        }
+      });
+    };
+
+    const setFooterSave = (label, onSave) => {
+      footerEl.classList.remove('hidden');
+      footerEl.innerHTML = `<button type="button" id="custSubSaveBtn" class="btn-primary" style="width:100%;"><i class="fa-solid fa-floppy-disk"></i> ${escapeHtml(label || 'حفظ في Firebase')}</button>`;
+      withLoadingSave($('custSubSaveBtn'), onSave);
+    };
+
+    if (kind === 'edit_data') {
+      titleEl.innerHTML = '<i class="fa-solid fa-id-card"></i> تحرير البيانات';
+      const ageOpts = ['<option value="">غير محدد</option>'];
+      for (let a = 13; a <= 99; a += 1) {
+        ageOpts.push(`<option value="${a}" ${Number(u.age) === a ? 'selected' : ''}>${a} سنة</option>`);
+      }
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subAgeSelect">العمر</label>
+            <select id="subAgeSelect">${ageOpts.join('')}</select>
+          </div>
+          <div class="sub-field-row">
+            <label for="subGenderSelect">الجنس</label>
+            <select id="subGenderSelect">
+              <option value="" ${!u.gender ? 'selected' : ''}>غير محدد</option>
+              <option value="ذكر" ${u.gender === 'ذكر' ? 'selected' : ''}>ذكر</option>
+              <option value="أنثى" ${u.gender === 'أنثى' ? 'selected' : ''}>أنثى</option>
+            </select>
+          </div>
+          <div class="sub-field-row">
+            <label for="subCountryInput">الدولة</label>
+            <input type="text" id="subCountryInput" maxlength="40" value="${escapeHtml(u.country || '')}" placeholder="مثال: السعودية، الأردن، مصر..." />
+          </div>
+          <div class="sub-field-row">
+            <label for="subVipFamilyInput">العائلة الملكية / القبيلة</label>
+            <input type="text" id="subVipFamilyInput" maxlength="40" value="${escapeHtml(u.vipFamily || '')}" placeholder="اسم العائلة (اختياري)" />
+          </div>
+        </div>
+      `;
+      setFooterSave('حفظ البيانات', async () => {
+        await commitUserCustomizationPatch({
+          age: $('subAgeSelect')?.value ? Number($('subAgeSelect').value) : 0,
+          gender: $('subGenderSelect')?.value || '',
+          country: $('subCountryInput')?.value.trim() || '',
+          vipFamily: $('subVipFamilyInput')?.value.trim() || ''
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'edit_bio') {
+      titleEl.innerHTML = '<i class="fa-solid fa-feather-pointed"></i> تحرير معلوماتي';
+      const dynFields = (state.settings?.custom_profile_fields || []).filter((f) => f && f.enabled !== false && f.label);
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subBioInput">النبذة التعريفية</label>
+            <textarea id="subBioInput" rows="4" maxlength="220" placeholder="اكتب نبذة مختصرة تعبر عنك...">${escapeHtml(u.bio || '')}</textarea>
+          </div>
+          ${dynFields.map((fld) => `
+            <div class="sub-field-row">
+              <label>${escapeHtml(fld.label)}</label>
+              <input type="text" class="sub-dyn-field-inp" data-field-id="${escapeHtml(fld.id)}" value="${escapeHtml(cf[fld.id] || '')}" placeholder="${escapeHtml(fld.placeholder || fld.label)}" maxlength="120" />
+            </div>
+          `).join('')}
+        </div>
+      `;
+      setFooterSave('حفظ المعلومات', async () => {
+        const nextDyn = {};
+        bodyEl.querySelectorAll('.sub-dyn-field-inp').forEach((inp) => {
+          const fid = String(inp.dataset.fieldId || '').trim();
+          if (fid) nextDyn[fid] = inp.value.trim();
+        });
+        await commitUserCustomizationPatch({
+          bio: $('subBioInput')?.value.trim() || '',
+          customFields: nextDyn
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'edit_name') {
+      titleEl.innerHTML = '<i class="fa-solid fa-signature"></i> تغيير اسم المستخدم';
+      const canChangeName = !isGuestUser && (isOwner || hasPerm('change_name'));
+      if (!canChangeName) {
+        bodyEl.innerHTML = `
+          <div class="sub-info-banner">
+            <i class="fa-solid fa-lock"></i>
+            <span>تغيير الاسم المستعار مقيّد حالياً لرتبة أعلى من رتبتك الحالية.</span>
+          </div>
+        `;
+      } else {
+        bodyEl.innerHTML = `
+          <div class="sub-editor-form">
+            <div class="sub-field-row">
+              <label for="subDisplayNameInput">الاسم المستعار الجديد</label>
+              <input type="text" id="subDisplayNameInput" maxlength="32" value="${escapeHtml(u.displayName || u.name || '')}" placeholder="اكتب اسمك داخل الشات" />
+            </div>
+            <p class="muted" style="font-size:11.5px;">سيتم تحديث اسمك في الغرفة والرسائل والملف الشخصي فوراً.</p>
+          </div>
+        `;
+        setFooterSave('حفظ الاسم الجديد', async () => {
+          const val = $('subDisplayNameInput')?.value.trim() || '';
+          if (val.length < 2) throw new Error('الاسم قصير جداً.');
+          await commitUserCustomizationPatch({ displayName: val });
+          closeCustomizeSubModal();
+        });
+      }
+    } else if (kind === 'edit_status') {
+      titleEl.innerHTML = '<i class="fa-solid fa-circle-dot"></i> تعديل الحالة';
+      const presets = ['متاح للحديث', 'في الاستماع 🎧', 'مشغول حالياً', 'أهلاً بالجميع 🌹', 'استراحة قصيرة ☕'];
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subStatusInput">الحالة الشخصية</label>
+            <input type="text" id="subStatusInput" maxlength="90" value="${escapeHtml(u.statusText || '')}" placeholder="اكتب حالتك الحالية..." />
+          </div>
+          <div class="sub-preset-chips">
+            ${presets.map((p) => `<button type="button" class="qu-inline-preset-chip sub-status-chip" data-val="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join('')}
+          </div>
+        </div>
+      `;
+      bodyEl.querySelectorAll('.sub-status-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          if ($('subStatusInput')) $('subStatusInput').value = chip.dataset.val || '';
+        });
+      });
+      setFooterSave('حفظ الحالة', async () => {
+        await commitUserCustomizationPatch({ statusText: $('subStatusInput')?.value.trim() || '' });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'mini_msg') {
+      titleEl.innerHTML = '<i class="fa-solid fa-comment-dots"></i> رسالة مصغرة';
+      const myPosts = (state.social?.wallPosts || []).filter((p) => p.author_key === u.key).slice(0, 5);
+      const allowWall = isFeatureEnabled('feat_profile_wall') && !isGuestUser;
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subMiniMsgInput">الرسالة المصغرة في بطاقتك</label>
+            <input type="text" id="subMiniMsgInput" maxlength="90" value="${escapeHtml(cf.mini_msg || '')}" placeholder="تظهر كشريط أنيق أسفل اسمك..." />
+          </div>
+          ${allowWall ? `
+            <div class="sub-divider"></div>
+            <div class="sub-field-row">
+              <label for="subWallPostInput">أو انشر على حائطك العام</label>
+              <textarea id="subWallPostInput" rows="2" maxlength="300" placeholder="اكتب منشوراً لحائطك..."></textarea>
+              <button type="button" id="subWallPostSubmitBtn" class="btn-secondary btn-xs" style="align-self:flex-start;"><i class="fa-solid fa-paper-plane"></i> نشر على الحائط</button>
+            </div>
+            ${myPosts.length ? `
+              <div class="sub-mini-wall-list">
+                ${myPosts.map((p) => `<div class="sub-wall-item"><p>${escapeHtml(p.content)}</p><span class="muted"><i class="fa-solid fa-heart"></i> ${p.likes_count || 0}</span></div>`).join('')}
+              </div>
+            ` : ''}
+          ` : ''}
+        </div>
+      `;
+      withLoadingSave($('subWallPostSubmitBtn'), async () => {
+        const content = $('subWallPostInput')?.value.trim() || '';
+        if (!content) throw new Error('اكتب نص المنشور أولاً.');
+        await api('/api/wall', { method: 'POST', body: { content } });
+        showToast('تم النشر على حائطك بنجاح!');
+        if ($('subWallPostInput')) $('subWallPostInput').value = '';
+        try {
+          const socialRes = await api('/api/social/state');
+          if (socialRes) state.social = { ...state.social, ...socialRes };
+        } catch {
+          // ignore
+        }
+        openCustomizeSubModal('mini_msg');
+      });
+      setFooterSave('حفظ الرسالة المصغرة', async () => {
+        await commitUserCustomizationPatch({
+          customFields: { mini_msg: ($('subMiniMsgInput')?.value || '').trim().slice(0, 90) }
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'privacy') {
+      titleEl.innerHTML = '<i class="fa-solid fa-user-shield"></i> إعدادات الخصوصية';
+      const priv = parsePrivacySettings(u);
+      const rows = [
+        { key: 'age', label: 'إظهار العمر في البروفايل', icon: 'fa-cake-candles', val: priv.age },
+        { key: 'gender', label: 'إظهار الجنس في البروفايل', icon: 'fa-venus-mars', val: priv.gender },
+        { key: 'location', label: 'إظهار البلد / الموقع', icon: 'fa-earth-asia', val: priv.location },
+        { key: 'friends', label: 'إظهار قائمة الأصدقاء', icon: 'fa-user-group', val: priv.friends },
+        { key: 'gifts', label: 'إظهار تبويب الهدايا', icon: 'fa-gift', val: priv.gifts },
+        { key: 'points', label: 'إظهار نقاط التفاعل والروبي', icon: 'fa-gem', val: priv.points },
+        { key: 'pmRequests', label: 'السماح بطلبات المحادثة الخاصة', icon: 'fa-envelope', val: priv.pmRequests }
+      ];
+      bodyEl.innerHTML = `
+        <div class="sub-switches-list">
+          ${rows.map((r) => `
+            <label class="cust-switch-row">
+              <span class="cust-switch-label"><i class="fa-solid ${r.icon}"></i> ${escapeHtml(r.label)}</span>
+              <span class="cust-toggle-switch">
+                <input type="checkbox" class="sub-priv-chk" data-priv-key="${r.key}" ${r.val ? 'checked' : ''} />
+                <span class="cust-toggle-slider"></span>
+              </span>
+            </label>
+          `).join('')}
+        </div>
+      `;
+      setFooterSave('حفظ إعدادات الخصوصية', async () => {
+        const nextPriv = { ...priv };
+        bodyEl.querySelectorAll('.sub-priv-chk').forEach((chk) => {
+          nextPriv[chk.dataset.privKey] = Boolean(chk.checked);
+        });
+        await commitUserCustomizationPatch({
+          allowPm: nextPriv.pmRequests,
+          customFields: { priv_mask: encodePrivacyMask(nextPriv) }
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'sounds') {
+      titleEl.innerHTML = '<i class="fa-solid fa-volume-high"></i> إعدادات الأصوات والإشعارات';
+      const vol = state.soundMuted ? 0 : Math.max(0, Math.min(10, Math.round(Number(state.soundVolume ?? 8))));
+      const pushEnabled = 'Notification' in window && Notification.permission === 'granted';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <label class="cust-switch-row">
+            <span class="cust-switch-label"><i class="fa-solid fa-volume-xmark"></i> كتم جميع أصوات التنبيهات</span>
+            <span class="cust-toggle-switch">
+              <input type="checkbox" id="subMuteSoundsToggle" ${state.soundMuted || vol === 0 ? 'checked' : ''} />
+              <span class="cust-toggle-slider"></span>
+            </span>
+          </label>
+          <div class="sub-field-row">
+            <label>مستوى الصوت (<span id="subSoundVolumeVal">${vol === 0 ? 'صامت (0)' : `${vol} / 10`}</span>)</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="range" id="subSoundVolumeRange" min="0" max="10" step="1" value="${vol}" style="flex:1;" />
+              <button type="button" id="subSoundTestBtn" class="btn-secondary btn-xs">تجربة</button>
+            </div>
+          </div>
+          <button type="button" id="subEnablePushBtn" class="btn-primary btn-xs" style="width:100%;">
+            <i class="fa-solid fa-bell"></i> ${pushEnabled ? 'إشعارات المتصفح مفعّلة ✓' : 'تفعيل إشعارات المتصفح'}
+          </button>
+        </div>
+      `;
+      $('subMuteSoundsToggle')?.addEventListener('change', (e) => {
+        const checked = Boolean(e.target.checked);
+        const targetVol = checked ? 0 : Math.max(1, Math.round(Number(state.settings?.sound_default_volume ?? 8) || 8));
+        setMemberSoundVolume(targetVol, { persist: true, showToastMsg: true });
+        if ($('subSoundVolumeRange')) $('subSoundVolumeRange').value = String(targetVol);
+        if ($('subSoundVolumeVal')) $('subSoundVolumeVal').textContent = targetVol === 0 ? 'صامت (0)' : `${targetVol} / 10`;
+        refreshCustomizeDynamicSubtitles();
+      });
+      $('subSoundVolumeRange')?.addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        setMemberSoundVolume(val, { persist: true, showToastMsg: false });
+        if ($('subMuteSoundsToggle')) $('subMuteSoundsToggle').checked = val === 0;
+        if ($('subSoundVolumeVal')) $('subSoundVolumeVal').textContent = val === 0 ? 'صامت (0)' : `${val} / 10`;
+        refreshCustomizeDynamicSubtitles();
+      });
+      $('subSoundTestBtn')?.addEventListener('click', () => {
+        const curVol = readEffectiveSoundVolume();
+        if (curVol <= 0) return showToast('ارفع مؤشر الصوت عن 0 للتجربة.');
+        playNotificationChime('notif', { ignoreMute: true, overrideVolume: curVol });
+      });
+      $('subEnablePushBtn')?.addEventListener('click', async () => {
+        const ok = await requestWebPushPermission();
+        if (ok && $('subEnablePushBtn')) {
+          $('subEnablePushBtn').innerHTML = '<i class="fa-solid fa-bell"></i> إشعارات المتصفح مفعّلة ✓';
+        }
+      });
+    } else if (kind === 'records') {
+      titleEl.innerHTML = '<i class="fa-solid fa-clipboard-list"></i> إعدادات السجل والروابط';
+      const rec = parseRecordFlags(u);
+      const { interactionRank, richRank } = computeUserRanks(u.key);
+      const profileLink = isGuestUser ? '' : `${window.location.origin}/?profile=${encodeURIComponent(u.key)}`;
+      const refLink = !isGuestUser && u.userId ? `${window.location.origin}/?ref=${u.userId}` : '';
+      const bonus = Number(state.settings?.referral_bonus) || 200;
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="stats-grid">
+            <div class="stat-mini"><span>ترتيب التفاعل</span><strong>${isGuestUser ? '-' : (interactionRank > 0 ? `#${interactionRank}` : '-')}</strong></div>
+            <div class="stat-mini"><span>ترتيب الثراء</span><strong>${isGuestUser ? '-' : (richRank > 0 ? `#${richRank}` : '-')}</strong></div>
+          </div>
+          ${profileLink ? `
+            <div class="sub-field-row">
+              <label>رابط ملفك الشخصي</label>
+              <div class="profile-link-box">
+                <input type="text" id="subProfileLinkInput" readonly value="${escapeHtml(profileLink)}" />
+                <button type="button" id="subCopyProfBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-copy"></i> نسخ</button>
+              </div>
+            </div>
+          ` : ''}
+          ${refLink ? `
+            <div class="referral-invite-box">
+              <strong><i class="fa-solid fa-share-nodes"></i> رابط الدعوة (${Number(u.invitesCount || 0)} مدعو • +${bonus} روبي)</strong>
+              <div class="profile-link-box">
+                <input type="text" readonly value="${escapeHtml(refLink)}" />
+                <button type="button" id="subCopyRefBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-copy"></i> نسخ</button>
+              </div>
+            </div>
+          ` : ''}
+          ${!isGuestUser ? `
+            <div class="sub-switches-list">
+              <label class="cust-switch-row">
+                <span class="cust-switch-label"><i class="fa-solid fa-eye"></i> تسجيل زيارات ملفك الشخصي</span>
+                <span class="cust-toggle-switch">
+                  <input type="checkbox" id="subRecVisitsChk" ${rec.recordVisits ? 'checked' : ''} />
+                  <span class="cust-toggle-slider"></span>
+                </span>
+              </label>
+              <label class="cust-switch-row">
+                <span class="cust-switch-label"><i class="fa-solid fa-bolt"></i> الاحتفاظ بسجل نقاط التفاعل</span>
+                <span class="cust-toggle-switch">
+                  <input type="checkbox" id="subRecActivityChk" ${rec.recordActivity ? 'checked' : ''} />
+                  <span class="cust-toggle-slider"></span>
+                </span>
+              </label>
+            </div>
+          ` : ''}
+        </div>
+      `;
+      $('subCopyProfBtn')?.addEventListener('click', async () => {
+        const ok = await copyTextWithFallback(profileLink);
+        showToast(ok ? 'تم نسخ رابط حسابك الشخصي!' : 'انسخ الرابط يدوياً.', !ok);
+      });
+      $('subCopyRefBtn')?.addEventListener('click', async () => {
+        const ok = await copyTextWithFallback(refLink);
+        showToast(ok ? 'تم نسخ رابط الدعوة!' : 'انسخ الرابط يدوياً.', !ok);
+      });
+      if (!isGuestUser) {
+        setFooterSave('حفظ إعدادات السجل', async () => {
+          const flags = `${$('subRecVisitsChk')?.checked ? '1' : '0'}${$('subRecActivityChk')?.checked ? '1' : '0'}`;
+          await commitUserCustomizationPatch({ customFields: { rec_flags: flags } });
+          closeCustomizeSubModal();
+        });
+      }
+    } else if (kind === 'friends') {
+      titleEl.innerHTML = '<i class="fa-solid fa-user-group"></i> إدارة الأصدقاء';
+      const friends = Array.isArray(state.social?.friends) ? state.social.friends : [];
+      const pending = friends.filter((f) => f.status !== 'accepted');
+      const accepted = friends.filter((f) => f.status === 'accepted');
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          ${pending.length ? `
+            <div class="sub-section-head">طلبات معلقة (${pending.length})</div>
+            ${pending.map((f) => `
+              <div class="admin-list-card">
+                <div><strong>${escapeHtml(f.friend_name)}</strong><div class="muted">${f.direction === 'incoming' ? 'طلب صداقة وارد' : 'بانتظار القبول'}</div></div>
+                <div style="display:flex;gap:4px;">
+                  ${f.direction === 'incoming' ? `<button type="button" class="btn-primary btn-xs sub-fr-accept" data-rid="${escapeHtml(f.id || '')}" data-fk="${escapeHtml(f.friend_key)}">قبول</button>` : ''}
+                  <button type="button" class="btn-danger btn-xs sub-fr-decline" data-rid="${escapeHtml(f.id || '')}" data-fk="${escapeHtml(f.friend_key)}">رفض</button>
+                </div>
+              </div>
+            `).join('')}
+          ` : ''}
+          <div class="sub-section-head">الأصدقاء (${accepted.length})</div>
+          ${accepted.length ? accepted.map((f) => `
+            <div class="admin-list-card">
+              <div><strong>${escapeHtml(f.friend_name)}</strong><div class="muted">${f.online ? 'متصل الآن 🟢' : 'غير متصل'}</div></div>
+              <button type="button" class="btn-secondary btn-xs sub-fr-pm" data-fk="${escapeHtml(f.friend_key)}" data-fn="${escapeHtml(f.friend_name)}">مراسلة</button>
+            </div>
+          `).join('') : '<div class="muted" style="text-align:center;padding:10px;">لا يوجد أصدقاء مضافون بعد.</div>'}
+        </div>
+      `;
+      bodyEl.querySelectorAll('.sub-fr-accept, .sub-fr-decline').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const action = btn.classList.contains('sub-fr-accept') ? 'accept' : 'decline';
+          try {
+            await api('/api/friends/respond', { method: 'POST', body: { requestId: btn.dataset.rid, fromKey: btn.dataset.fk, action } });
+            const socialRes = await api('/api/social/state');
+            if (socialRes) state.social = { ...state.social, ...socialRes };
+            updateFriendAndPmBadges();
+            refreshCustomizeDynamicSubtitles();
+            openCustomizeSubModal('friends');
+            showToast(action === 'accept' ? 'تم قبول الصداقة!' : 'تم إزالة الطلب.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      });
+      bodyEl.querySelectorAll('.sub-fr-pm').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          closeCustomizeSubModal();
+          closeModal('customizeModal');
+          openSocialModal('pm', { key: btn.dataset.fk, name: btn.dataset.fn });
+        });
+      });
+    } else if (kind === 'ignore') {
+      titleEl.innerHTML = '<i class="fa-solid fa-ban"></i> إدارة التجاهل';
+      const keys = getIgnoredUserKeys();
+      bodyEl.innerHTML = keys.length
+        ? `<div class="sub-editor-form">${keys.map((k) => {
+            const match = state.onlineUsers.find((x) => x.key === k) || state.persistentMembers.find((x) => x.key === k);
+            const label = match ? (match.displayName || match.name) : k;
+            return `
+              <div class="admin-list-card">
+                <div><strong>${escapeHtml(label)}</strong><div class="muted">${escapeHtml(k)}</div></div>
+                <button type="button" class="btn-secondary btn-xs sub-unignore-btn" data-uk="${escapeHtml(k)}">إلغاء التجاهل</button>
+              </div>
+            `;
+          }).join('')}</div>`
+        : '<div class="muted" style="text-align:center;padding:18px;">لا يوجد أي عضو في قائمة التجاهل حالياً.</div>';
+      bodyEl.querySelectorAll('.sub-unignore-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await setUserIgnored(btn.dataset.uk, false);
+            refreshCustomizeDynamicSubtitles();
+            openCustomizeSubModal('ignore');
+            showToast('تم فك التجاهل عن العضو.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      });
+    } else if (kind === 'pm_settings') {
+      titleEl.innerHTML = '<i class="fa-solid fa-envelope-open-text"></i> إعدادات محادثات الخاص';
+      const priv = parsePrivacySettings(u);
+      bodyEl.innerHTML = `
+        <div class="sub-switches-list">
+          <label class="cust-switch-row">
+            <span class="cust-switch-label"><i class="fa-solid fa-message"></i> استقبال الرسائل الخاصة</span>
+            <span class="cust-toggle-switch">
+              <input type="checkbox" id="subAllowPmToggle" ${u.allowPm !== false ? 'checked' : ''} />
+              <span class="cust-toggle-slider"></span>
+            </span>
+          </label>
+          <label class="cust-switch-row">
+            <span class="cust-switch-label"><i class="fa-solid fa-microphone"></i> السماح بطلبات المايك والمكالمات</span>
+            <span class="cust-toggle-switch">
+              <input type="checkbox" id="subAllowCallsToggle" ${u.allowCalls !== false ? 'checked' : ''} />
+              <span class="cust-toggle-slider"></span>
+            </span>
+          </label>
+          <label class="cust-switch-row">
+            <span class="cust-switch-label"><i class="fa-solid fa-user-check"></i> إظهار زر المراسلة في بطاقتك</span>
+            <span class="cust-toggle-switch">
+              <input type="checkbox" id="subPrivPmReqToggle" ${priv.pmRequests ? 'checked' : ''} />
+              <span class="cust-toggle-slider"></span>
+            </span>
+          </label>
+        </div>
+      `;
+      setFooterSave('حفظ إعدادات الخاص', async () => {
+        const allowPm = Boolean($('subAllowPmToggle')?.checked);
+        const allowCalls = Boolean($('subAllowCallsToggle')?.checked);
+        const nextPriv = { ...priv, pmRequests: Boolean($('subPrivPmReqToggle')?.checked) && allowPm };
+        await commitUserCustomizationPatch({
+          allowPm,
+          allowCalls,
+          customFields: { priv_mask: encodePrivacyMask(nextPriv) }
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'rank_status') {
+      titleEl.innerHTML = '<i class="fa-solid fa-crown"></i> إعدادات المكانة';
+      const canStealth = !isGuestUser && (isOwner || hasPerm('stealth'));
+      const rk = getRank(u.role);
+      const lvlNum = Math.max(1, Number(u.level) || Number(rk?.power) || 1);
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="admin-list-card">
+            <div><strong>الرتبة الحالية</strong><div class="muted">${escapeHtml(rk.label)}</div></div>
+            <span class="store-owned-badge">المستوى ${lvlNum}</span>
+          </div>
+          <div class="admin-list-card">
+            <div><strong>العائلة الملكية</strong><div class="muted">${u.vipFamily ? escapeHtml(u.vipFamily) : 'غير محددة'}</div></div>
+            <strong>${Number(u.activityPoints || 0)} نقطة</strong>
+          </div>
+          ${canStealth ? `
+            <label class="cust-switch-row" style="border-color:rgba(168,85,247,0.45);background:rgba(109,40,217,0.16);">
+              <span class="cust-switch-label"><i class="fa-solid fa-user-secret" style="color:#c084fc;"></i> تفعيل وضع التخفي الكامل</span>
+              <span class="cust-toggle-switch">
+                <input type="checkbox" id="subStealthToggle" ${Boolean(u.isStealth || u.isHidden) ? 'checked' : ''} />
+                <span class="cust-toggle-slider"></span>
+              </span>
+            </label>
+          ` : ''}
+        </div>
+      `;
+      $('subStealthToggle')?.addEventListener('change', async (e) => {
+        await applyStealthState(Boolean(e.target.checked));
+        refreshCustomizeDynamicSubtitles();
+      });
+    } else if (kind === 'lang_location') {
+      titleEl.innerHTML = '<i class="fa-solid fa-globe"></i> اللغة والموقع';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subLanguageSelect">لغة الواجهة</label>
+            <select id="subLanguageSelect">
+              <option value="العربية" ${(u.language || 'العربية') === 'العربية' ? 'selected' : ''}>العربية</option>
+              <option value="English" ${u.language === 'English' ? 'selected' : ''}>English</option>
+              <option value="Français" ${u.language === 'Français' ? 'selected' : ''}>Français</option>
+            </select>
+          </div>
+          <div class="sub-field-row">
+            <label for="subLocationCountryInput">الدولة / الموقع</label>
+            <input type="text" id="subLocationCountryInput" maxlength="40" value="${escapeHtml(u.country || '')}" placeholder="مثال: الكويت، الإمارات، العراق..." />
+          </div>
+        </div>
+      `;
+      setFooterSave('حفظ اللغة والموقع', async () => {
+        await commitUserCustomizationPatch({
+          language: $('subLanguageSelect')?.value || 'العربية',
+          country: $('subLocationCountryInput')?.value.trim() || ''
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'login_pref') {
+      titleEl.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> خيار تسجيل الدخول';
+      const autoOn = (() => {
+        try {
+          return localStorage.getItem(LOGIN_AUTO_PREF_KEY) !== '0';
+        } catch {
+          return true;
+        }
+      })();
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <label class="cust-switch-row">
+            <span class="cust-switch-label"><i class="fa-solid fa-bolt"></i> حفظ الجلسة والدخول التلقائي</span>
+            <span class="cust-toggle-switch">
+              <input type="checkbox" id="subAutoLoginToggle" ${autoOn ? 'checked' : ''} />
+              <span class="cust-toggle-slider"></span>
+            </span>
+          </label>
+          <p class="muted" style="font-size:11.5px;">عند تفعيله يحتفظ المتصفح بجلستك عند إعادة فتح الشات، وعند إيقافه يمكنك مسح الجلسة المحلية عند الخروج.</p>
+        </div>
+      `;
+      $('subAutoLoginToggle')?.addEventListener('change', (e) => {
+        const checked = Boolean(e.target.checked);
+        try {
+          localStorage.setItem(LOGIN_AUTO_PREF_KEY, checked ? '1' : '0');
+        } catch {
+          // ignore
+        }
+        refreshCustomizeDynamicSubtitles();
+        showToast(checked ? 'تم تفعيل حفظ الجلسة التلقائي.' : 'سيتم طلب تأكيد الدخول في الزيارات القادمة.');
+      });
+    } else if (kind === 'edit_email') {
+      titleEl.innerHTML = '<i class="fa-solid fa-at"></i> تعديل البريد الإلكتروني';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subCredEmailInput">البريد الإلكتروني الجديد</label>
+            <input type="email" id="subCredEmailInput" value="${escapeHtml(u.email || '')}" placeholder="name@example.com" dir="ltr" />
+          </div>
+          <div class="sub-field-row">
+            <label for="subCredEmailCurPass">كلمة المرور الحالية (للتأكيد)</label>
+            <input type="password" id="subCredEmailCurPass" placeholder="••••••••" />
+          </div>
+        </div>
+      `;
+      setFooterSave('تحديث البريد الإلكتروني', async () => {
+        const email = $('subCredEmailInput')?.value.trim() || '';
+        const currentPassword = $('subCredEmailCurPass')?.value || '';
+        if (!email || !email.includes('@')) throw new Error('أدخل بريداً إلكترونياً صالحاً.');
+        const res = await api('/api/profile/credentials', {
+          method: 'POST',
+          body: { email, currentPassword }
+        });
+        if (res?.user) {
+          state.user = res.user;
+          persistSessionState(state.user, state.token, state.sessionId);
+          updateCustomizePreview();
+        }
+        showToast('تم تحديث البريد الإلكتروني بنجاح!');
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'edit_password') {
+      titleEl.innerHTML = '<i class="fa-solid fa-key"></i> تغيير الباسورد';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subCurPassInput">كلمة المرور الحالية</label>
+            <input type="password" id="subCurPassInput" placeholder="أدخل كلمة المرور الحالية" />
+          </div>
+          <div class="sub-field-row">
+            <label for="subNewPassInput">كلمة المرور الجديدة</label>
+            <input type="password" id="subNewPassInput" placeholder="6 أحرف على الأقل" />
+          </div>
+          <div class="sub-field-row">
+            <label for="subConfirmPassInput">تأكيد كلمة المرور الجديدة</label>
+            <input type="password" id="subConfirmPassInput" placeholder="أعد كتابة كلمة المرور الجديدة" />
+          </div>
+        </div>
+      `;
+      setFooterSave('تحديث كلمة المرور', async () => {
+        const currentPassword = $('subCurPassInput')?.value || '';
+        const newPassword = $('subNewPassInput')?.value || '';
+        const confirmPassword = $('subConfirmPassInput')?.value || '';
+        if (!currentPassword || !newPassword) throw new Error('أدخل كلمة المرور الحالية والجديدة.');
+        if (newPassword.length < 4) throw new Error('كلمة المرور الجديدة قصيرة جداً.');
+        if (newPassword !== confirmPassword) throw new Error('كلمتا المرور غير متطابقتين.');
+        const res = await api('/api/profile/credentials', {
+          method: 'POST',
+          body: { email: u.email || '', currentPassword, newPassword }
+        });
+        if (res?.user) {
+          state.user = res.user;
+          persistSessionState(state.user, state.token, state.sessionId);
+        }
+        showToast('تم تغيير كلمة المرور بنجاح!');
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'logout_opts') {
+      titleEl.innerHTML = '<i class="fa-solid fa-right-from-bracket"></i> خيارات الخروج';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <button type="button" id="subDoLogoutNowBtn" class="btn-danger" style="width:100%;"><i class="fa-solid fa-right-from-bracket"></i> تسجيل الخروج الآن</button>
+          <button type="button" id="subLogoutForgetBtn" class="btn-secondary" style="width:100%;"><i class="fa-solid fa-eraser"></i> مسح التفضيلات والخروج</button>
+        </div>
+      `;
+      $('subDoLogoutNowBtn')?.addEventListener('click', () => {
+        closeCustomizeSubModal();
+        closeModal('customizeModal');
+        logoutUser({ explicit: true });
+      });
+      $('subLogoutForgetBtn')?.addEventListener('click', () => {
+        try {
+          localStorage.setItem(LOGIN_AUTO_PREF_KEY, '0');
+          localStorage.removeItem(getIgnoredStorageKey());
+        } catch {
+          // ignore
+        }
+        closeCustomizeSubModal();
+        closeModal('customizeModal');
+        logoutUser({ explicit: true });
+      });
+    } else if (kind === 'delete_account') {
+      titleEl.innerHTML = '<i class="fa-solid fa-user-slash"></i> حذف العضوية';
+      if (isOwner) {
+        bodyEl.innerHTML = `
+          <div class="sub-info-banner danger">
+            <i class="fa-solid fa-shield-halved"></i>
+            <span>حساب مالك الموقع محمي ولا يمكن حذفه من الواجهة حفاظاً على أمان الغرف والأعضاء.</span>
+          </div>
+        `;
+      } else {
+        bodyEl.innerHTML = `
+          <div class="sub-editor-form">
+            <div class="sub-info-banner danger">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span>سيتم إرسال طلب رسمي لحذف العضوية نهائياً من النظام ومراجعة سجلها من قِبل الإدارة.</span>
+            </div>
+            <div class="sub-field-row">
+              <label for="subDeleteReasonInput">سبب طلب الحذف (اختياري)</label>
+              <textarea id="subDeleteReasonInput" rows="2" maxlength="200" placeholder="اكتب السبب باختصار..."></textarea>
+            </div>
+            <label class="cust-switch-row">
+              <span class="cust-switch-label">تسجيل الخروج مباشرة بعد إرسال الطلب</span>
+              <span class="cust-toggle-switch">
+                <input type="checkbox" id="subDeleteLogoutChk" checked />
+                <span class="cust-toggle-slider"></span>
+              </span>
+            </label>
+          </div>
+        `;
+        setFooterSave('تأكيد طلب حذف العضوية', async () => {
+          const reason = $('subDeleteReasonInput')?.value.trim() || 'رغبة شخصية';
+          await api('/api/reports', {
+            method: 'POST',
+            body: {
+              targetKey: u.key,
+              targetName: u.displayName || u.name,
+              reason: `[طلب حذف عضوية دائم] ${reason}`,
+              roomId: state.currentRoom?.id || 'general'
+            }
+          });
+          const shouldLogout = Boolean($('subDeleteLogoutChk')?.checked);
+          closeCustomizeSubModal();
+          showToast('تم إرسال طلب حذف العضوية للإدارة بنجاح.');
+          if (shouldLogout) {
+            closeModal('customizeModal');
+            logoutUser({ explicit: true });
+          }
+        });
+      }
+    } else if (kind === 'addon_frames') {
+      titleEl.innerHTML = '<i class="fa-solid fa-circle-dot"></i> الإطارات الملكية';
+      bodyEl.innerHTML = `<div id="custFramesGrid" class="unified-addons-grid"></div>`;
+      renderCustomizeAddonsGrids(canAddons, canBgEff);
+    } else if (kind === 'addon_shine') {
+      titleEl.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> لمعة الاسم ولوحاته';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-section-head">لمعة الاسم</div>
+          <div id="custShineGrid" class="unified-addons-grid"></div>
+          <div class="sub-section-head" style="margin-top:8px;">لوحات الاسم المزخرفة</div>
+          <div id="custNameplatesGrid" class="unified-addons-grid"></div>
+        </div>
+      `;
+      renderCustomizeAddonsGrids(canAddons, canBgEff);
+    } else if (kind === 'addon_avatar') {
+      titleEl.innerHTML = '<i class="fa-solid fa-image"></i> صورة شخصية متحركة وغلاف';
+      const gifAllowed = canUploadAnimatedGif(u);
+      const canAv = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
+      const canCov = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-media-preview-row">
+            <div id="subMediaAvatarSlot">${formatAvatarHTML(u, 'xl')}</div>
+            <div style="flex:1;min-width:0;">
+              <strong>الصورة الشخصية</strong>
+              <p class="muted" style="font-size:11.5px;">${gifAllowed ? 'يدعم صور GIF المتحركة + ضغط تلقائي ذكي للصور الثابتة.' : 'يدعم ضغط JPG/PNG التلقائي (GIF لأعلى الرتب).'}</p>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${canAv ? '<button type="button" id="subPickAvatarBtn" class="btn-primary btn-xs"><i class="fa-solid fa-camera"></i> اختيار صورة شخصية</button>' : ''}
+            ${canAv && u.avatarUrl ? '<button type="button" id="subDelAvatarBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash"></i> حذف الصورة</button>' : ''}
+          </div>
+          <div class="sub-divider"></div>
+          <div>
+            <strong>صورة الغلاف العريضة</strong>
+            <p class="muted" style="font-size:11.5px;">تظهر خلف صورتك في أعلى البطاقة الملكية.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${canCov ? '<button type="button" id="subPickCoverBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-panorama"></i> اختيار صورة غلاف</button>' : ''}
+            ${canCov && u.coverUrl ? '<button type="button" id="subDelCoverBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash"></i> حذف الغلاف</button>' : ''}
+          </div>
+        </div>
+      `;
+      $('subPickAvatarBtn')?.addEventListener('click', () => { closeCustomizeSubModal(); $('custAvatarFile')?.click(); });
+      $('subPickCoverBtn')?.addEventListener('click', () => { closeCustomizeSubModal(); $('custCoverFile')?.click(); });
+      $('subDelAvatarBtn')?.addEventListener('click', () => { closeCustomizeSubModal(); $('custDeleteAvatarBtn')?.click(); });
+      $('subDelCoverBtn')?.addEventListener('click', () => { closeCustomizeSubModal(); $('custDeleteCoverBtn')?.click(); });
+    } else if (kind === 'addon_name_bg') {
+      titleEl.innerHTML = '<i class="fa-solid fa-fill-drip"></i> خلفية الاسم';
+      const curBg = /^#[0-9a-f]{6}$/i.test(u.nameBgColor || '') ? u.nameBgColor : '';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subNameBgPicker">لون خلفية الاسم</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="subNameBgPicker" value="${curBg || '#1e293b'}" />
+              <button type="button" id="subClearNameBgBtn" class="btn-secondary btn-xs">بدون خلفية</button>
+            </div>
+          </div>
+          <div class="swatch-grid-boxes" id="subNameBgSwatches">
+            ${NAME_COLOR_SWATCHES.map((hex) => `<button type="button" class="swatch-dot${curBg.toLowerCase() === hex.toLowerCase() ? ' active' : ''}" data-hex="${hex}" style="background:${hex};"></button>`).join('')}
+          </div>
+          <button type="button" id="subOpenFullColorFontBtn" class="btn-secondary btn-xs" style="width:100%;"><i class="fa-solid fa-palette"></i> فتح نافذة الألوان والخطوط الكاملة</button>
+        </div>
+      `;
+      let clearedBg = !curBg;
+      $('subNameBgPicker')?.addEventListener('input', () => { clearedBg = false; });
+      bodyEl.querySelectorAll('#subNameBgSwatches .swatch-dot').forEach((d) => {
+        d.addEventListener('click', () => {
+          clearedBg = false;
+          if ($('subNameBgPicker')) $('subNameBgPicker').value = d.dataset.hex;
+          bodyEl.querySelectorAll('#subNameBgSwatches .swatch-dot').forEach((x) => x.classList.toggle('active', x === d));
+        });
+      });
+      $('subClearNameBgBtn')?.addEventListener('click', () => {
+        clearedBg = true;
+        bodyEl.querySelectorAll('#subNameBgSwatches .swatch-dot').forEach((x) => x.classList.remove('active'));
+      });
+      $('subOpenFullColorFontBtn')?.addEventListener('click', () => {
+        closeCustomizeSubModal();
+        openColorFontPickerModal('name');
+      });
+      setFooterSave('حفظ خلفية الاسم', async () => {
+        await commitUserCustomizationPatch({
+          nameBgColor: clearedBg ? '' : ($('subNameBgPicker')?.value || '')
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'addon_name_glow') {
+      titleEl.innerHTML = '<i class="fa-solid fa-sparkles"></i> توهج خلفية الاسم والأجنحة';
+      const curNeon = /^#[0-9a-f]{6}$/i.test(u.neonColor || '') ? u.neonColor : '';
+      let clearedNeon = !curNeon;
+      let selectedAnim = u.nameAnim || 'none';
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subNeonColorPicker">لون توهج النيون</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="subNeonColorPicker" value="${curNeon || '#38bdf8'}" />
+              <button type="button" id="subClearNeonBtn" class="btn-secondary btn-xs">إزالة التوهج</button>
+            </div>
+          </div>
+          <div class="sub-field-row">
+            <label for="subNameStyleModeSelect">نمط عرض الاسم</label>
+            <select id="subNameStyleModeSelect">
+              <option value="solid" ${(!u.nameStyleMode || u.nameStyleMode === 'solid') ? 'selected' : ''}>لون عادي</option>
+              <option value="glow" ${u.nameStyleMode === 'glow' ? 'selected' : ''}>توهج نيون</option>
+              <option value="gradient" ${u.nameStyleMode === 'gradient' ? 'selected' : ''}>تدرج لوني ملكي</option>
+            </select>
+          </div>
+          <div class="sub-field-row">
+            <label for="subNameGradientSelect">التدرج الملكي</label>
+            <select id="subNameGradientSelect">
+              <option value="gold_royal" ${(u.nameGradient || 'gold_royal') === 'gold_royal' ? 'selected' : ''}>ذهبي ملكي فخم</option>
+              <option value="cyan_neon" ${u.nameGradient === 'cyan_neon' ? 'selected' : ''}>أزرق سماوي نيون</option>
+              <option value="rose_fire" ${u.nameGradient === 'rose_fire' ? 'selected' : ''}>ياقوتي ناري</option>
+              <option value="emerald_aurora" ${u.nameGradient === 'emerald_aurora' ? 'selected' : ''}>زمردي شفق أخضر</option>
+              <option value="violet_galaxy" ${u.nameGradient === 'violet_galaxy' ? 'selected' : ''}>بنفسجي مجري</option>
+            </select>
+          </div>
+          <div class="sub-field-row">
+            <label>حركة الاسم</label>
+            <div class="name-anim-pills-row" id="subNameAnimPills">
+              ${NAME_ANIM_OPTIONS.map((opt) => `<button type="button" class="name-anim-pill-btn${selectedAnim === opt.id ? ' active' : ''}" data-anim-id="${opt.id}">${escapeHtml(opt.label)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="sub-field-row">
+            <label for="subNameAnimSpeed">سرعة الحركة</label>
+            <select id="subNameAnimSpeed">
+              <option value="slow" ${u.nameAnimSpeed === 'slow' ? 'selected' : ''}>بطيء</option>
+              <option value="normal" ${(u.nameAnimSpeed || 'normal') === 'normal' ? 'selected' : ''}>عادي</option>
+              <option value="fast" ${u.nameAnimSpeed === 'fast' ? 'selected' : ''}>سريع</option>
+            </select>
+          </div>
+          ${canAddons ? `
+            <label class="cust-switch-row">
+              <span class="cust-switch-label"><i class="fa-solid fa-feather-pointed" style="color:#f59e0b;"></i> تفعيل الأجنحة المتحركة بجانب الاسم</span>
+              <span class="cust-toggle-switch">
+                <input type="checkbox" id="subVipWingsToggle" ${u.vipWings ? 'checked' : ''} />
+                <span class="cust-toggle-slider"></span>
+              </span>
+            </label>
+          ` : ''}
+        </div>
+      `;
+      $('subNeonColorPicker')?.addEventListener('input', () => {
+        clearedNeon = false;
+        if ($('subNameStyleModeSelect') && $('subNameStyleModeSelect').value === 'solid') {
+          $('subNameStyleModeSelect').value = 'glow';
+        }
+      });
+      $('subClearNeonBtn')?.addEventListener('click', () => { clearedNeon = true; });
+      $('subNameAnimPills')?.querySelectorAll('.name-anim-pill-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          selectedAnim = b.dataset.animId || 'none';
+          $('subNameAnimPills').querySelectorAll('.name-anim-pill-btn').forEach((x) => x.classList.toggle('active', x === b));
+        });
+      });
+      setFooterSave('حفظ التوهج والأجنحة', async () => {
+        await commitUserCustomizationPatch({
+          neonColor: clearedNeon ? '' : ($('subNeonColorPicker')?.value || ''),
+          nameStyleMode: $('subNameStyleModeSelect')?.value || 'solid',
+          nameGradient: $('subNameGradientSelect')?.value || 'gold_royal',
+          nameAnim: selectedAnim,
+          nameAnimSpeed: $('subNameAnimSpeed')?.value || 'normal',
+          vipWings: $('subVipWingsToggle') ? Boolean($('subVipWingsToggle').checked) : Boolean(u.vipWings)
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'addon_profile_colors') {
+      titleEl.innerHTML = '<i class="fa-solid fa-palette"></i> ألوان ومؤثرات البروفايل';
+      const curAccent = /^#[0-9a-f]{6}$/i.test(cf.profile_accent || '') ? cf.profile_accent : '';
+      let clearedAccent = !curAccent;
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          <div class="sub-field-row">
+            <label for="subProfileAccentPicker">لون تمييز بطاقة البروفايل</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="subProfileAccentPicker" value="${curAccent || '#7c3aed'}" />
+              <button type="button" id="subClearAccentBtn" class="btn-secondary btn-xs">لون افتراضي</button>
+            </div>
+          </div>
+          <div class="swatch-grid-boxes" id="subAccentSwatches">
+            ${['#7c3aed', '#2563eb', '#0d9488', '#e11d48', '#f59e0b', '#ec4899', '#38bdf8', '#22c55e'].map((hex) => `<button type="button" class="swatch-dot${curAccent.toLowerCase() === hex ? ' active' : ''}" data-hex="${hex}" style="background:${hex};"></button>`).join('')}
+          </div>
+          <div class="sub-section-head">مؤثرات خلفية البطاقة</div>
+          <div id="custBgEffectsGrid" class="unified-addons-grid"></div>
+        </div>
+      `;
+      renderCustomizeAddonsGrids(canAddons, canBgEff);
+      $('subProfileAccentPicker')?.addEventListener('input', () => { clearedAccent = false; });
+      bodyEl.querySelectorAll('#subAccentSwatches .swatch-dot').forEach((d) => {
+        d.addEventListener('click', () => {
+          clearedAccent = false;
+          if ($('subProfileAccentPicker')) $('subProfileAccentPicker').value = d.dataset.hex;
+          bodyEl.querySelectorAll('#subAccentSwatches .swatch-dot').forEach((x) => x.classList.toggle('active', x === d));
+        });
+      });
+      $('subClearAccentBtn')?.addEventListener('click', () => {
+        clearedAccent = true;
+        bodyEl.querySelectorAll('#subAccentSwatches .swatch-dot').forEach((x) => x.classList.remove('active'));
+      });
+      setFooterSave('حفظ لون البروفايل', async () => {
+        await commitUserCustomizationPatch({
+          customFields: { profile_accent: clearedAccent ? '' : ($('subProfileAccentPicker')?.value || '') }
+        });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'addon_colored_border') {
+      titleEl.innerHTML = '<i class="fa-solid fa-square"></i> إطار ملون للصورة';
+      const existing = parseColoredBorderConfig(u) || { color: '', style: 'solid', width: 3 };
+      let clearedBorder = !existing.color;
+      bodyEl.innerHTML = `
+        <div class="sub-editor-form">
+          ${state.simpleMode ? '<div class="sub-info-banner"><i class="fa-solid fa-circle-info"></i><span>الوضع البسيط مفعل حالياً لذا يتم إخفاء الإطار الملون لتسريع العرض.</span></div>' : ''}
+          <div class="sub-field-row">
+            <label for="subColoredBorderPicker">لون الإطار</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="subColoredBorderPicker" value="${existing.color || '#f59e0b'}" />
+              <button type="button" id="subClearBorderBtn" class="btn-secondary btn-xs">إزالة الإطار الملون</button>
+            </div>
+          </div>
+          <div class="swatch-grid-boxes" id="subBorderSwatches">
+            ${['#f59e0b', '#38bdf8', '#a855f7', '#ec4899', '#22c55e', '#ef4444', '#ffffff'].map((hex) => `<button type="button" class="swatch-dot${(existing.color || '').toLowerCase() === hex ? ' active' : ''}" data-hex="${hex}" style="background:${hex};"></button>`).join('')}
+          </div>
+          <div class="sub-field-row">
+            <label for="subBorderStyleSelect">نمط الإطار</label>
+            <select id="subBorderStyleSelect">
+              <option value="solid" ${existing.style === 'solid' ? 'selected' : ''}>خط متصل (Solid)</option>
+              <option value="glow" ${existing.style === 'glow' ? 'selected' : ''}>مضيء متوهج (Glow)</option>
+              <option value="double" ${existing.style === 'double' ? 'selected' : ''}>مزدوج (Double)</option>
+              <option value="dashed" ${existing.style === 'dashed' ? 'selected' : ''}>متقطع (Dashed)</option>
+            </select>
+          </div>
+          <div class="sub-field-row">
+            <label for="subBorderWidthRange">سماكة الإطار (<span id="subBorderWidthVal">${existing.width}</span>px)</label>
+            <input type="range" id="subBorderWidthRange" min="2" max="5" step="1" value="${existing.width}" />
+          </div>
+        </div>
+      `;
+      $('subColoredBorderPicker')?.addEventListener('input', () => { clearedBorder = false; });
+      bodyEl.querySelectorAll('#subBorderSwatches .swatch-dot').forEach((d) => {
+        d.addEventListener('click', () => {
+          clearedBorder = false;
+          if ($('subColoredBorderPicker')) $('subColoredBorderPicker').value = d.dataset.hex;
+          bodyEl.querySelectorAll('#subBorderSwatches .swatch-dot').forEach((x) => x.classList.toggle('active', x === d));
+        });
+      });
+      $('subClearBorderBtn')?.addEventListener('click', () => {
+        clearedBorder = true;
+        bodyEl.querySelectorAll('#subBorderSwatches .swatch-dot').forEach((x) => x.classList.remove('active'));
+      });
+      $('subBorderWidthRange')?.addEventListener('input', (e) => {
+        if ($('subBorderWidthVal')) $('subBorderWidthVal').textContent = e.target.value;
+      });
+      setFooterSave('حفظ الإطار الملون', async () => {
+        const val = clearedBorder
+          ? ''
+          : `${$('subColoredBorderPicker')?.value || '#f59e0b'}|${$('subBorderStyleSelect')?.value || 'solid'}|${$('subBorderWidthRange')?.value || '3'}`;
+        await commitUserCustomizationPatch({ customFields: { colored_border: val } });
+        closeCustomizeSubModal();
+      });
+    } else if (kind === 'addon_profile_music') {
+      titleEl.innerHTML = '<i class="fa-solid fa-music"></i> موسيقى البروفايل';
+      const featMusic = isFeatureEnabled('feat_profile_music');
+      const canMusic = !isGuestUser && featMusic && (isOwner || (hasPerm('profile_music') && passesSettingRankThreshold('min_rank_music', 'member')));
+      const activeMusic = String(u.profileMusic || '').trim();
+      if (!canMusic) {
+        bodyEl.innerHTML = '<div class="sub-info-banner"><i class="fa-solid fa-lock"></i><span>موسيقى البروفايل غير متاحة حالياً لرتبتك.</span></div>';
+      } else {
+        bodyEl.innerHTML = `
+          <div class="sub-editor-form">
+            <div class="admin-list-card">
+              <div>
+                <strong>الموسيقى الحالية</strong>
+                <div class="muted">${activeMusic ? escapeHtml(MUSIC_LABEL_MAP[activeMusic] || 'ملف MP3 مرفوع') : 'لا توجد موسيقى مفعلة'}</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                ${activeMusic ? '<button type="button" id="subMusicPreviewBtn" class="btn-primary btn-xs"><i class="fa-solid fa-play"></i> تجربة</button>' : ''}
+                ${activeMusic ? '<button type="button" id="subMusicDeleteBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash"></i></button>' : ''}
+              </div>
+            </div>
+            <button type="button" id="subUploadMp3Btn" class="btn-primary" style="width:100%;"><i class="fa-solid fa-upload"></i> رفع مقطع صوتي من الجوال (MP3 حتى 40 ثانية)</button>
+            <div class="sub-section-head">أو اختر نغمة جاهزة مجانية</div>
+            <div class="sub-editor-form" style="gap:6px;">
+              ${PROFILE_MUSIC_PRESETS.map((pr) => `
+                <div class="admin-list-card">
+                  <div><strong>${escapeHtml(pr.label)}</strong><div class="muted">${escapeHtml(pr.desc)}</div></div>
+                  <button type="button" class="${activeMusic === pr.id ? 'btn-primary' : 'btn-secondary'} btn-xs sub-pick-music-preset" data-preset="${pr.id}">
+                    ${activeMusic === pr.id ? 'مفعلة ✓' : 'تفعيل'}
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        $('subUploadMp3Btn')?.addEventListener('click', () => {
+          $('custMusicFile')?.click();
+        });
+        $('subMusicPreviewBtn')?.addEventListener('click', () => {
+          if (activeMusic) playProfileMusic(activeMusic);
+        });
+        $('subMusicDeleteBtn')?.addEventListener('click', async () => {
+          try {
+            stopProfileMusic();
+            const res = await api('/api/profile/music', { method: 'DELETE' });
+            if (res?.user) state.user = res.user;
+            else if (state.user) state.user.profileMusic = '';
+            persistSessionState(state.user, state.token, state.sessionId);
+            updateCustomizePreview();
+            renderUserIdentity();
+            openCustomizeSubModal('addon_profile_music');
+            showToast('تم حذف موسيقى البروفايل.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        bodyEl.querySelectorAll('.sub-pick-music-preset').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await commitUserCustomizationPatch({ profileMusic: btn.dataset.preset }, { toastMsg: 'تم تفعيل موسيقى البروفايل!' });
+              openCustomizeSubModal('addon_profile_music');
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+        });
+      }
+    }
+
+    openModal('custSubEditorModal');
   }
 
   // ==========================================
@@ -8697,6 +10156,293 @@
     return true;
   }
 
+  const WALL_META_OVERRIDES_KEY = 'asil_wall_meta_overrides_v1';
+  let wallMetaOverridesCache = null;
+  let wallPostsFirestoreUnsub = null;
+
+  function loadWallMetaOverrides() {
+    if (wallMetaOverridesCache) return wallMetaOverridesCache;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(WALL_META_OVERRIDES_KEY) || '{}');
+      wallMetaOverridesCache = parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      wallMetaOverridesCache = {};
+    }
+    return wallMetaOverridesCache;
+  }
+
+  function saveWallMetaOverride(docId, patch) {
+    if (!docId || !patch) return;
+    const all = loadWallMetaOverrides();
+    all[docId] = { ...(all[docId] || {}), ...patch };
+    try {
+      localStorage.setItem(WALL_META_OVERRIDES_KEY, JSON.stringify(all));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  function detachWallPostsFirestoreListener() {
+    if (typeof wallPostsFirestoreUnsub === 'function') {
+      try {
+        wallPostsFirestoreUnsub();
+      } catch {
+        // ignore
+      }
+    }
+    wallPostsFirestoreUnsub = null;
+  }
+
+  async function writeWallPostFirestorePatch(docId, patch) {
+    saveWallMetaOverride(docId, patch);
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return false;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return false;
+      const { doc, setDoc } = sdk.mods.fsMod;
+      await setDoc(doc(sdk.db, 'wall_posts', String(docId)), patch, { merge: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function attachWallPostsFirestoreListener() {
+    if (!state.token || !state.user || wallPostsFirestoreUnsub) return;
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+    try {
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { collection, onSnapshot } = sdk.mods.fsMod;
+      wallPostsFirestoreUnsub = onSnapshot(collection(sdk.db, 'wall_posts'), (snap) => {
+        if (!state.token || !state.user) return;
+        const allOverrides = loadWallMetaOverrides();
+        let newsChanged = false;
+        let wallChanged = false;
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          if (!data || typeof data !== 'object') return;
+          const docId = String(d.id || '');
+          const metaPatch = {};
+          if (typeof data.pinned === 'boolean') metaPatch.pinned = data.pinned;
+          if (data.pinnedAt !== undefined) metaPatch.pinnedAt = Number(data.pinnedAt) || 0;
+          if (data.reactions && typeof data.reactions === 'object') metaPatch.reactions = data.reactions;
+          if (data.reaction_users && typeof data.reaction_users === 'object') metaPatch.reaction_users = data.reaction_users;
+          if (Object.keys(metaPatch).length) {
+            allOverrides[docId] = { ...(allOverrides[docId] || {}), ...metaPatch };
+          }
+          if (docId.startsWith('news_') || data.post_type === 'news') {
+            const nid = Number(data.id || docId.replace(/^news_/, ''));
+            if (Number.isFinite(nid) && Array.isArray(state.news)) {
+              const idx = state.news.findIndex((x) => Number(x.id) === nid);
+              if (idx !== -1) {
+                state.news[idx] = { ...state.news[idx], ...data };
+                newsChanged = true;
+              }
+            }
+          } else {
+            const pid = Number(data.id || docId);
+            if (Number.isFinite(pid) && Array.isArray(state.social?.wallPosts)) {
+              const idx = state.social.wallPosts.findIndex((x) => Number(x.id) === pid);
+              if (idx !== -1) {
+                state.social.wallPosts[idx] = { ...state.social.wallPosts[idx], ...data };
+                wallChanged = true;
+              }
+            }
+          }
+        });
+        try {
+          localStorage.setItem(WALL_META_OVERRIDES_KEY, JSON.stringify(allOverrides));
+        } catch {
+          // ignore
+        }
+        const activeInp = document.activeElement;
+        const typingInNews = Boolean(activeInp?.classList?.contains('news-comment-input'));
+        const typingInWall = Boolean(activeInp?.classList?.contains('wall-comment-input'));
+        if (newsChanged && $('newsModal') && !$('newsModal').classList.contains('hidden') && !typingInNews) {
+          renderNewsFeed();
+        }
+        if (wallChanged && state.activeSlideDrawer === 'wall' && $('slideSheetDrawer')?.classList.contains('open') && !typingInWall) {
+          renderWallFeedInto($('slideSheetBody'));
+        }
+      }, () => {});
+    } catch {
+      // silent fallback to Socket.IO/HTTP
+    }
+  }
+
+  function resolveFeedAuthorObj(raw = {}) {
+    const key = String(raw.author_key || raw.key || '').trim();
+    const candidates = [
+      state.user,
+      ...(state.roomUsers || []),
+      ...(state.onlineUsers || []),
+      ...(state.persistentMembers || [])
+    ];
+    const live = key ? candidates.find((u) => u && u.key === key) : null;
+    return {
+      key: key || live?.key || '',
+      name: raw.author_name || live?.name || 'عضو',
+      role: raw.author_role || live?.role || 'member',
+      avatarUrl: raw.avatar_url || live?.avatarUrl || '',
+      avatarFrame: raw.avatar_frame || live?.avatarFrame || 'none',
+      nameplateStyle: raw.nameplate_style || live?.nameplateStyle || 'none',
+      nameColor: raw.name_color || live?.nameColor || '',
+      nameBgColor: raw.name_bg_color || live?.nameBgColor || '',
+      neonColor: raw.neon_color || live?.neonColor || '',
+      nameShine: live?.nameShine,
+      nameAnim: live?.nameAnim || 'none',
+      nameStyleMode: live?.nameStyleMode || 'solid',
+      nameGradient: live?.nameGradient || 'gold_royal'
+    };
+  }
+
+  function getMergedFeedMeta(item, docId) {
+    const ov = loadWallMetaOverrides()[docId] || {};
+    const baseRx = item?.reactions && typeof item.reactions === 'object' ? item.reactions : {};
+    const ovRx = ov.reactions && typeof ov.reactions === 'object' ? ov.reactions : {};
+    const fallbackHeart = Number(item?.likes_count || baseRx.heart || 0);
+    const reactions = {
+      like: Number(ovRx.like ?? baseRx.like ?? 0) || 0,
+      dislike: Number(ovRx.dislike ?? baseRx.dislike ?? 0) || 0,
+      heart: Math.max(fallbackHeart, Number(ovRx.heart ?? baseRx.heart ?? fallbackHeart) || 0),
+      laugh: Number(ovRx.laugh ?? baseRx.laugh ?? 0) || 0
+    };
+    const pinned = typeof ov.pinned === 'boolean' ? ov.pinned : Boolean(item?.pinned);
+    const pinnedAt = Number(ov.pinnedAt ?? item?.pinnedAt ?? 0) || 0;
+    const reactionUsers = ov.reaction_users || item?.reaction_users || {};
+    return { reactions, pinned, pinnedAt, reactionUsers };
+  }
+
+  function buildFeedReactionsAndCommentsHtml(kind, item, docId, { canInteract = true } = {}) {
+    const meta = getMergedFeedMeta(item, docId);
+    const rx = meta.reactions;
+    const myKey = state.user?.key || '';
+    const rxUsers = meta.reactionUsers || {};
+    const likedBy = Array.isArray(item.liked_by) ? item.liked_by : [];
+    const isReacted = (rtype) => {
+      if (!myKey) return false;
+      if (rtype === 'heart' && likedBy.includes(myKey)) return true;
+      return Array.isArray(rxUsers[rtype]) && rxUsers[rtype].includes(myKey);
+    };
+    const cmts = Array.isArray(item.comments) ? item.comments : [];
+    const clsPrefix = kind === 'news' ? 'news' : 'wall';
+    const reactionButtons = [
+      { key: 'like', emoji: '👍', label: 'أعجبني' },
+      { key: 'dislike', emoji: '👎', label: 'لم يعجبني' },
+      { key: 'heart', emoji: '❤️', label: 'أحببته' },
+      { key: 'laugh', emoji: '😆', label: 'أضحكني' }
+    ].map((btn) => `
+      <button type="button" class="feed-react-btn ${btn.key}${isReacted(btn.key) ? ' is-reacted' : ''}" data-feed-kind="${kind}" data-feed-id="${escapeHtml(String(item.id))}" data-rtype="${btn.key}" title="${btn.label}">
+        <span>${btn.emoji}</span>
+        <strong>${rx[btn.key] || 0}</strong>
+      </button>
+    `).join('');
+
+    return `
+      <div class="feed-reactions-bar">
+        <div class="feed-react-group">${reactionButtons}</div>
+        <span class="feed-comments-count-pill"><i class="fa-regular fa-comment-dots"></i> <strong>${cmts.length}</strong> تعليق</span>
+      </div>
+      ${cmts.length ? `
+        <div class="feed-comments-list">
+          ${cmts.slice(-6).map((c) => `
+            <div class="feed-comment-item">
+              <strong class="feed-cmt-author">${escapeHtml(c.author_name || 'عضو')}:</strong>
+              <span>${escapeHtml(c.content || '')}</span>
+            </div>
+          `).join('')}
+        </div>` : ''}
+      ${canInteract ? `
+        <div class="feed-comment-composer">
+          <input type="text" class="${clsPrefix}-comment-input feed-comment-input" data-feed-id="${escapeHtml(String(item.id))}" data-pid="${escapeHtml(String(item.id))}" data-news-id="${escapeHtml(String(item.id))}" placeholder="اكتب تعليقك..." maxlength="300" />
+          <button type="button" class="btn-primary btn-xs ${clsPrefix}-comment-send-btn feed-comment-send-btn" data-feed-id="${escapeHtml(String(item.id))}" data-pid="${escapeHtml(String(item.id))}" data-news-id="${escapeHtml(String(item.id))}"><i class="fa-solid fa-paper-plane"></i></button>
+        </div>` : '<div class="feed-guest-note">سجّل عضوية دائمة للتفاعل والتعليق.</div>'}
+    `;
+  }
+
+  async function toggleFeedItemReaction(kind, itemId, rtype) {
+    if (!state.user || state.user.isGuest) {
+      showToast('التفاعل متاح للأعضاء المسجلين فقط.', true);
+      return;
+    }
+    const list = kind === 'news' ? (state.news || []) : (state.social?.wallPosts || []);
+    const item = list.find((x) => Number(x.id) === Number(itemId));
+    if (!item) return;
+    const docId = kind === 'news' ? `news_${item.id}` : String(item.id);
+    const meta = getMergedFeedMeta(item, docId);
+    const myKey = state.user.key;
+    const nextUsers = {
+      like: Array.isArray(meta.reactionUsers?.like) ? [...meta.reactionUsers.like] : [],
+      dislike: Array.isArray(meta.reactionUsers?.dislike) ? [...meta.reactionUsers.dislike] : [],
+      heart: Array.isArray(meta.reactionUsers?.heart) ? [...meta.reactionUsers.heart] : [],
+      laugh: Array.isArray(meta.reactionUsers?.laugh) ? [...meta.reactionUsers.laugh] : []
+    };
+    const nextRx = { ...meta.reactions };
+    const idx = nextUsers[rtype].indexOf(myKey);
+    if (idx !== -1) {
+      nextUsers[rtype].splice(idx, 1);
+      nextRx[rtype] = Math.max(0, (Number(nextRx[rtype]) || 1) - 1);
+    } else {
+      nextUsers[rtype].push(myKey);
+      nextRx[rtype] = (Number(nextRx[rtype]) || 0) + 1;
+    }
+
+    item.reactions = nextRx;
+    item.reaction_users = nextUsers;
+    saveWallMetaOverride(docId, { reactions: nextRx, reaction_users: nextUsers });
+    if (kind === 'news') renderNewsFeed();
+    else renderWallFeedInto($('slideSheetBody'));
+
+    try {
+      if (kind === 'news' && rtype === 'heart') {
+        const res = await api(`/api/news/${itemId}/like`, { method: 'POST' });
+        if (res?.item) {
+          res.item.reactions = { ...nextRx, heart: Number(res.item.likes_count) || nextRx.heart };
+          res.item.reaction_users = nextUsers;
+          state.news = (state.news || []).map((x) => (Number(x.id) === Number(res.item.id) ? res.item : x));
+        }
+      } else if (kind === 'wall' && ['like', 'heart', 'laugh'].includes(rtype)) {
+        const res = await api(`/api/wall/${itemId}/react`, { method: 'POST', body: { type: rtype } });
+        if (res?.post) {
+          res.post.reactions = { ...(res.post.reactions || {}), dislike: nextRx.dislike };
+          res.post.reaction_users = nextUsers;
+          state.social.wallPosts = (state.social.wallPosts || []).map((x) => (Number(x.id) === Number(res.post.id) ? res.post : x));
+          saveWallMetaOverride(docId, { reactions: res.post.reactions, reaction_users: nextUsers });
+        }
+      }
+      await writeWallPostFirestorePatch(docId, {
+        reactions: item.reactions || nextRx,
+        reaction_users: nextUsers
+      });
+      if (kind === 'news') renderNewsFeed();
+      else renderWallFeedInto($('slideSheetBody'));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function toggleFeedItemPin(kind, itemId) {
+    const canPin = state.user?.role === 'site_owner' || state.user?.isSupremeOwner || hasPerm('publish_news') || hasPerm('access_panel') || hasPerm('delete_msg') || hasPerm('clear_room');
+    if (!canPin) {
+      showToast('التثبيت متاح للمشرفين والمالك فقط.', true);
+      return;
+    }
+    const list = kind === 'news' ? (state.news || []) : (state.social?.wallPosts || []);
+    const item = list.find((x) => Number(x.id) === Number(itemId));
+    if (!item) return;
+    const docId = kind === 'news' ? `news_${item.id}` : String(item.id);
+    const meta = getMergedFeedMeta(item, docId);
+    const nextPinned = !meta.pinned;
+    const patch = { pinned: nextPinned, pinnedAt: nextPinned ? Date.now() : 0 };
+    item.pinned = patch.pinned;
+    item.pinnedAt = patch.pinnedAt;
+    await writeWallPostFirestorePatch(docId, patch);
+    if (kind === 'news') renderNewsFeed();
+    else renderWallFeedInto($('slideSheetBody'));
+    showToast(nextPinned ? '📌 تم تثبيت المنشور في الأعلى.' : 'تم إلغاء التثبيت.');
+  }
+
   async function openNewsModal() {
     try {
       const res = await api('/api/news');
@@ -8704,6 +10450,7 @@
     } catch {
       // fallback
     }
+    attachWallPostsFirestoreListener();
     ensureNewsPublisherUiMounted();
     renderNewsFeed();
     openModal('newsModal');
@@ -8713,83 +10460,122 @@
   function renderNewsFeed() {
     const listEl = $('newsFeedList');
     if (!listEl) return;
-    const canDel = state.user?.role === 'site_owner' || hasPerm('publish_news') || hasPerm('access_panel');
-    const myKey = state.user?.key || '';
+    const isModOrOwner = Boolean(
+      state.user?.role === 'site_owner' ||
+      state.user?.isSupremeOwner ||
+      hasPerm('publish_news') ||
+      hasPerm('access_panel') ||
+      hasPerm('delete_msg') ||
+      hasPerm('clear_room')
+    );
     const isGuestUser = !state.user || state.user.isGuest;
-    listEl.innerHTML = state.news.length
-      ? state.news.map((n) => {
-          const likedBy = Array.isArray(n.liked_by) ? n.liked_by : [];
-          const isLiked = Boolean(myKey && likedBy.includes(myKey));
-          const comments = Array.isArray(n.comments) ? n.comments : [];
+    const sortedNews = [...(state.news || [])].sort((a, b) => {
+      const ma = getMergedFeedMeta(a, `news_${a.id}`);
+      const mb = getMergedFeedMeta(b, `news_${b.id}`);
+      if (ma.pinned !== mb.pinned) return mb.pinned ? 1 : -1;
+      if (mb.pinned && ma.pinned && mb.pinnedAt !== ma.pinnedAt) return mb.pinnedAt - ma.pinnedAt;
+      return Number(b.id) - Number(a.id);
+    });
+
+    listEl.innerHTML = sortedNews.length
+      ? sortedNews.map((n) => {
+          const docId = `news_${n.id}`;
+          const meta = getMergedFeedMeta(n, docId);
+          const authorObj = resolveFeedAuthorObj(n);
           return `
-            <article class="news-card" data-news-card-id="${n.id}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong style="font-size:15px;">📰 ${escapeHtml(n.title)}</strong>
-                ${canDel ? `<button type="button" class="btn-danger btn-xs del-news-btn" data-news-id="${n.id}">حذف</button>` : ''}
-              </div>
-              <div class="muted" style="margin-top:3px;">بقلم: ${escapeHtml(n.author_name)} • ${new Date(n.created_at).toLocaleString('ar-EG')}</div>
-              <p style="margin-top:8px;line-height:1.6;">${escapeHtml(n.content)}</p>
-              ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
-              <div class="news-card-actions">
-                <button type="button" class="news-like-btn${isLiked ? ' is-liked' : ''}" data-news-id="${n.id}">
-                  <i class="fa-solid fa-heart"></i> <span>${Number(n.likes_count || 0)}</span> إعجاب
-                </button>
-                <span class="muted" style="font-size:12px;"><i class="fa-regular fa-comment-dots"></i> ${comments.length} تعليق</span>
-              </div>
-              <div class="news-comments-wrap">
-                ${comments.map((c) => `
-                  <div class="news-comment-item"><strong>${escapeHtml(c.author_name)}:</strong> ${escapeHtml(c.content)}</div>
-                `).join('')}
-                ${!isGuestUser ? `
-                  <div class="news-comment-composer">
-                    <input type="text" class="news-comment-input" data-news-id="${n.id}" maxlength="300" placeholder="اكتب تعليقاً على الخبر..." />
-                    <button type="button" class="btn-primary btn-xs news-comment-send-btn" data-news-id="${n.id}">إرسال</button>
+            <article class="news-card feed-white-card${meta.pinned ? ' is-pinned' : ''}" data-news-card-id="${n.id}">
+              <div class="feed-card-header">
+                <div class="feed-card-author">
+                  <span class="feed-author-avatar news-author-avatar" data-author-key="${escapeHtml(authorObj.key)}" style="cursor:pointer;">${formatAvatarHTML(authorObj, '')}</span>
+                  <div class="feed-author-meta">
+                    <div class="feed-author-name-line">
+                      ${roleBadgeHTML(authorObj.role, true)}
+                      ${formatNameHTML(authorObj, { surface: 'light' })}
+                      ${meta.pinned ? '<span class="feed-pinned-badge"><i class="fa-solid fa-thumbtack"></i> مثبت</span>' : ''}
+                    </div>
+                    <div class="feed-post-time">${escapeHtml(formatTimeAgo(n.created_at))}</div>
                   </div>
-                ` : '<div class="muted" style="font-size:11.5px;">سجّل عضوية دائمة للتعليق والإعجاب بالأخبار.</div>'}
+                </div>
+                ${isModOrOwner ? `
+                  <div class="wall-post-menu-wrap feed-admin-menu-wrap">
+                    <button type="button" class="msg-dots-btn feed-dots-btn" title="خيارات الإدارة" aria-label="خيارات الإدارة"><i class="fa-solid fa-ellipsis"></i></button>
+                    <div class="msg-dots-menu hidden">
+                      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:800;font-size:12.5px;">
+                        <span>خيارات الإدارة</span>
+                        <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
+                      </div>
+                      <button type="button" data-news-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت الخبر'}</button>
+                      <button type="button" class="danger" data-news-act="delete"><i class="fa-solid fa-trash"></i> حذف الخبر</button>
+                    </div>
+                  </div>
+                ` : ''}
               </div>
+              ${n.title ? `<div class="feed-card-title">📰 ${escapeHtml(n.title)}</div>` : ''}
+              <p class="feed-card-body">${escapeHtml(n.content || '')}</p>
+              ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
+              ${buildFeedReactionsAndCommentsHtml('news', n, docId, { canInteract: !isGuestUser })}
             </article>
           `;
         }).join('')
-      : '<div class="muted">لا توجد أخبار منشورة حالياً.</div>';
+      : '<div class="muted" style="text-align:center;padding:16px;">لا توجد أخبار منشورة حالياً.</div>';
 
-    $('newsFeedList').querySelectorAll('.del-news-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api(`/api/news/${btn.dataset.newsId}`, { method: 'DELETE' });
-          state.news = state.news.filter((x) => x.id !== Number(btn.dataset.newsId));
-          renderNewsFeed();
-          updateNewsAndWallRedDots();
-          showToast('تم حذف الخبر.');
-        } catch (err) {
-          showToast(err.message, true);
-        }
+    listEl.querySelectorAll('.news-author-avatar').forEach((av) => {
+      av.addEventListener('click', () => {
+        const card = av.closest('.news-card');
+        const nid = Number(card?.dataset.newsCardId);
+        const item = (state.news || []).find((x) => Number(x.id) === nid);
+        if (item) openQuickUserModal(resolveFeedAuthorObj(item));
       });
     });
 
-    $('newsFeedList').querySelectorAll('.news-like-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!state.user || state.user.isGuest) {
-          showToast('الإعجاب بالأخبار متاح للأعضاء المسجلين فقط.', true);
-          return;
-        }
-        try {
-          const res = await api(`/api/news/${btn.dataset.newsId}/like`, { method: 'POST' });
-          if (res?.item) {
-            state.news = state.news.map((x) => (Number(x.id) === Number(res.item.id) ? res.item : x));
-            renderNewsFeed();
+    listEl.querySelectorAll('.news-card').forEach((card) => {
+      const nid = Number(card.dataset.newsCardId);
+      const dotsBtn = card.querySelector('.feed-dots-btn');
+      const dotsMenu = card.querySelector('.msg-dots-menu');
+      dotsBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = dotsMenu.classList.contains('hidden');
+        document.querySelectorAll('.msg-dots-menu').forEach((m) => m.classList.add('hidden'));
+        if (willOpen) dotsMenu.classList.remove('hidden');
+      });
+      dotsMenu?.querySelector('.msg-dots-close-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dotsMenu.classList.add('hidden');
+      });
+      dotsMenu?.querySelectorAll('button[data-news-act]').forEach((actBtn) => {
+        actBtn.addEventListener('click', async () => {
+          dotsMenu.classList.add('hidden');
+          const act = actBtn.dataset.newsAct;
+          if (act === 'pin') {
+            await toggleFeedItemPin('news', nid);
+          } else if (act === 'delete') {
+            try {
+              await api(`/api/news/${nid}`, { method: 'DELETE' });
+              state.news = state.news.filter((x) => Number(x.id) !== nid);
+              renderNewsFeed();
+              updateNewsAndWallRedDots();
+              showToast('تم حذف الخبر.');
+            } catch (err) {
+              showToast(err.message, true);
+            }
           }
-        } catch (err) {
-          showToast(err.message, true);
-        }
+        });
       });
     });
 
-    $('newsFeedList').querySelectorAll('.news-comment-send-btn').forEach((btn) => {
+    listEl.querySelectorAll('.feed-react-btn[data-feed-kind="news"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        toggleFeedItemReaction('news', btn.dataset.feedId, btn.dataset.rtype);
+      });
+    });
+
+    listEl.querySelectorAll('.news-comment-send-btn').forEach((btn) => {
       const nid = btn.dataset.newsId;
-      const inp = $('newsFeedList').querySelector(`.news-comment-input[data-news-id="${CSS.escape(nid)}"]`);
+      const inp = listEl.querySelector(`.news-comment-input[data-news-id="${CSS.escape(nid)}"]`);
       const sendCmt = async () => {
         const content = inp?.value.trim() || '';
         if (!content) return;
+        btn.disabled = true;
         try {
           const res = await api(`/api/news/${nid}/comment`, { method: 'POST', body: { content } });
           if (res?.item) {
@@ -8798,6 +10584,8 @@
           }
         } catch (err) {
           showToast(err.message, true);
+        } finally {
+          btn.disabled = false;
         }
       };
       btn.addEventListener('click', sendCmt);
@@ -9711,6 +11499,7 @@
 
     if (mode === 'wall') {
       titleEl.innerHTML = '<i class="fa-solid fa-signs-post"></i> الحائط والمنشورات';
+      attachWallPostsFirestoreListener();
       renderWallFeedInto(bodyEl);
       markWallSeenNow();
     }
@@ -9718,7 +11507,21 @@
 
   function renderWallFeedInto(container) {
     if (!container) return;
-    const posts = state.social.wallPosts || [];
+    const isModOrOwner = Boolean(
+      state.user?.role === 'site_owner' ||
+      state.user?.isSupremeOwner ||
+      hasPerm('publish_news') ||
+      hasPerm('access_panel') ||
+      hasPerm('delete_msg') ||
+      hasPerm('clear_room')
+    );
+    const posts = [...(state.social.wallPosts || [])].sort((a, b) => {
+      const ma = getMergedFeedMeta(a, String(a.id));
+      const mb = getMergedFeedMeta(b, String(b.id));
+      if (ma.pinned !== mb.pinned) return mb.pinned ? 1 : -1;
+      if (mb.pinned && ma.pinned && mb.pinnedAt !== ma.pinnedAt) return mb.pinnedAt - ma.pinnedAt;
+      return Number(b.id) - Number(a.id);
+    });
     const curRoom = state.currentRoom;
     container.innerHTML = `
       ${!state.user?.isGuest ? `
@@ -9745,44 +11548,41 @@
         </div>` : ''}
       <div class="news-feed-list">
         ${posts.map((p) => {
-          const rx = p.reactions || { like: p.likes_count || 0, heart: 0, laugh: 0 };
-          const cmts = Array.isArray(p.comments) ? p.comments : [];
-          const canDel = (state.user && p.author_key === state.user.key) || state.user?.role === 'site_owner' || hasPerm('access_panel');
-          const authorObj = {
-            key: p.author_key,
-            name: p.author_name,
-            role: p.author_role,
-            avatarUrl: p.avatar_url,
-            avatarFrame: p.avatar_frame,
-            nameplateStyle: p.nameplate_style,
-            nameColor: p.name_color,
-            nameBgColor: p.name_bg_color,
-            neonColor: p.neon_color
-          };
+          const docId = String(p.id);
+          const meta = getMergedFeedMeta(p, docId);
+          const canDel = (state.user && p.author_key === state.user.key) || isModOrOwner;
+          const authorObj = resolveFeedAuthorObj(p);
           return `
-            <div class="wall-post-card" data-wall-post-id="${p.id}">
-              <div class="wall-post-header">
-                <div class="wall-post-author">
-                  <span class="wall-author-avatar" style="cursor:pointer">${formatAvatarHTML(authorObj, '')}</span>
-                  <div>
-                    <div>${roleBadgeHTML(p.author_role, true)} ${formatNameHTML(authorObj)}</div>
-                    <div class="wall-post-time">${escapeHtml(formatTimeAgo(p.created_at))}</div>
-                  </div>
-                </div>
-                <div class="wall-post-menu-wrap">
-                  <button type="button" class="msg-dots-btn wall-dots-btn"><i class="fa-solid fa-ellipsis"></i></button>
-                  <div class="msg-dots-menu hidden">
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:800;font-size:12.5px;">
-                      <span>خيارات المنشور</span>
-                      <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
+            <div class="wall-post-card feed-white-card${meta.pinned ? ' is-pinned' : ''}" data-wall-post-id="${p.id}">
+              <div class="wall-post-header feed-card-header">
+                <div class="wall-post-author feed-card-author">
+                  <span class="wall-author-avatar feed-author-avatar" style="cursor:pointer">${formatAvatarHTML(authorObj, '')}</span>
+                  <div class="feed-author-meta">
+                    <div class="feed-author-name-line">
+                      ${roleBadgeHTML(authorObj.role, true)}
+                      ${formatNameHTML(authorObj, { surface: 'light' })}
+                      ${meta.pinned ? '<span class="feed-pinned-badge"><i class="fa-solid fa-thumbtack"></i> مثبت</span>' : ''}
                     </div>
-                    <button type="button" data-wall-act="profile"><i class="fa-solid fa-id-card"></i> بطاقة العضو</button>
-                    <button type="button" data-wall-act="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ</button>
-                    ${canDel ? '<button type="button" class="danger" data-wall-act="delete"><i class="fa-solid fa-trash"></i> حذف المنشور</button>' : ''}
+                    <div class="wall-post-time feed-post-time">${escapeHtml(formatTimeAgo(p.created_at))}</div>
                   </div>
                 </div>
+                ${(isModOrOwner || canDel) ? `
+                  <div class="wall-post-menu-wrap feed-admin-menu-wrap">
+                    <button type="button" class="msg-dots-btn wall-dots-btn feed-dots-btn" title="خيارات الإدارة" aria-label="خيارات الإدارة"><i class="fa-solid fa-ellipsis"></i></button>
+                    <div class="msg-dots-menu hidden">
+                      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:800;font-size:12.5px;">
+                        <span>${isModOrOwner ? 'خيارات الإدارة' : 'خيارات المنشور'}</span>
+                        <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
+                      </div>
+                      <button type="button" data-wall-act="profile"><i class="fa-solid fa-id-card"></i> بطاقة العضو</button>
+                      ${isModOrOwner ? `<button type="button" data-wall-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت المنشور'}</button>` : ''}
+                      <button type="button" data-wall-act="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ</button>
+                      ${canDel ? '<button type="button" class="danger" data-wall-act="delete"><i class="fa-solid fa-trash"></i> حذف المنشور</button>' : ''}
+                    </div>
+                  </div>
+                ` : ''}
               </div>
-              ${p.content ? `<div class="wall-post-content">${escapeHtml(p.content)}</div>` : ''}
+              ${p.content ? `<div class="wall-post-content feed-card-body">${escapeHtml(p.content)}</div>` : ''}
               ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
               ${p.invite_room_id ? `
                 <div class="wall-room-invite-card">
@@ -9792,25 +11592,10 @@
                   </div>
                   <button type="button" class="wall-invite-join-btn" data-join-room-id="${escapeHtml(p.invite_room_id)}">دخول</button>
                 </div>` : ''}
-              <div class="wall-reactions-bar">
-                <button type="button" class="wall-react-pill like wall-react-btn" data-pid="${p.id}" data-rtype="like">👍 إعجاب <strong>${rx.like || 0}</strong></button>
-                <button type="button" class="wall-react-pill heart wall-react-btn" data-pid="${p.id}" data-rtype="heart">❤️ قلب <strong>${rx.heart || 0}</strong></button>
-                <button type="button" class="wall-react-pill laugh wall-react-btn" data-pid="${p.id}" data-rtype="laugh">😂 ضحك <strong>${rx.laugh || 0}</strong></button>
-                <span class="wall-react-pill">💬 تعليقات <strong>${cmts.length}</strong></span>
-              </div>
-              ${cmts.length ? `
-                <div class="wall-comments-list">
-                  ${cmts.slice(-5).map((c) => `
-                    <div class="wall-comment-item"><strong>${escapeHtml(c.author_name)}:</strong> ${escapeHtml(c.content)}</div>
-                  `).join('')}
-                </div>` : ''}
-              <div class="wall-comment-composer">
-                <input type="text" class="wall-comment-input" data-pid="${p.id}" placeholder="اكتب تعليقك..." maxlength="300" />
-                <button type="button" class="btn-primary btn-xs wall-comment-send-btn" data-pid="${p.id}">إرسال</button>
-              </div>
+              ${buildFeedReactionsAndCommentsHtml('wall', p, docId, { canInteract: !state.user?.isGuest })}
             </div>
           `;
-        }).join('') || '<div class="muted">لا توجد منشورات بعد.</div>'}
+        }).join('') || '<div class="muted" style="text-align:center;padding:16px;">لا توجد منشورات بعد.</div>'}
       </div>
     `;
 
@@ -9834,17 +11619,9 @@
       }
     });
 
-    container.querySelectorAll('.wall-react-btn').forEach((b) => {
-      b.addEventListener('click', async () => {
-        try {
-          const res = await api(`/api/wall/${b.dataset.pid}/react`, { method: 'POST', body: { type: b.dataset.rtype } });
-          if (res?.post) {
-            state.social.wallPosts = (state.social.wallPosts || []).map((x) => (x.id === res.post.id ? res.post : x));
-            renderWallFeedInto(container);
-          }
-        } catch (err) {
-          showToast(err.message, true);
-        }
+    container.querySelectorAll('.feed-react-btn[data-feed-kind="wall"]').forEach((b) => {
+      b.addEventListener('click', () => {
+        toggleFeedItemReaction('wall', b.dataset.feedId, b.dataset.rtype);
       });
     });
 
@@ -9854,14 +11631,17 @@
         const inp = container.querySelector(`.wall-comment-input[data-pid="${CSS.escape(pid)}"]`);
         const content = inp?.value.trim();
         if (!content) return;
+        btn.disabled = true;
         try {
           const res = await api(`/api/wall/${pid}/comment`, { method: 'POST', body: { content } });
           if (res?.post) {
-            state.social.wallPosts = (state.social.wallPosts || []).map((x) => (x.id === res.post.id ? res.post : x));
+            state.social.wallPosts = (state.social.wallPosts || []).map((x) => (Number(x.id) === Number(res.post.id) ? res.post : x));
             renderWallFeedInto(container);
           }
         } catch (err) {
           showToast(err.message, true);
+        } finally {
+          btn.disabled = false;
         }
       };
       btn.addEventListener('click', sendCmt);
@@ -9887,13 +11667,7 @@
       const p = posts.find((x) => Number(x.id) === pid);
       if (!p) return;
       card.querySelector('.wall-author-avatar')?.addEventListener('click', () => {
-        openQuickUserModal({
-          key: p.author_key,
-          name: p.author_name,
-          role: p.author_role,
-          avatarUrl: p.avatar_url,
-          avatarFrame: p.avatar_frame
-        });
+        openQuickUserModal(resolveFeedAuthorObj(p));
       });
       const dotsBtn = card.querySelector('.wall-dots-btn');
       const dotsMenu = card.querySelector('.msg-dots-menu');
@@ -9912,13 +11686,20 @@
           dotsMenu.classList.add('hidden');
           const act = actBtn.dataset.wallAct;
           if (act === 'profile') {
-            openQuickUserModal({ key: p.author_key, name: p.author_name, role: p.author_role, avatarUrl: p.avatar_url });
+            openQuickUserModal(resolveFeedAuthorObj(p));
+          } else if (act === 'pin') {
+            await toggleFeedItemPin('wall', p.id);
           } else if (act === 'report') {
             openSocialModal('report');
           } else if (act === 'delete') {
-            await api(`/api/wall/${p.id}`, { method: 'DELETE' });
-            state.social.wallPosts = (state.social.wallPosts || []).filter((x) => x.id !== p.id);
-            renderWallFeedInto(container);
+            try {
+              await api(`/api/wall/${p.id}`, { method: 'DELETE' });
+              state.social.wallPosts = (state.social.wallPosts || []).filter((x) => Number(x.id) !== Number(p.id));
+              renderWallFeedInto(container);
+              showToast('تم حذف المنشور.');
+            } catch (err) {
+              showToast(err.message, true);
+            }
           }
         });
       });
@@ -10334,6 +12115,9 @@
         state.lastRoyalEntranceShownAt = Date.now();
         showCinematicEntrance(data.royalEntrance);
       }
+    } else if (!isSameRoomResume && state.user && isRankedRoyaltyRole(state.user.role) && !state.user.isStealth && Date.now() - (state.lastRankEntranceShownAt || 0) > 8000) {
+      state.lastRankEntranceShownAt = Date.now();
+      showCinematicEntrance(state.user);
     }
     syncLocalMirror();
   }
@@ -10410,6 +12194,19 @@
         avatarUrl: m.avatar_url,
         avatarFrame: m.avatar_frame
       });
+      return;
+    }
+    if (cid.startsWith('join:') && isRankedRoyaltyRole(m.sender_role) && !isFromMe) {
+      if (Date.now() - (state.lastRankEntranceShownAt || 0) > 4000) {
+        state.lastRankEntranceShownAt = Date.now();
+        showCinematicEntrance({
+          key: m.sender_key,
+          name: m.sender_name,
+          role: m.sender_role,
+          avatarUrl: m.avatar_url,
+          avatarFrame: m.avatar_frame
+        });
+      }
       return;
     }
 
@@ -10844,7 +12641,7 @@
             state.social.privateMessages = [pm, ...curPms];
           }
           updateFriendAndPmBadges();
-          if (pm.from_key !== state.user?.key) {
+          if (pm.from_key !== state.user?.key && !isUserIgnored(pm.from_key)) {
             playNotificationChime('pm', { dedupKey: pm.id ? `pm:${pm.id}` : undefined });
             showCompactPmAlertCard(pm);
             dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
@@ -10874,7 +12671,7 @@
           for (const pm of pms) {
             if (pm && pm.id && !lastSeenPmIds.has(pm.id)) {
               lastSeenPmIds.add(pm.id);
-              if (pm.from_key !== state.user?.key && Number(pm.is_read) === 0) {
+              if (pm.from_key !== state.user?.key && Number(pm.is_read) === 0 && !isUserIgnored(pm.from_key)) {
                 playNotificationChime('pm', { dedupKey: `pm:${pm.id}` });
                 showCompactPmAlertCard(pm);
                 dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
@@ -11181,6 +12978,7 @@
     teardownModerationUi();
     hideGlobalBroadcastPopup();
     teardownChatAppShell();
+    document.body.classList.remove('simple-lite-mode', 'hide-quiz-points-ui');
     $('authView')?.classList.remove('hidden');
   }
 
@@ -11441,6 +13239,11 @@
 
   function teardownChatAppShell() {
     chatShellBound = false;
+    detachWallPostsFirestoreListener();
+    if (state.diceCooldownTimer) {
+      clearInterval(state.diceCooldownTimer);
+      state.diceCooldownTimer = null;
+    }
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
     resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
@@ -11482,17 +13285,63 @@
                 <span class="online-dot"></span>
               </button>
               <div id="profileDropdown" class="profile-dropdown hidden">
-                <div class="dropdown-header">
-                  <strong id="dropUserName">عضو</strong>
-                  <span id="dropUserRole" class="muted">عضو</span>
-                  <span id="dropUserCoins" class="coins-pill"><i class="fa-solid fa-gem"></i> 0 روبي</span>
+                <div class="dropdown-header drop-dark-header">
+                  <div class="drop-header-top-row">
+                    <div class="drop-header-avatar-box">
+                      <span id="dropHeaderAvatarWrap" class="avatar-wrap frame-none">
+                        <span class="avatar-core-circle">
+                          <img id="dropHeaderAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                          <span id="dropHeaderAvatarLetter">ع</span>
+                        </span>
+                      </span>
+                    </div>
+                    <div class="drop-header-meta">
+                      <strong id="dropUserName">عضو</strong>
+                      <span id="dropUserRole" class="muted">عضو</span>
+                      <span id="dropUserCoins" class="coins-pill"><i class="fa-solid fa-gem"></i> 0 روبي</span>
+                    </div>
+                    <button type="button" id="dropQuickStatusToggleBtn" class="drop-quick-status-btn" title="تغيير الحالة السريع" aria-label="تغيير الحالة السريع">
+                      <i class="fa-solid fa-circle" style="font-size:11px;color:#22c55e;"></i>
+                    </button>
+                  </div>
+                  <div id="dropStatusPillsRow" class="drop-status-pills">
+                    <button type="button" class="drop-status-pill active" data-presence="online"><span class="st-dot"></span><span>متصل</span></button>
+                    <button type="button" class="drop-status-pill" data-presence="busy"><span class="st-dot"></span><span>مشغول</span></button>
+                    <button type="button" class="drop-status-pill" data-presence="away"><span class="st-dot"></span><span>خامل</span></button>
+                  </div>
                 </div>
-                <button type="button" id="dropProfileBtn" class="drop-item"><i class="fa-solid fa-id-card"></i> ملفي الشخصي</button>
-                <button type="button" id="dropCustomizeBtn" class="drop-item"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص الاسم والخط</button>
-                <button type="button" id="dropGiftsTabBtn" class="drop-item"><i class="fa-solid fa-gift"></i> الهدايا والأصدقاء</button>
-                <button type="button" id="dropGuestRegisterBtn" class="drop-item hidden"><i class="fa-solid fa-user-plus"></i> تسجيل عضوية دائمة</button>
-                <button type="button" id="dropLuckyBoxBtn" class="drop-item"><i class="fa-solid fa-box-open"></i> صندوق الحظ اليومي</button>
-                <button type="button" id="dropLogoutBtn" class="drop-item danger"><i class="fa-solid fa-right-from-bracket"></i> تسجيل خروج</button>
+                <button type="button" id="dropLevelInfoBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-chart-line" style="color:#0284c7;"></i><span>معلومات المستوى</span></span>
+                </button>
+                <button type="button" id="dropRubyWalletBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-gem" style="color:#f43f5e;"></i><span>محفظة الروبي</span></span>
+                </button>
+                <button type="button" id="dropProfileBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-user-pen" style="color:#2563eb;"></i><span>تحرير الملف الشخصي</span></span>
+                </button>
+                <button type="button" id="dropCustomizeBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-palette" style="color:#d97706;"></i><span>تخصيص الألوان والخطوط</span></span>
+                </button>
+                <button type="button" id="dropToggleQuizPointsBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-trophy" style="color:#f59e0b;"></i><span>تبديل نقاط المسابقة</span></span>
+                  <span id="dropQuizPointsBadge" class="drop-state-pill is-on">ظاهرة</span>
+                </button>
+                <button type="button" id="dropSimpleModeBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-bolt" style="color:#10b981;"></i><span>الوضع البسيط</span></span>
+                  <span id="dropSimpleModeBadge" class="drop-state-pill">متوقف</span>
+                </button>
+                <button type="button" id="dropLuckyBoxBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-box-open" style="color:#ea580c;"></i><span>صندوق الحظ اليومي</span></span>
+                </button>
+                <button type="button" id="dropGuestRegisterBtn" class="drop-item hidden">
+                  <span class="drop-item-main"><i class="fa-solid fa-user-plus" style="color:#16a34a;"></i><span>تسجيل عضوية دائمة</span></span>
+                </button>
+                <button type="button" id="dropLeaveRoomBtn" class="drop-item">
+                  <span class="drop-item-main"><i class="fa-solid fa-door-open" style="color:#64748b;"></i><span>غادر الغرفة</span></span>
+                </button>
+                <button type="button" id="dropLogoutBtn" class="drop-item danger">
+                  <span class="drop-item-main"><i class="fa-solid fa-right-from-bracket"></i><span>خروج</span></span>
+                </button>
               </div>
             </div>
             <button type="button" id="goldRichBtn" class="top-icon-btn gold-tint" title="الأثرياء" aria-label="الأثرياء">
@@ -11776,6 +13625,7 @@
       <div id="chatPlusPopover" class="plus-dropdown hidden">
         <button type="button" id="plusImageBtn" class="plus-drop-item"><i class="fa-regular fa-image" style="color:#38bdf8;"></i> إرسال صورة من الجهاز</button>
         <button type="button" id="plusYoutubeBtn" class="plus-drop-item"><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> بحث ومشاركة يوتيوب</button>
+        <button type="button" id="plusDiceRollBtn" class="plus-drop-item"><span class="plus-dice-ico" aria-hidden="true">🎲</span><span>رمي النرد</span><small id="plusDiceCooldownTag" class="plus-dice-cd hidden"></small></button>
       </div>
 
       <div id="chatYtSearchPopover" class="chat-yt-popover hidden">
@@ -11869,9 +13719,17 @@
             </div>
           </div>
 
+          <div id="custPendingMediaBar" class="cust-pending-media-bar hidden">
+            <span><i class="fa-solid fa-image"></i> معاينة صورة جديدة جاهزة للحفظ</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="custSavePendingMediaBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> حفظ الصورة</button>
+              <button type="button" id="custCancelPendingMediaBtn" class="btn-secondary btn-xs">إلغاء</button>
+            </div>
+          </div>
+
           <div id="custBelowCoverActionsBar" class="profile-below-cover-bar">
             <button type="button" id="custSwitchToMoreBtn" class="below-cover-pill-btn"><i class="fa-solid fa-wand-magic-sparkles"></i> زخرفة الاسم والخط</button>
-            <button type="button" id="custQuickBgEffectsBtn" class="below-cover-pill-btn"><i class="fa-solid fa-circle-dot"></i> الإطارات والمؤثرات</button>
+            <button type="button" id="custQuickBgEffectsBtn" class="below-cover-pill-btn"><i class="fa-solid fa-sparkles"></i> الإضافات والزينة</button>
           </div>
 
           <div class="profile-centered-identity">
@@ -11881,22 +13739,24 @@
               <button type="button" id="custMiniMusicEditBtn" class="mini-music-edit-btn" title="تغيير الأغنية" aria-label="تغيير الأغنية"><i class="fa-solid fa-pen"></i></button>
             </div>
             <div id="custPreviewStatus" class="cust-preview-status hidden"></div>
+            <div id="custPreviewMiniMsg" class="profile-mini-msg-pill hidden"></div>
             <div id="custPreviewBio" class="cust-preview-bio"></div>
           </div>
 
+          <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" class="sr-file-input" />
+
           <div class="profile-lower-dark-stage">
-            <div class="cust-tabs-nav six-tabs">
-              <button type="button" class="cust-tab active" data-cust-tab="info"><i class="fa-solid fa-user"></i><span>المعلومات</span></button>
-              <button type="button" class="cust-tab" data-cust-tab="appearance"><i class="fa-solid fa-palette"></i><span>المظهر</span></button>
-              <button type="button" class="cust-tab" data-cust-tab="frames_bg"><i class="fa-solid fa-crown"></i><span>الإطارات</span></button>
-              <button type="button" class="cust-tab" data-cust-tab="friends_gifts"><i class="fa-solid fa-gift"></i><span>الهدايا</span></button>
-              <button type="button" class="cust-tab" data-cust-tab="posts"><i class="fa-solid fa-newspaper"></i><span>المنشورات</span></button>
-              <button type="button" class="cust-tab" data-cust-tab="account_privacy"><i class="fa-solid fa-shield-halved"></i><span>الحساب</span></button>
+            <div class="cust-tabs-nav classic-four-tabs">
+              <button type="button" class="cust-tab active" data-cust-tab="account"><i class="fa-solid fa-user"></i><span>حساب</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="gifts"><i class="fa-solid fa-gift"></i><span>الهدايا</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="options"><i class="fa-solid fa-sliders"></i><span>الخيارات</span></button>
+              <button type="button" class="cust-tab" data-cust-tab="addons"><i class="fa-solid fa-gem"></i><span>الإضافات</span></button>
+              <button type="button" id="custAdminQuickTabBtn" class="cust-tab admin-tab-pill hidden" data-cust-tab="admin"><i class="fa-solid fa-shield-halved"></i><span>الإدارة</span></button>
             </div>
 
             <div class="modal-body profile-modal-body">
-              <div id="custPane_info" class="profile-tab-content">
-                <div id="custGuestUpgradeCard" class="stealth-box hidden" style="margin-bottom:10px;">
+              <div id="custPane_account" class="profile-tab-content">
+                <div id="custGuestUpgradeCard" class="stealth-box hidden" style="margin-bottom:8px;">
                   <div>
                     <strong><i class="fa-solid fa-user-plus"></i> ترقية حساب الزائر</strong>
                     <p>سجّل عضوية دائمة للحصول على النقاط والروبي والهدايا والتخصيص الكامل.</p>
@@ -11904,296 +13764,201 @@
                   <button type="button" id="custGuestRegisterBtn" class="btn-primary btn-xs">إنشاء عضوية الآن</button>
                 </div>
 
-                <div class="stats-grid" style="margin-bottom:10px;">
-                  <div class="stat-mini"><span>ترتيب التفاعل</span><strong id="custInteractionRankNum">-</strong></div>
-                  <div class="stat-mini"><span>ترتيب الثراء</span><strong id="custRichRankNum">-</strong></div>
-                </div>
-
-                <div id="custDisplayNameWrap" class="info-kv-row" style="flex-direction:column;align-items:stretch;gap:4px;margin-bottom:8px;">
-                  <label for="custDisplayName" class="muted">الاسم المستعار</label>
-                  <input type="text" id="custDisplayName" maxlength="32" placeholder="اسمك داخل الشات" />
-                </div>
-
-                <div id="custInfoIdentityGrid" class="admin-form-grid" style="margin-bottom:8px;">
-                  <div>
-                    <label for="custVipFamily" class="muted">العائلة الملكية / القبيلة</label>
-                    <input type="text" id="custVipFamily" maxlength="40" placeholder="اسم العائلة (اختياري)" />
-                  </div>
-                  <div>
-                    <label for="custStatusInput" class="muted">الحالة الشخصية</label>
-                    <input type="text" id="custStatusInput" maxlength="90" placeholder="اكتب حالتك..." />
-                  </div>
-                </div>
-
-                <div id="custInfoLocationGrid" class="admin-form-grid" style="margin-bottom:8px;">
-                  <div>
-                    <label for="custAgeInput" class="muted">العمر</label>
-                    <input type="number" id="custAgeInput" min="13" max="99" placeholder="العمر" />
-                  </div>
-                  <div>
-                    <label for="custGenderSelect" class="muted">الجنس</label>
-                    <select id="custGenderSelect">
-                      <option value="">غير محدد</option>
-                      <option value="ذكر">ذكر</option>
-                      <option value="أنثى">أنثى</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label for="custCountryInput" class="muted">الدولة</label>
-                    <input type="text" id="custCountryInput" maxlength="40" placeholder="مثال: السعودية" />
-                  </div>
-                  <div>
-                    <label for="custLanguageSelect" class="muted">اللغة</label>
-                    <select id="custLanguageSelect">
-                      <option value="العربية">العربية</option>
-                      <option value="English">English</option>
-                      <option value="Français">Français</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div id="custBioWrap" style="margin-bottom:8px;">
-                  <label for="custBioInput" class="muted">النبذة التعريفية</label>
-                  <textarea id="custBioInput" rows="2" maxlength="220" placeholder="اكتب نبذة مختصرة عنك..."></textarea>
-                </div>
-
-                <div id="custDynamicProfileFieldsWrap" class="admin-form-grid hidden" style="margin-bottom:8px;"></div>
-
-                <div id="custProfileLinkWrap" class="info-kv-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-bottom:8px;">
-                  <strong class="muted"><i class="fa-solid fa-link"></i> رابط ملفك الشخصي</strong>
-                  <div class="profile-link-box">
-                    <input type="text" id="custProfileLinkInput" readonly />
-                    <button type="button" id="custCopyLinkBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-copy"></i> نسخ</button>
-                  </div>
-                </div>
-
-                <div id="custReferralBox" class="referral-invite-box hidden"></div>
-              </div>
-
-              <div id="custPane_appearance" class="profile-tab-content hidden">
-                <div id="custNameStyleSection">
-                  <div class="namestyle-sticky-preview">
-                    <span class="namestyle-live-label"><i class="fa-solid fa-eye"></i> معاينة حية لاسمك وخط رسائلك</span>
-                    <div id="custNameStyleLivePreview" class="namestyle-live-preview"></div>
-                    <div id="custContrastHint" class="muted hidden"></div>
-                  </div>
-
-                  <div id="nameStyleSubTabs" class="sub-pill-tabs" style="margin-bottom:8px;">
-                    <button type="button" class="sub-pill-tab active" data-namestyle-tab="color">لون عادي</button>
-                    <button type="button" class="sub-pill-tab" data-namestyle-tab="gradient">تدرج لوني</button>
-                    <button type="button" class="sub-pill-tab" data-namestyle-tab="neon">توهج نيون</button>
-                    <button type="button" class="sub-pill-tab" data-namestyle-tab="bg">خلفية الاسم</button>
-                  </div>
-
-                  <div id="nameStylePane_color" style="margin-bottom:8px;">
-                    <label for="custNameColor" class="muted">لون الاسم الأساسي</label>
-                    <input type="color" id="custNameColor" value="#f8fafc" />
-                  </div>
-                  <div id="nameStylePane_gradient" class="hidden" style="margin-bottom:8px;">
-                    <label for="custNameGradient" class="muted">اختر تدرج الاسم الملكي</label>
-                    <select id="custNameGradient">
-                      <option value="gold_royal">ذهبي ملكي فخم</option>
-                      <option value="cyan_neon">أزرق سماوي نيون</option>
-                      <option value="rose_fire">ياقوتي ناري متوهج</option>
-                      <option value="emerald_aurora">زمردي شفق أخضر</option>
-                      <option value="violet_galaxy">بنفسجي مجري ملكي</option>
-                    </select>
-                  </div>
-                  <div id="nameStylePane_neon" class="hidden" style="margin-bottom:8px;">
-                    <label for="custNeonColor" class="muted">لون توهج النيون</label>
-                    <div style="display:flex;align-items:center;gap:8px;">
-                      <input type="color" id="custNeonColor" value="#38bdf8" data-cleared="1" />
-                      <button type="button" id="custClearNeonBtn" class="btn-secondary btn-xs">إزالة التوهج</button>
-                    </div>
-                  </div>
-                  <div id="nameStylePane_bg" class="hidden" style="margin-bottom:8px;">
-                    <label for="custNameBgColor" class="muted">لون خلفية الاسم</label>
-                    <div style="display:flex;align-items:center;gap:8px;">
-                      <input type="color" id="custNameBgColor" value="#1e293b" data-cleared="1" />
-                      <button type="button" id="custClearNameBgBtn" class="btn-secondary btn-xs">إزالة الخلفية</button>
-                    </div>
-                  </div>
-
-                  <div id="nameColorSwatches" class="swatch-grid-boxes" style="margin-bottom:10px;"></div>
-
-                  <div id="custNameAnimSection" class="name-anim-control-box" style="margin-bottom:10px;">
-                    <div class="name-anim-box-head">
-                      <label><i class="fa-solid fa-sparkles"></i> حركة الاسم</label>
-                      <div style="display:flex;align-items:center;gap:6px;">
-                        <select id="custNameAnimSpeed">
-                          <option value="slow">بطيء</option>
-                          <option value="normal" selected>عادي</option>
-                          <option value="fast">سريع</option>
-                        </select>
-                        <button type="button" id="custNameAnimOffBtn" class="btn-secondary btn-xs">إيقاف</button>
-                      </div>
-                    </div>
-                    <input type="hidden" id="custNameAnim" value="none" />
-                    <div id="custNameAnimPills" class="name-anim-pills-row"></div>
-                  </div>
-
-                  <div id="custFontColorsGrid" class="admin-form-grid" style="margin-bottom:8px;">
-                    <div id="custTextColorWrap">
-                      <label for="custTextColor" class="muted">لون خط رسائلك</label>
-                      <div style="display:flex;align-items:center;gap:6px;">
-                        <input type="color" id="custTextColor" value="#e2e8f0" />
-                        <button type="button" id="custResetTextColorBtn" class="btn-secondary btn-xs">افتراضي</button>
-                      </div>
-                    </div>
-                    <div id="custFontFamilyWrap">
-                      <label for="custFontFamily" class="muted">نوع الخط</label>
-                      <select id="custFontFamily">
-                        <option value="Cairo">Cairo</option>
-                        <option value="Tajawal">Tajawal</option>
-                        <option value="Amiri">Amiri</option>
-                        <option value="Changa">Changa</option>
-                        <option value="Almarai">Almarai</option>
-                        <option value="Readex Pro">Readex Pro</option>
-                        <option value="El Messiri">El Messiri</option>
-                        <option value="Scheherazade New">Scheherazade New</option>
-                        <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic</option>
-                        <option value="Reem Kufi">Reem Kufi</option>
-                        <option value="Lateef">Lateef</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div id="custFontStylesGrid" class="admin-form-grid" style="margin-bottom:8px;">
-                    <div id="custNameFontStyleWrap">
-                      <label for="custNameFontStyle" class="muted">نمط خط الاسم</label>
-                      <select id="custNameFontStyle">
-                        <option value="Normal">عادي</option>
-                        <option value="Bold">عريض</option>
-                        <option value="Italic">مائل</option>
-                        <option value="BoldItalic">عريض ومائل</option>
-                      </select>
-                    </div>
-                    <div id="custMsgFontStyleWrap">
-                      <label for="custFontStyle" class="muted">نمط خط الرسالة</label>
-                      <select id="custFontStyle">
-                        <option value="Normal">عادي</option>
-                        <option value="Bold">عريض</option>
-                        <option value="Italic">مائل</option>
-                        <option value="BoldItalic">عريض ومائل</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div id="custFontSizesGrid" class="admin-form-grid" style="margin-bottom:10px;">
-                    <div id="custNameFontSizeWrap">
-                      <label for="custNameFontSize" class="muted">حجم خط الاسم (<span id="custNameFontSizeVal">14</span>px)</label>
-                      <input type="range" id="custNameFontSize" min="13" max="18" step="1" value="14" />
-                    </div>
-                    <div id="custFontSizeWrap">
-                      <label for="custFontSize" class="muted">حجم خط الرسالة (<span id="custFontSizeVal">14</span>px)</label>
-                      <input type="range" id="custFontSize" min="13" max="18" step="1" value="14" />
-                    </div>
-                  </div>
-                </div>
-
-                <div id="custProfileMusicSection" class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:8px;">
-                  <div>
-                    <strong><i class="fa-solid fa-music"></i> أغنية البروفايل (MP3)</strong>
-                    <p id="custMusicFileLabel" class="muted">لا توجد أغنية مرفوعة حالياً (الحد الأقصى: MP3 حتى 40 ثانية و 2MB).</p>
-                  </div>
-                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                    <label for="custMusicFile" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> رفع ملف صوتي</label>
-                    <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" class="sr-file-input" />
-                    <button type="button" id="custMusicPreviewBtn" class="btn-primary btn-xs hidden"><i class="fa-solid fa-play"></i> تجربة</button>
-                    <button type="button" id="custDeleteMusicBtn" class="btn-danger btn-xs hidden"><i class="fa-solid fa-trash"></i> حذف الأغنية</button>
-                  </div>
+                <div class="classic-menu-list">
+                  <button type="button" class="classic-menu-row" data-acct-action="edit_data">
+                    <span class="cmr-icon ic-blue"><i class="fa-solid fa-id-card"></i></span>
+                    <span class="cmr-text"><strong>تحرير البيانات</strong><small id="acctSub_edit_data">العمر، الجنس، الدولة، العائلة</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="edit_bio">
+                    <span class="cmr-icon ic-indigo"><i class="fa-solid fa-feather-pointed"></i></span>
+                    <span class="cmr-text"><strong>تحرير معلوماتي</strong><small id="acctSub_edit_bio">النبذة التعريفية والحقول المخصصة</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="edit_name">
+                    <span class="cmr-icon ic-amber"><i class="fa-solid fa-signature"></i></span>
+                    <span class="cmr-text"><strong>تغيير اسم المستخدم</strong><small id="acctSub_edit_name">الاسم المستعار</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="edit_status">
+                    <span class="cmr-icon ic-emerald"><i class="fa-solid fa-circle-dot"></i></span>
+                    <span class="cmr-text"><strong>تعديل الحالة</strong><small id="acctSub_edit_status">متاح الآن</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="mini_msg">
+                    <span class="cmr-icon ic-cyan"><i class="fa-solid fa-comment-dots"></i></span>
+                    <span class="cmr-text"><strong>رسالة مصغرة</strong><small id="acctSub_mini_msg">عبارة تظهر أسفل اسمك في البروفايل</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="name_color">
+                    <span class="cmr-icon ic-purple"><i class="fa-solid fa-palette"></i></span>
+                    <span class="cmr-text"><strong>لون اسم المستخدم</strong><small id="acctSub_name_color">اللون والتوهج ونوع الخط</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="msg_color">
+                    <span class="cmr-icon ic-pink"><i class="fa-solid fa-font"></i></span>
+                    <span class="cmr-text"><strong>لون الخط</strong><small id="acctSub_msg_color">لون وخط وحجم رسائلك</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="privacy">
+                    <span class="cmr-icon ic-teal"><i class="fa-solid fa-user-shield"></i></span>
+                    <span class="cmr-text"><strong>إعدادات الخصوصية</strong><small id="acctSub_privacy">التحكم بإظهار بياناتك للزوار</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="sounds">
+                    <span class="cmr-icon ic-orange"><i class="fa-solid fa-volume-high"></i></span>
+                    <span class="cmr-text"><strong>الأصوات</strong><small id="acctSub_sounds">التنبيهات ومستوى الصوت</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-acct-action="records">
+                    <span class="cmr-icon ic-slate"><i class="fa-solid fa-clipboard-list"></i></span>
+                    <span class="cmr-text"><strong>إعدادات السجل</strong><small id="acctSub_records">رابط الملف والدعوات وسجل التفاعل</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
                 </div>
               </div>
 
-              <div id="custPane_frames_bg" class="profile-tab-content hidden">
-                <div id="custAddonsLockNotice" class="muted hidden"></div>
-                <label class="switch-label" style="margin-bottom:10px;">
-                  <input type="checkbox" id="custVipWingsToggle" />
-                  <span><i class="fa-solid fa-feather-pointed" style="color:#f59e0b;"></i> تفعيل الأجنحة الملكية بجانب الاسم</span>
-                </label>
-
-                <div class="unified-addons-block">
-                  <div class="unified-section-subhead"><i class="fa-solid fa-circle-dot" style="color:#38bdf8;"></i> إطارات الصورة الشخصية</div>
-                  <div id="custFramesGrid" class="unified-addons-grid"></div>
-
-                  <div class="unified-section-subhead"><i class="fa-solid fa-sparkles" style="color:#a78bfa;"></i> مؤثرات خلفية البطاقة</div>
-                  <div id="custBgEffectsGrid" class="unified-addons-grid"></div>
-
-                  <div class="unified-section-subhead"><i class="fa-solid fa-wand-magic-sparkles" style="color:#f59e0b;"></i> لمعة الاسم</div>
-                  <div id="custShineGrid" class="unified-addons-grid"></div>
-
-                  <div class="unified-section-subhead"><i class="fa-solid fa-tag" style="color:#34d399;"></i> لوحات الاسم المزخرفة</div>
-                  <div id="custNameplatesGrid" class="unified-addons-grid"></div>
-                </div>
-              </div>
-
-              <div id="custPane_friends_gifts" class="profile-tab-content hidden">
-                <div class="separated-stat-cards" style="margin-bottom:10px;">
+              <div id="custPane_gifts" class="profile-tab-content hidden">
+                <div class="separated-stat-cards" style="margin-bottom:8px;">
                   <div class="stat-mini stat-card-ruby"><span>رصيد الروبي</span><strong id="custCoinsBalance">0</strong></div>
                   <div class="stat-mini stat-card-received"><span>الهدايا المستلمة</span><strong id="custGiftsReceivedCount">0</strong></div>
                   <div class="stat-mini stat-card-sent"><span>الهدايا المرسلة</span><strong id="custGiftsSentCount">0</strong></div>
                   <div class="stat-mini stat-card-activity"><span>نقاط التفاعل</span><strong id="custActivityPoints">0</strong></div>
                 </div>
-                <div id="custRelationsBox" style="margin-bottom:10px;"></div>
+                <div class="lucky-box-cust-card">
+                  <div>
+                    <strong><i class="fa-solid fa-box-open" style="color:#fbbf24;"></i> صندوق الحظ اليومي</strong>
+                    <p class="muted">افتح صندوقك اليومي لتحصل على روبي وعملات مجانية.</p>
+                  </div>
+                  <button type="button" id="custClaimLuckyBoxBtn" class="btn-primary btn-xs"><i class="fa-solid fa-gift"></i> افتح الصندوق</button>
+                </div>
+                <div id="custRelationsBox" style="margin-bottom:8px;"></div>
                 <strong style="display:block;margin-bottom:6px;font-size:12.5px;"><i class="fa-solid fa-user-group"></i> قائمة الأصدقاء</strong>
                 <div id="custFriendsList" style="margin-bottom:10px;"></div>
                 <strong style="display:block;margin-bottom:6px;font-size:12.5px;"><i class="fa-solid fa-gift"></i> آخر الهدايا المستلمة</strong>
                 <div id="custReceivedGiftsList" class="gifts-grid"></div>
               </div>
 
-              <div id="custPane_posts" class="profile-tab-content hidden">
-                <div id="custWallComposerBox" style="margin-bottom:10px;">
-                  <textarea id="custWallInput" rows="2" maxlength="300" placeholder="اكتب منشوراً جديداً على حائطك..."></textarea>
-                  <button type="button" id="custWallSubmitBtn" class="btn-primary btn-xs" style="margin-top:6px;"><i class="fa-solid fa-paper-plane"></i> نشر على الحائط</button>
+              <div id="custPane_options" class="profile-tab-content hidden">
+                <div class="classic-menu-list">
+                  <button type="button" class="classic-menu-row" data-opt-action="friends">
+                    <span class="cmr-icon ic-blue"><i class="fa-solid fa-user-group"></i></span>
+                    <span class="cmr-text"><strong>إدارة الأصدقاء</strong><small id="optSub_friends">قبول الطلبات ومراسلة الأصدقاء</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="ignore">
+                    <span class="cmr-icon ic-rose"><i class="fa-solid fa-ban"></i></span>
+                    <span class="cmr-text"><strong>إدارة التجاهل</strong><small id="optSub_ignore">الأعضاء المتجاهلون وإلغاء الحظر</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="pm_settings">
+                    <span class="cmr-icon ic-teal"><i class="fa-solid fa-envelope-open-text"></i></span>
+                    <span class="cmr-text"><strong>إعدادات محادثات الخاص</strong><small id="optSub_pm_settings">استقبال الرسائل والمكالمات</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="rank_status">
+                    <span class="cmr-icon ic-amber"><i class="fa-solid fa-crown"></i></span>
+                    <span class="cmr-text"><strong>إعدادات المكانة</strong><small id="optSub_rank_status">الرتبة والمستوى والتخفي</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="lang_location">
+                    <span class="cmr-icon ic-cyan"><i class="fa-solid fa-globe"></i></span>
+                    <span class="cmr-text"><strong>اللغة/الموقع</strong><small id="optSub_lang_location">لغة الواجهة والدولة</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="login_pref">
+                    <span class="cmr-icon ic-indigo"><i class="fa-solid fa-right-to-bracket"></i></span>
+                    <span class="cmr-text"><strong>خيار تسجيل الدخول</strong><small id="optSub_login_pref">حفظ الجلسة والدخول التلقائي</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="edit_email">
+                    <span class="cmr-icon ic-emerald"><i class="fa-solid fa-at"></i></span>
+                    <span class="cmr-text"><strong>تعديل البريد الإلكتروني</strong><small id="optSub_edit_email">تحديث بريد الحساب</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="edit_password">
+                    <span class="cmr-icon ic-purple"><i class="fa-solid fa-key"></i></span>
+                    <span class="cmr-text"><strong>تغيير الباسورد</strong><small id="optSub_edit_password">تحديث كلمة المرور</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row" data-opt-action="logout_opts">
+                    <span class="cmr-icon ic-orange"><i class="fa-solid fa-right-from-bracket"></i></span>
+                    <span class="cmr-text"><strong>خيارات الخروج</strong><small id="optSub_logout_opts">تسجيل الخروج وإنهاء الجلسة</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                  <button type="button" class="classic-menu-row danger-row" data-opt-action="delete_account">
+                    <span class="cmr-icon ic-danger"><i class="fa-solid fa-user-slash"></i></span>
+                    <span class="cmr-text"><strong>حذف عضوية</strong><small id="optSub_delete_account">تقديم طلب حذف الحساب نهائياً</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
                 </div>
-                <div id="custUserPostsList"></div>
               </div>
 
-              <div id="custPane_account_privacy" class="profile-tab-content hidden">
-                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
-                  <strong><i class="fa-solid fa-volume-high"></i> إعدادات الصوت والإشعارات</strong>
-                  <label class="switch-label">
-                    <input type="checkbox" id="custMuteSoundsToggle" />
-                    <span>كتم جميع أصوات التنبيهات</span>
-                  </label>
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <span class="muted" style="min-width:95px;">مستوى الصوت (<span id="custSoundVolumeVal">8 / 10</span>)</span>
-                    <input type="range" id="custSoundVolumeRange" min="0" max="10" step="1" value="8" style="flex:1;" />
-                    <button type="button" id="custSoundVolumeTestBtn" class="btn-secondary btn-xs">تجربة</button>
-                  </div>
-                  <button type="button" id="custEnableWebPushBtn" class="btn-secondary btn-xs">تفعيل الإشعارات</button>
-                </div>
-
-                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
-                  <strong><i class="fa-solid fa-shield-halved"></i> الخصوصية والرسائل</strong>
-                  <label class="switch-label">
-                    <input type="checkbox" id="custAllowPmToggle" checked />
-                    <span>استقبال الرسائل الخاصة</span>
-                  </label>
-                  <label class="switch-label">
-                    <input type="checkbox" id="custAllowCallsToggle" checked />
-                    <span>السماح بطلبات المايك والمكالمات</span>
-                  </label>
-                </div>
-
-                <div class="stealth-box" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:10px;">
-                  <strong><i class="fa-solid fa-key"></i> البريد الإلكتروني وكلمة المرور</strong>
-                  <input type="email" id="custCredEmail" placeholder="البريد الإلكتروني" />
-                  <input type="password" id="custCredCurrentPass" placeholder="كلمة المرور الحالية" />
-                  <input type="password" id="custCredNewPass" placeholder="كلمة المرور الجديدة" />
-                  <button type="button" id="custSaveCredsBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> تحديث بيانات الدخول</button>
-                </div>
-
-                <div id="custMoreLogoutWrap" style="margin-top:8px;">
-                  <button type="button" id="custMoreLogoutBtn" class="btn-danger" style="width:100%;"><i class="fa-solid fa-right-from-bracket"></i> تسجيل الخروج من الحساب</button>
+              <div id="custPane_addons" class="profile-tab-content hidden">
+                <div id="custAddonsHubGrid" class="addons-hub-grid">
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_frames">
+                    <span class="ahc-icon ic-cyan"><i class="fa-solid fa-circle-dot"></i></span>
+                    <strong>الإطارات</strong>
+                    <span class="ahc-desc">إطارات فاخرة لصورتك</span>
+                    <span class="ahc-badge" id="addonBadge_frames">بدون إطار</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_shine">
+                    <span class="ahc-icon ic-amber"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
+                    <strong>لمعة الاسم</strong>
+                    <span class="ahc-desc">بريق ولمعة + لوحات الاسم</span>
+                    <span class="ahc-badge" id="addonBadge_shine">افتراضي</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_avatar">
+                    <span class="ahc-icon ic-blue"><i class="fa-solid fa-image"></i></span>
+                    <strong>صورة شخصية متحركة</strong>
+                    <span class="ahc-desc">رفع وتغيير الصورة والغلاف</span>
+                    <span class="ahc-badge" id="addonBadge_avatar">صورة</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_name_bg">
+                    <span class="ahc-icon ic-emerald"><i class="fa-solid fa-fill-drip"></i></span>
+                    <strong>خلفية الاسم</strong>
+                    <span class="ahc-desc">خلفية ملونة لاسمك</span>
+                    <span class="ahc-badge" id="addonBadge_name_bg">شفاف</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_name_glow">
+                    <span class="ahc-icon ic-purple"><i class="fa-solid fa-sparkles"></i></span>
+                    <strong>توهج خلفية الاسم</strong>
+                    <span class="ahc-desc">نيون، تدرجات، وأجنحة VIP</span>
+                    <span class="ahc-badge" id="addonBadge_name_glow">عادي</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_profile_colors">
+                    <span class="ahc-icon ic-pink"><i class="fa-solid fa-palette"></i></span>
+                    <strong>ألوان البروفايل</strong>
+                    <span class="ahc-desc">لون البطاقة ومؤثرات الخلفية</span>
+                    <span class="ahc-badge" id="addonBadge_profile_colors">كلاسيكي</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_colored_border">
+                    <span class="ahc-icon ic-orange"><i class="fa-solid fa-square"></i></span>
+                    <strong>إطار ملون</strong>
+                    <span class="ahc-desc">حدود ملونة ومتوهجة للصورة</span>
+                    <span class="ahc-badge" id="addonBadge_colored_border">غير مفعل</span>
+                  </button>
+                  <button type="button" class="addon-hub-card" data-addon-card="addon_profile_music">
+                    <span class="ahc-icon ic-rose"><i class="fa-solid fa-music"></i></span>
+                    <strong>موسيقى البروفايل</strong>
+                    <span class="ahc-desc">مقطع MP3 أو نغمات جاهزة</span>
+                    <span class="ahc-badge" id="addonBadge_profile_music">بدون موسيقى</span>
+                  </button>
                 </div>
               </div>
-            </div>
-
-            <div id="custModalFooter" class="profile-sticky-footer">
-              <button type="button" id="saveCustomizeBtn" class="btn-primary" style="width:100%;"><i class="fa-solid fa-floppy-disk"></i> حفظ جميع التغييرات</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="custSubEditorModal" class="modal-backdrop hidden">
+        <div class="modal-card cust-sub-modal-card">
+          <div class="modal-header">
+            <h3 id="custSubEditorTitle">تعديل</h3>
+            <button type="button" id="custSubEditorCloseBtn" class="modal-close" title="إغلاق" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div id="custSubEditorBody" class="modal-body"></div>
+          <div id="custSubEditorFooter" class="cust-sub-footer hidden"></div>
         </div>
       </div>
 
@@ -12275,6 +14040,67 @@
           </div>
         </div>
       </div>
+
+      <div id="colorFontPickerModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-sm cfp-modal-card">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-palette" style="color:#fbbf24;"></i> تخصيص الألوان والخطوط</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="colorFontPickerModal"><i class="fa-solid fa-arrow-right"></i> <span>إغلاق</span></button>
+          </div>
+          <div class="cfp-body">
+            <div id="cfpTargetTabs" class="cfp-target-tabs">
+              <button type="button" class="cfp-target-tab active" data-cfp-target="name"><i class="fa-solid fa-signature"></i><span>لون وخط الاسم</span></button>
+              <button type="button" class="cfp-target-tab" data-cfp-target="msg"><i class="fa-solid fa-comment-dots"></i><span>لون وخط الرسائل</span></button>
+            </div>
+            <div id="cfpLivePreviewBox" class="cfp-live-preview-box">
+              <div class="cfp-preview-caption"><i class="fa-solid fa-eye"></i><span>معاينة حية فورية</span></div>
+              <div id="cfpPreviewStage" class="cfp-preview-stage"></div>
+            </div>
+            <div id="cfpColorTabs" class="cfp-color-tabs">
+              <button type="button" class="cfp-color-tab active" data-cfp-color-tab="color">لون</button>
+              <button type="button" class="cfp-color-tab" data-cfp-color-tab="glow">توهج</button>
+              <button type="button" class="cfp-color-tab" data-cfp-color-tab="bg">خلفية</button>
+            </div>
+            <div id="cfpSwatchesGrid" class="swatch-grid-boxes"></div>
+            <div class="cfp-custom-color-bar">
+              <label for="cfpNativeColorInput">
+                <span>لون مخصص:</span>
+                <input type="color" id="cfpNativeColorInput" value="#fbbf24" />
+              </label>
+              <button type="button" id="cfpClearColorEffectBtn" class="btn-secondary btn-xs">إزالة التأثير</button>
+            </div>
+            <div class="cfp-bottom-selects">
+              <div class="cfp-select-field">
+                <label for="cfpWeightSelect">السمك والنمط</label>
+                <select id="cfpWeightSelect">
+                  <option value="Normal">Normal</option>
+                  <option value="Bold">Bold</option>
+                  <option value="Heavy">Heavy</option>
+                  <option value="Italic">Italic</option>
+                  <option value="BoldItalic">Bold italic</option>
+                  <option value="HeavyItalic">Heavy italic</option>
+                </select>
+              </div>
+              <div class="cfp-select-field">
+                <label for="cfpFontSelect">نوع الخط</label>
+                <select id="cfpFontSelect">
+                  <option value="Cairo">Cairo</option>
+                  <option value="Tajawal">Tajawal</option>
+                  <option value="Amiri">Amiri</option>
+                  <option value="Lemonada">Lemonada</option>
+                  <option value="Kalam">Kalam</option>
+                  <option value="Comfortaa">Comfortaa</option>
+                  <option value="Orbitron">Orbitron</option>
+                </select>
+              </div>
+            </div>
+            <div class="cfp-actions-row">
+              <button type="button" id="cfpSaveBtn" class="btn-primary"><i class="fa-solid fa-check"></i> حفظ وتطبيق فوراً</button>
+              <button type="button" id="cfpResetBtn" class="btn-secondary btn-xs">افتراضي</button>
+            </div>
+          </div>
+        </div>
+      </div>
     `;
 
     bindChatShellEvents();
@@ -12283,6 +14109,206 @@
       mountAdSlots(state.settings);
     }
     return true;
+  }
+
+  function buildCfpInitialDraft() {
+    const u = state.user || {};
+    const cf = getMergedUserCustomFields(u);
+    const siteSet = state.settings || {};
+    const defMsgCol = /^#[0-9a-f]{6}$/i.test(siteSet.default_msg_text_color || '') ? siteSet.default_msg_text_color : '#f8fafc';
+    return {
+      nameColor: /^#[0-9a-f]{6}$/i.test(u.nameColor || '') ? u.nameColor : '#fbbf24',
+      nameGlow: /^#[0-9a-f]{6}$/i.test(u.neonColor || '') ? u.neonColor : '',
+      nameBg: /^#[0-9a-f]{6}$/i.test(u.nameBgColor || '') ? u.nameBgColor : '',
+      nameFont: cf.ui_name_font_family || u.fontFamily || 'Cairo',
+      nameWeight: normalizeUiFontStyle(cf.ui_name_font_style || u.nameFontStyle || u.fontStyle || 'Normal'),
+      msgColor: (u.hasCustomMsgColor && /^#[0-9a-f]{6}$/i.test(u.textColor || '')) ? u.textColor : defMsgCol,
+      msgGlow: /^#[0-9a-f]{6}$/i.test(cf.ui_msg_glow || '') ? cf.ui_msg_glow : '',
+      msgBg: /^#[0-9a-f]{6}$/i.test(cf.ui_msg_bg || '') ? cf.ui_msg_bg : '',
+      msgFont: cf.ui_msg_font_family || (u.hasCustomMsgFont ? (u.fontFamily || 'Cairo') : (siteSet.default_msg_font_family || 'Cairo')),
+      msgWeight: normalizeUiFontStyle(cf.ui_msg_font_style || (u.hasCustomMsgStyle ? (u.fontStyle || 'Normal') : (siteSet.default_msg_font_style || 'Normal')))
+    };
+  }
+
+  function getCfpActiveColorValue() {
+    const d = state.cfpDraft;
+    if (!d) return '';
+    if (state.cfpTarget === 'msg') {
+      if (state.cfpColorTab === 'glow') return d.msgGlow || '';
+      if (state.cfpColorTab === 'bg') return d.msgBg || '';
+      return d.msgColor || '#f8fafc';
+    }
+    if (state.cfpColorTab === 'glow') return d.nameGlow || '';
+    if (state.cfpColorTab === 'bg') return d.nameBg || '';
+    return d.nameColor || '#fbbf24';
+  }
+
+  function setCfpActiveColorValue(hex) {
+    const d = state.cfpDraft;
+    if (!d) return;
+    const clean = String(hex || '').trim();
+    if (state.cfpTarget === 'msg') {
+      if (state.cfpColorTab === 'glow') d.msgGlow = clean;
+      else if (state.cfpColorTab === 'bg') d.msgBg = clean;
+      else d.msgColor = clean || '#f8fafc';
+    } else {
+      if (state.cfpColorTab === 'glow') d.nameGlow = clean;
+      else if (state.cfpColorTab === 'bg') d.nameBg = clean;
+      else d.nameColor = clean || '#fbbf24';
+    }
+  }
+
+  function renderColorFontPickerState() {
+    const d = state.cfpDraft;
+    const u = state.user;
+    if (!d || !u) return;
+
+    $('cfpTargetTabs')?.querySelectorAll('.cfp-target-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cfpTarget === state.cfpTarget);
+    });
+    $('cfpColorTabs')?.querySelectorAll('.cfp-color-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cfpColorTab === state.cfpColorTab);
+    });
+
+    const isMsg = state.cfpTarget === 'msg';
+    const activeHex = getCfpActiveColorValue();
+    if ($('cfpNativeColorInput')) {
+      $('cfpNativeColorInput').value = /^#[0-9a-f]{6}$/i.test(activeHex) ? activeHex : '#fbbf24';
+    }
+    if ($('cfpClearColorEffectBtn')) {
+      $('cfpClearColorEffectBtn').classList.toggle('hidden', state.cfpColorTab === 'color');
+    }
+
+    const swatchesBox = $('cfpSwatchesGrid');
+    if (swatchesBox) {
+      swatchesBox.innerHTML = NAME_COLOR_SWATCHES.map((hex) => {
+        const isAct = activeHex && activeHex.toLowerCase() === hex.toLowerCase();
+        const checkCss = isAct && hex.toLowerCase() === '#ffffff' ? 'color:#0f172a;text-shadow:none;' : '';
+        return `<button type="button" class="swatch-dot${isAct ? ' active' : ''}" data-cfp-swatch="${hex}" style="background:${hex};${checkCss}" title="${hex}">${isAct ? '<i class="fa-solid fa-check"></i>' : ''}</button>`;
+      }).join('');
+      swatchesBox.querySelectorAll('[data-cfp-swatch]').forEach((dot) => {
+        dot.addEventListener('click', () => {
+          setCfpActiveColorValue(dot.dataset.cfpSwatch);
+          renderColorFontPickerState();
+        });
+      });
+    }
+
+    if ($('cfpWeightSelect')) {
+      $('cfpWeightSelect').value = normalizeUiFontStyle(isMsg ? d.msgWeight : d.nameWeight);
+    }
+    if ($('cfpFontSelect')) {
+      const fVal = isMsg ? d.msgFont : d.nameFont;
+      const hasOpt = Array.from($('cfpFontSelect').options).some((o) => o.value === fVal);
+      $('cfpFontSelect').value = hasOpt ? fVal : 'Cairo';
+    }
+
+    const stage = $('cfpPreviewStage');
+    if (stage) {
+      const previewUser = {
+        ...u,
+        nameColor: d.nameColor,
+        neonColor: d.nameGlow,
+        nameBgColor: d.nameBg,
+        nameStyleMode: d.nameGlow ? 'glow' : (u.nameStyleMode === 'gradient' ? 'solid' : (u.nameStyleMode || 'solid')),
+        fontFamily: d.nameFont,
+        nameFontStyle: d.nameWeight,
+        fontStyle: d.nameWeight,
+        customFields: {
+          ...(getMergedUserCustomFields(u)),
+          ui_name_font_family: d.nameFont,
+          ui_name_font_style: d.nameWeight
+        }
+      };
+      const mWi = getFontWeightItalicCss(d.msgWeight);
+      const msgFontCss = resolveFontFamilyCss(d.msgFont);
+      const msgCol = d.msgColor || '#f8fafc';
+      const msgGlowCss = d.msgGlow ? `text-shadow:0 0 8px ${escapeHtml(d.msgGlow)}, 0 0 16px ${escapeHtml(d.msgGlow)};` : '';
+      const msgBgCss = d.msgBg ? `background-color:${escapeHtml(d.msgBg)};padding:3px 9px;border-radius:8px;` : '';
+      stage.innerHTML = `
+        ${roleBadgeHTML(u.role, true)}
+        ${formatNameHTML(previewUser, { surface: 'dark' })}
+        <span class="cfp-preview-msg-sample" style="color:${escapeHtml(msgCol)};font-family:${msgFontCss};font-weight:${mWi.weight};font-style:${mWi.style};font-size:14.5px;${msgGlowCss}${msgBgCss}">مرحباً بكم في شات العرب الأصيل!</span>
+      `;
+    }
+  }
+
+  function openColorFontPickerModal(initialTarget = 'name') {
+    if (!state.user) return;
+    if (!ensureChatAppShellMounted()) return;
+    state.cfpTarget = initialTarget === 'msg' ? 'msg' : 'name';
+    state.cfpColorTab = 'color';
+    state.cfpDraft = buildCfpInitialDraft();
+    renderColorFontPickerState();
+    openModal('colorFontPickerModal');
+  }
+
+  async function saveColorFontPickerChanges() {
+    if (!state.user || state.user.isGuest) {
+      return showToast('حفظ الألوان والخطوط متاح للأعضاء المسجلين فقط.', true);
+    }
+    const d = state.cfpDraft;
+    if (!d) return;
+    const saveBtn = $('cfpSaveBtn');
+    const prevHtml = saveBtn ? saveBtn.innerHTML : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+    }
+    try {
+      const prevCf = (state.user.customFields && typeof state.user.customFields === 'object') ? state.user.customFields : {};
+      const nextCf = {
+        ...prevCf,
+        ui_name_font_family: d.nameFont || 'Cairo',
+        ui_name_font_style: normalizeUiFontStyle(d.nameWeight),
+        ui_msg_font_family: d.msgFont || 'Cairo',
+        ui_msg_font_style: normalizeUiFontStyle(d.msgWeight),
+        ui_msg_glow: d.msgGlow || '',
+        ui_msg_bg: d.msgBg || ''
+      };
+      const nextMode = d.nameGlow
+        ? 'glow'
+        : (state.user.nameStyleMode === 'gradient' ? 'solid' : (state.user.nameStyleMode || 'solid'));
+
+      const payload = {
+        nameColor: d.nameColor || '#fbbf24',
+        neonColor: d.nameGlow || '',
+        nameBgColor: d.nameBg || '',
+        nameStyleMode: nextMode,
+        nameFontStyle: mapUiStyleToServer(d.nameWeight),
+        textColor: d.msgColor || '#f8fafc',
+        fontFamily: mapUiFontToServer(d.msgFont),
+        fontStyle: mapUiStyleToServer(d.msgWeight),
+        customFields: nextCf
+      };
+      const res = await api('/api/profile/customize', { method: 'POST', body: payload });
+      if (res?.user) {
+        state.user = res.user;
+      } else {
+        state.user = { ...state.user, ...payload, customFields: nextCf };
+      }
+      cacheUserCustomUiStyles(state.user);
+      patchUserInLists(state.user);
+      persistSessionState(state.user, state.token, state.sessionId);
+      window.AsilRealtime?.updateUser?.(state.user);
+      syncLocalMirror();
+      renderUserIdentity();
+      renderRoomUsers();
+      renderAllMessages({ preserveScrollIfReadingUp: true });
+      renderInlineMsgStyleBar();
+      if ($('customizeModal') && !$('customizeModal').classList.contains('hidden')) {
+        updateCustomizePreview();
+      }
+      closeModal('colorFontPickerModal');
+      showToast('تم حفظ وتطبيق الألوان والخطوط فوراً!');
+    } catch (err) {
+      showToast(err.message || 'تعذر حفظ الألوان والخطوط.', true);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-check"></i> حفظ وتطبيق فوراً';
+      }
+    }
   }
 
   function bindChatShellEvents() {
@@ -12374,6 +14400,28 @@
       $('profileDropdown')?.classList.toggle('hidden');
     });
 
+    $('dropQuickStatusToggleBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('dropStatusPillsRow')?.classList.toggle('hidden');
+    });
+
+    $('dropStatusPillsRow')?.querySelectorAll('.drop-status-pill').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setQuickPresenceStatus(btn.dataset.presence || 'online');
+      });
+    });
+
+    $('dropLevelInfoBtn')?.addEventListener('click', () => {
+      $('profileDropdown')?.classList.add('hidden');
+      openLevelInfoModal();
+    });
+
+    $('dropRubyWalletBtn')?.addEventListener('click', () => {
+      $('profileDropdown')?.classList.add('hidden');
+      openRubyWalletModal();
+    });
+
     $('dropProfileBtn')?.addEventListener('click', () => {
       $('profileDropdown')?.classList.add('hidden');
       openCustomizeModal('info');
@@ -12381,12 +14429,17 @@
 
     $('dropCustomizeBtn')?.addEventListener('click', () => {
       $('profileDropdown')?.classList.add('hidden');
-      openCustomizeModal('appearance');
+      openColorFontPickerModal('name');
     });
 
-    $('dropGiftsTabBtn')?.addEventListener('click', () => {
-      $('profileDropdown')?.classList.add('hidden');
-      openCustomizeModal('friends_gifts');
+    $('dropToggleQuizPointsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleQuizPointsPreference();
+    });
+
+    $('dropSimpleModeBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSimpleModePreference();
     });
 
     $('dropGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
@@ -12397,7 +14450,69 @@
       claimDailyLuckyBox();
     });
 
+    $('dropLeaveRoomBtn')?.addEventListener('click', () => {
+      leaveCurrentRoomAction();
+    });
+
     $('dropLogoutBtn')?.addEventListener('click', () => logoutUser({ explicit: true }));
+
+    // Interactive Color & Font Picker Modal bindings
+    $('cfpTargetTabs')?.querySelectorAll('.cfp-target-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.cfpTarget = btn.dataset.cfpTarget === 'msg' ? 'msg' : 'name';
+        renderColorFontPickerState();
+      });
+    });
+    $('cfpColorTabs')?.querySelectorAll('.cfp-color-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.cfpColorTab = ['color', 'glow', 'bg'].includes(btn.dataset.cfpColorTab) ? btn.dataset.cfpColorTab : 'color';
+        renderColorFontPickerState();
+      });
+    });
+    $('cfpNativeColorInput')?.addEventListener('input', (e) => {
+      setCfpActiveColorValue(e.target.value);
+      renderColorFontPickerState();
+    });
+    $('cfpClearColorEffectBtn')?.addEventListener('click', () => {
+      if (state.cfpColorTab === 'glow' || state.cfpColorTab === 'bg') {
+        setCfpActiveColorValue('');
+        renderColorFontPickerState();
+      }
+    });
+    $('cfpWeightSelect')?.addEventListener('change', (e) => {
+      if (!state.cfpDraft) return;
+      const val = normalizeUiFontStyle(e.target.value);
+      if (state.cfpTarget === 'msg') state.cfpDraft.msgWeight = val;
+      else state.cfpDraft.nameWeight = val;
+      renderColorFontPickerState();
+    });
+    $('cfpFontSelect')?.addEventListener('change', (e) => {
+      if (!state.cfpDraft) return;
+      const val = String(e.target.value || 'Cairo').trim();
+      if (state.cfpTarget === 'msg') state.cfpDraft.msgFont = val;
+      else state.cfpDraft.nameFont = val;
+      renderColorFontPickerState();
+    });
+    $('cfpSaveBtn')?.addEventListener('click', saveColorFontPickerChanges);
+    $('cfpResetBtn')?.addEventListener('click', () => {
+      const defCol = isCurrentStageDark() ? '#f8fafc' : '#0f172a';
+      state.cfpDraft = {
+        nameColor: '#fbbf24',
+        nameGlow: '',
+        nameBg: '',
+        nameFont: 'Cairo',
+        nameWeight: 'Normal',
+        msgColor: defCol,
+        msgGlow: '',
+        msgBg: '',
+        msgFont: 'Cairo',
+        msgWeight: 'Normal'
+      };
+      renderColorFontPickerState();
+    });
+    $('custOpenColorFontModalBtn')?.addEventListener('click', () => {
+      openColorFontPickerModal('name');
+    });
 
     // Top quick icons
     $('topNotifBtn')?.addEventListener('click', () => openSocialModal('notifications'));
@@ -12441,7 +14556,7 @@
     });
     $('inlineMsgNameCustBtn')?.addEventListener('click', () => {
       $('inlineMsgStyleBar')?.classList.add('hidden');
-      openCustomizeModal('appearance');
+      openColorFontPickerModal('msg');
     });
     $('inlineMsgColorPicker')?.addEventListener('change', (e) => {
       saveInlineMsgStyle({ textColor: e.target.value });
@@ -12790,6 +14905,28 @@
       }
     });
 
+    const syncDiceButtonCooldownUi = () => {
+      const btn = $('plusDiceRollBtn');
+      const tag = $('plusDiceCooldownTag');
+      if (!btn || !tag) return;
+      const elapsed = Date.now() - (state.lastDiceRollAt || 0);
+      const remMs = 3000 - elapsed;
+      if (remMs > 0) {
+        const remSec = Math.ceil(remMs / 1000);
+        btn.classList.add('is-cooldown');
+        tag.textContent = `${remSec}ث`;
+        tag.classList.remove('hidden');
+      } else {
+        btn.classList.remove('is-cooldown');
+        tag.textContent = '';
+        tag.classList.add('hidden');
+        if (state.diceCooldownTimer) {
+          clearInterval(state.diceCooldownTimer);
+          state.diceCooldownTimer = null;
+        }
+      }
+    };
+
     $('chatPlusMenuBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       const pop = $('chatPlusPopover');
@@ -12797,6 +14934,7 @@
       const willOpen = pop.classList.contains('hidden');
       $('emojiPopover')?.classList.add('hidden');
       closeChatYoutubePopover();
+      if (willOpen) syncDiceButtonCooldownUi();
       pop.classList.toggle('hidden', !willOpen);
       $('chatPlusMenuBtn')?.classList.toggle('is-open', willOpen);
       $('chatPlusMenuBtn')?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
@@ -12819,6 +14957,24 @@
       }
       $('chatYtSearchPopover')?.classList.remove('hidden');
       $('chatYtSearchInput')?.focus();
+    });
+
+    $('plusDiceRollBtn')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const elapsed = Date.now() - (state.lastDiceRollAt || 0);
+      if (elapsed < 3000) {
+        const remSec = Math.ceil((3000 - elapsed) / 1000);
+        syncDiceButtonCooldownUi();
+        showToast(`⏳ انتظر ${remSec} ثوانٍ قبل رمي النرد مرة أخرى.`, true);
+        return;
+      }
+      state.lastDiceRollAt = Date.now();
+      syncDiceButtonCooldownUi();
+      if (state.diceCooldownTimer) clearInterval(state.diceCooldownTimer);
+      state.diceCooldownTimer = setInterval(syncDiceButtonCooldownUi, 350);
+      closeChatPlusMenu();
+      const rolled = Math.floor(Math.random() * 6) + 1;
+      await dispatchRoomTextMessage(`🎲 رمى النرد وحصل على الرقم: [${rolled}]`, { fromComposer: false });
     });
 
     $('chatYtSearchCloseBtn')?.addEventListener('click', closeChatYoutubePopover);
@@ -12916,152 +15072,69 @@
       }
     });
 
-    // Customize 6-tab modal actions
-    document.querySelectorAll('.cust-tab').forEach((b) => {
+    // Customize Classic 4-Tab Modal actions
+    document.querySelectorAll('#customizeModal .cust-tab').forEach((b) => {
       b.addEventListener('click', () => switchCustomizeTab(b.dataset.custTab));
     });
+    document.querySelectorAll('#customizeModal [data-acct-action]').forEach((b) => {
+      b.addEventListener('click', () => openCustomizeSubModal(b.dataset.acctAction));
+    });
+    document.querySelectorAll('#customizeModal [data-opt-action]').forEach((b) => {
+      b.addEventListener('click', () => openCustomizeSubModal(b.dataset.optAction));
+    });
+    document.querySelectorAll('#customizeModal [data-addon-card]').forEach((b) => {
+      b.addEventListener('click', () => openCustomizeSubModal(b.dataset.addonCard));
+    });
+    $('custClaimLuckyBoxBtn')?.addEventListener('click', async () => {
+      await claimDailyLuckyBox();
+      updateCustomizePreview();
+    });
     $('custSwitchToMoreBtn')?.addEventListener('click', () => {
-      switchCustomizeTab('appearance');
-      setTimeout(() => $('custNameStyleSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      openColorFontPickerModal('name');
     });
     $('custQuickBgEffectsBtn')?.addEventListener('click', () => {
-      switchCustomizeTab('frames_bg');
+      switchCustomizeTab('addons');
     });
     $('custMiniMusicPlayBtn')?.addEventListener('click', () => {
       const ref = String(state.user?.profileMusic || '').trim();
       if (!ref) {
         stopProfileMusic();
-        return showToast('ارفع مقطع MP3 من التخصيص أولاً.', true);
+        openCustomizeSubModal('addon_profile_music');
+        return;
       }
       playProfileMusic(ref);
     });
     $('custMiniMusicEditBtn')?.addEventListener('click', () => {
-      switchCustomizeTab('appearance');
-      setTimeout(() => $('custProfileMusicSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+      openCustomizeSubModal('addon_profile_music');
+    });
+    $('custSubEditorCloseBtn')?.addEventListener('click', closeCustomizeSubModal);
+    $('custSubEditorModal')?.addEventListener('click', (e) => {
+      if (e.target === $('custSubEditorModal')) closeCustomizeSubModal();
+    });
+    $('custSavePendingMediaBtn')?.addEventListener('click', () => saveCustomizeProfile(false));
+    $('custCancelPendingMediaBtn')?.addEventListener('click', () => {
+      if (typeof clearPendingProfileMediaPreviews === 'function') {
+        clearPendingProfileMediaPreviews();
+      } else {
+        state.pendingAvatarDataUrl = undefined;
+        state.pendingCoverDataUrl = undefined;
+        state.pendingAvatarBlob = null;
+        state.pendingCoverBlob = null;
+      }
+      updateCustomizePreview();
+      showToast('تم إلغاء معاينة الصورة الجديدة.');
     });
     $('custCoverPreviewToggleBtn')?.addEventListener('click', async () => {
       if (!state.user) return;
       const u = state.user;
       const previewUser = {
         ...u,
-        displayName: $('custDisplayName')?.value?.trim() || u.displayName || u.name,
-        name: $('custDisplayName')?.value?.trim() || u.name || u.displayName,
-        vipFamily: $('custVipFamily') ? $('custVipFamily').value.trim() : (u.vipFamily || ''),
-        statusText: $('custStatusInput') ? $('custStatusInput').value.trim() : (u.statusText || ''),
-        bio: $('custBioInput') ? $('custBioInput').value.trim() : (u.bio || ''),
-        age: $('custAgeInput')?.value ? Number($('custAgeInput').value) : (u.age || 0),
-        gender: $('custGenderSelect')?.value || u.gender || '',
-        country: $('custCountryInput')?.value?.trim() || u.country || '',
-        language: $('custLanguageSelect')?.value || u.language || 'العربية',
-        profileBgEffect: u.profileBgEffect || 'none',
-        createdAt: u.createdAt,
-        lastSeenMs: u.lastSeenMs,
-        likedBy: u.likedBy || [],
-        allowCalls: $('custAllowCallsToggle') ? $('custAllowCallsToggle').checked : u.allowCalls !== false,
-        allowPm: $('custAllowPmToggle') ? $('custAllowPmToggle').checked : u.allowPm !== false,
-        nameColor: $('custNameColor')?.value || u.nameColor,
-        textColor: $('custTextColor')?.value || u.textColor,
-        nameBgColor: $('custNameBgColor')?.dataset.cleared === '1' ? '' : ($('custNameBgColor')?.value || u.nameBgColor || ''),
-        neonColor: $('custNeonColor')?.dataset.cleared === '1' ? '' : ($('custNeonColor')?.value || u.neonColor || ''),
-        fontFamily: $('custFontFamily')?.value || u.fontFamily || 'Cairo',
-        fontStyle: $('custFontStyle')?.value || u.fontStyle || 'Normal',
-        nameFontStyle: $('custNameFontStyle')?.value || u.nameFontStyle || 'Normal',
-        fontSize: $('custFontSize') ? Number($('custFontSize').value) : (u.fontSize || 14),
-        nameFontSize: $('custNameFontSize') ? Number($('custNameFontSize').value) : (u.nameFontSize || 14),
-        nameStyleMode: state.nameStyleMode || u.nameStyleMode || 'solid',
-        nameGradient: $('custNameGradient')?.value || u.nameGradient || 'gold_royal',
-        nameAnim: $('custNameAnim')?.value || u.nameAnim || 'none',
-        nameAnimSpeed: $('custNameAnimSpeed')?.value || u.nameAnimSpeed || 'normal',
-        vipWings: $('custVipWingsToggle') ? Boolean($('custVipWingsToggle').checked) : Boolean(u.vipWings),
         avatarUrl: state.pendingAvatarDataUrl !== undefined ? state.pendingAvatarDataUrl : (u.avatarUrl || ''),
         coverUrl: state.pendingCoverDataUrl !== undefined ? state.pendingCoverDataUrl : (u.coverUrl || '')
       };
       state.returnToCustomizeFromPreview = true;
       $('customizeModal')?.classList.add('hidden');
       await openQuickUserModal(previewUser, { isSelfPreview: true });
-    });
-    $('nameStyleSubTabs')?.querySelectorAll('.sub-pill-tab').forEach((b) => {
-      b.addEventListener('click', () => switchNameStyleTab(b.dataset.namestyleTab));
-    });
-    [
-      'custDisplayName', 'custStatusInput', 'custBioInput', 'custNameColor', 'custTextColor',
-      'custFontFamily', 'custNameFontStyle', 'custFontStyle', 'custFontSize', 'custNameFontSize',
-      'custNameGradient', 'custNameAnim', 'custNameAnimSpeed', 'custVipWingsToggle'
-    ].forEach((id) => {
-      $(id)?.addEventListener('input', updateCustomizePreview);
-      $(id)?.addEventListener('change', updateCustomizePreview);
-    });
-    [
-      'custTextColor', 'custFontFamily', 'custFontStyle', 'custFontSize'
-    ].forEach((id) => {
-      $(id)?.addEventListener('input', () => { state.pendingResetMsgStyle = false; });
-      $(id)?.addEventListener('change', () => { state.pendingResetMsgStyle = false; });
-    });
-    $('custResetTextColorBtn')?.addEventListener('click', () => {
-      const defSet = state.settings || {};
-      const fbCol = /^#[0-9a-f]{6}$/i.test(defSet.default_msg_text_color || '')
-        ? defSet.default_msg_text_color
-        : (isCurrentStageDark() ? '#e2e8f0' : '#0f172a');
-      if ($('custTextColor')) $('custTextColor').value = fbCol;
-      if ($('custFontFamily')) $('custFontFamily').value = defSet.default_msg_font_family || 'Cairo';
-      if ($('custFontStyle')) $('custFontStyle').value = defSet.default_msg_font_style || 'Normal';
-      if ($('custFontSize')) {
-        const dsz = Math.max(13, Math.min(18, Number(defSet.default_msg_font_size) || 14));
-        $('custFontSize').value = String(dsz);
-        if ($('custFontSizeVal')) $('custFontSizeVal').textContent = String(dsz);
-      }
-      state.pendingResetMsgStyle = true;
-      updateCustomizePreview();
-      showToast('تمت استعادة التنسيق الافتراضي (اضغط حفظ لتطبيقه).');
-    });
-    $('custMuteSoundsToggle')?.addEventListener('change', (e) => {
-      const checked = Boolean(e.target.checked);
-      if (checked) {
-        setMemberSoundVolume(0, { persist: true, showToastMsg: false });
-        showToast('تم كتم أصوات التنبيهات.');
-      } else {
-        const restoreVol = Math.max(1, Math.round(Number(state.settings?.sound_default_volume ?? 8) || 8));
-        setMemberSoundVolume(restoreVol, { persist: true, showToastMsg: false });
-        showToast(`تم تفعيل أصوات التنبيهات بمستوى (${restoreVol} / 10).`);
-      }
-    });
-    $('custSoundVolumeRange')?.addEventListener('input', (e) => {
-      setMemberSoundVolume(Number(e.target.value), { persist: true, showToastMsg: false });
-    });
-    $('custSoundVolumeTestBtn')?.addEventListener('click', () => {
-      const vol = readEffectiveSoundVolume();
-      if (vol <= 0) {
-        showToast('مستوى الصوت مضبوط على 0 (صامت). ارفع المؤشر للتجربة.');
-        return;
-      }
-      playNotificationChime('notif', { ignoreMute: true, overrideVolume: vol });
-    });
-    $('custEnableWebPushBtn')?.addEventListener('click', async () => {
-      const ok = await requestWebPushPermission();
-      if (ok && $('custEnableWebPushBtn')) {
-        $('custEnableWebPushBtn').textContent = 'الإشعارات مفعّلة ✓';
-      }
-    });
-    $('custNameAnimOffBtn')?.addEventListener('click', () => {
-      if ($('custNameAnim')) $('custNameAnim').value = 'none';
-      updateCustomizePreview();
-      showToast('تم اختيار وضع الاسم الثابت (اضغط حفظ لتثبيت التعديل).');
-    });
-    $('custNameBgColor')?.addEventListener('input', () => {
-      if ($('custNameBgColor')) $('custNameBgColor').dataset.cleared = '0';
-      updateCustomizePreview();
-    });
-    $('custClearNameBgBtn')?.addEventListener('click', () => {
-      if ($('custNameBgColor')) $('custNameBgColor').dataset.cleared = '1';
-      updateCustomizePreview();
-    });
-    $('custNeonColor')?.addEventListener('input', () => {
-      if ($('custNeonColor')) $('custNeonColor').dataset.cleared = '0';
-      updateCustomizePreview();
-    });
-    $('custClearNeonBtn')?.addEventListener('click', () => {
-      if ($('custNeonColor')) $('custNeonColor').dataset.cleared = '1';
-      updateCustomizePreview();
     });
 
     $('custUploadAvatarBtn')?.addEventListener('click', (e) => {
@@ -13101,7 +15174,7 @@
         state.pendingAvatarDataUrl = URL.createObjectURL(processed.file);
         updateCustomizePreview();
         const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
-        showToast(`تم تجهيز الصورة الشخصية (${kbSize}KB) — اضغط "حفظ جميع التغييرات" للتثبيت في Firebase.`);
+        showToast(`تم تجهيز الصورة الشخصية (${kbSize}KB) — اضغط "حفظ الصورة" للتثبيت في Firebase.`);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -13171,7 +15244,7 @@
         state.pendingCoverDataUrl = URL.createObjectURL(processed.file);
         updateCustomizePreview();
         const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
-        showToast(`تم تجهيز صورة الغلاف (${kbSize}KB) — اضغط "حفظ جميع التغييرات" للتثبيت في Firebase.`);
+        showToast(`تم تجهيز صورة الغلاف (${kbSize}KB) — اضغط "حفظ الصورة" للتثبيت في Firebase.`);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -13202,45 +15275,6 @@
       } catch (err) {
         showToast(err.message, true);
       }
-    });
-    $('custCopyLinkBtn')?.addEventListener('click', async () => {
-      const link = $('custProfileLinkInput')?.value || window.location.href;
-      const copied = await copyTextWithFallback(link);
-      showToast(copied ? 'تم نسخ رابط حسابك الشخصي.' : 'انسخ الرابط من الحقل.', !copied);
-    });
-    $('custWallSubmitBtn')?.addEventListener('click', async () => {
-      const content = $('custWallInput')?.value.trim();
-      if (!content) return;
-      try {
-        await api('/api/wall', { method: 'POST', body: { content } });
-        $('custWallInput').value = '';
-        showToast('تم نشر منشورك على الحائط!');
-        openCustomizeModal('posts');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-    $('custSaveCredsBtn')?.addEventListener('click', async () => {
-      try {
-        const res = await api('/api/profile/credentials', {
-          method: 'POST',
-          body: {
-            email: $('custCredEmail')?.value || '',
-            currentPassword: $('custCredCurrentPass')?.value || '',
-            newPassword: $('custCredNewPass')?.value || ''
-          }
-        });
-        if (res?.user) state.user = res.user;
-        if ($('custCredCurrentPass')) $('custCredCurrentPass').value = '';
-        if ($('custCredNewPass')) $('custCredNewPass').value = '';
-        showToast('تم تحديث البريد وكلمة المرور بنجاح!');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-    $('custMoreLogoutBtn')?.addEventListener('click', () => {
-      closeModal('customizeModal');
-      logoutUser({ explicit: true });
     });
     $('custMusicFile')?.addEventListener('change', async () => {
       const file = $('custMusicFile').files?.[0];
@@ -13274,15 +15308,18 @@
         if (duration > 40) {
           throw new Error(`مدة المقطع (${Math.ceil(duration)} ثانية) تتجاوز الحد الأقصى المسموح (40 ثانية).`);
         }
-        if ($('custMusicFileLabel')) $('custMusicFileLabel').textContent = 'جاري رفع وحفظ الأغنية...';
+        showToast('جاري رفع وحفظ الأغنية...');
         const fd = new FormData();
         fd.append('file', file);
         const res = await api('/api/upload/profile-music', { method: 'POST', body: fd });
         if (res?.user) state.user = res.user;
         else if (state.user && res?.url) state.user.profileMusic = res.url;
-        persistSessionState(state.user, state.token);
+        persistSessionState(state.user, state.token, state.sessionId);
         updateCustomizePreview();
         renderUserIdentity();
+        if (state.activeCustSubEditor === 'addon_profile_music') {
+          openCustomizeSubModal('addon_profile_music');
+        }
         showToast('تم رفع وحفظ أغنية البروفايل بنجاح!');
       } catch (err) {
         updateCustomizePreview();
@@ -13291,30 +15328,6 @@
         $('custMusicFile').value = '';
       }
     });
-    $('custDeleteMusicBtn')?.addEventListener('click', async () => {
-      if (!confirm('حذف أغنية البروفايل الحالية؟')) return;
-      try {
-        stopProfileMusic();
-        const res = await api('/api/profile/music', { method: 'DELETE' });
-        if (res?.user) state.user = res.user;
-        else if (state.user) state.user.profileMusic = '';
-        persistSessionState(state.user, state.token);
-        updateCustomizePreview();
-        renderUserIdentity();
-        showToast('تم حذف أغنية البروفايل.');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-    $('custMusicPreviewBtn')?.addEventListener('click', () => {
-      const ref = String(state.user?.profileMusic || '').trim();
-      if (!ref) {
-        stopProfileMusic();
-        return showToast('ارفع مقطع MP3 أولاً.', true);
-      }
-      playProfileMusic(ref);
-    });
-    $('saveCustomizeBtn')?.addEventListener('click', () => saveCustomizeProfile(true));
 
     // Leaderboards Tabs
     document.querySelectorAll('.lb-tab:not(.store-tab)').forEach((b) => {
@@ -13708,7 +15721,12 @@
   }
 
   async function bootstrap() {
-    if (state.token) {
+    const allowAutoLogin = localStorage.getItem(LOGIN_AUTO_PREF_KEY) !== '0';
+    if (!allowAutoLogin) {
+      state.token = '';
+      state.user = null;
+    }
+    if (state.token && allowAutoLogin) {
       $('authView')?.classList.add('hidden');
     }
     const refParam = new URLSearchParams(window.location.search).get('ref');
@@ -13726,24 +15744,26 @@
     hydrateLocalMirrorOnBoot();
     refreshLucideIcons();
 
-    const idbSess = await readSessionFromIdb();
-    if (!state.sessionId && idbSess?.sessionId) {
+    const idbSess = allowAutoLogin ? await readSessionFromIdb() : null;
+    if (allowAutoLogin && !state.sessionId && idbSess?.sessionId) {
       state.sessionId = String(idbSess.sessionId);
     }
-    if (!state.token && idbSess?.token) {
+    if (allowAutoLogin && !state.token && idbSess?.token) {
       state.token = idbSess.token;
       persistSessionState(idbSess.user || null, state.token, state.sessionId);
     }
 
     let cachedUser = null;
-    try {
-      cachedUser = JSON.parse(localStorage.getItem(USER_CACHE_KEY) || 'null') || idbSess?.user || null;
-    } catch {
-      cachedUser = idbSess?.user || null;
+    if (allowAutoLogin) {
+      try {
+        cachedUser = JSON.parse(localStorage.getItem(USER_CACHE_KEY) || 'null') || idbSess?.user || null;
+      } catch {
+        cachedUser = idbSess?.user || null;
+      }
     }
 
     // Prevent login screen flash on refresh when an active persistent session exists
-    if (state.token) {
+    if (allowAutoLogin && state.token) {
       $('authView')?.classList.add('hidden');
       if (cachedUser && cachedUser.key) {
         state.user = cachedUser;
@@ -13875,9 +15895,9 @@
       return false;
     };
 
-    if (state.token) {
+    if (allowAutoLogin && state.token) {
       await restoreSessionWithRetry();
-    } else if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
+    } else if (allowAutoLogin && state.firebaseWebConfig?.apiKey && window.AsilRealtime?.tryRestoreFirebaseAuthSession) {
       const restoredFb = await tryAutoRecoverViaFirebaseAuth();
       if (restoredFb === 'banned') return;
       if (!restoredFb) {
