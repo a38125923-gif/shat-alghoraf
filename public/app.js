@@ -5861,25 +5861,79 @@
     });
   }
 
+  const ROOM_USERS_PAGE_SIZE = 40;
   const roomUsersDataByKey = new Map();
   let roomUsersRafId = 0;
+  let roomUsersDisplayLimit = ROOM_USERS_PAGE_SIZE;
+  let roomUsersSearchQuery = '';
+  let drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+  let drawerOnlineSearchQuery = '';
+  let drawerOnlineCachedMembers = [];
+
+  function resetRoomUsersInfiniteScroll({ resetSearch = true, scrollTop = true } = {}) {
+    roomUsersDisplayLimit = ROOM_USERS_PAGE_SIZE;
+    lastRoomUsersRenderSig = '';
+    if (resetSearch) {
+      roomUsersSearchQuery = '';
+      const searchEl = $('usersSideSearchInput');
+      if (searchEl && searchEl.value) searchEl.value = '';
+    }
+    if (scrollTop) {
+      const listEl = $('roomUsersList');
+      if (listEl) listEl.scrollTop = 0;
+    }
+  }
+
+  function closeUsersSidePanel() {
+    $('usersSidePanel')?.classList.remove('open');
+    resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
+    const listEl = $('roomUsersList');
+    if (listEl) listEl.innerHTML = '';
+  }
+
+  function filterUsersListBySearch(usersList, rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (!q) return usersList;
+    return usersList.filter((u) => {
+      const n = String(u.name || '').toLowerCase();
+      const dn = String(u.displayName || '').toLowerCase();
+      const rk = String(getRank(u.role)?.label || '').toLowerCase();
+      return n.includes(q) || dn.includes(q) || rk.includes(q);
+    });
+  }
 
   function ensureRoomUsersDelegatedClicks(list) {
-    if (!list || list.dataset.delegatedBound === '1') return;
-    list.dataset.delegatedBound = '1';
-    list.addEventListener('click', (e) => {
-      const card = e.target.closest('.user-row-card');
-      if (!card) return;
-      const u = roomUsersDataByKey.get(card.dataset.userKey);
-      if (!u) return;
-      if (e.target.closest('.user-mini-ping-btn') || e.target.closest('.user-row-name-btn')) {
-        e.stopPropagation();
-        $('usersSidePanel')?.classList.remove('open');
-        insertMention(u.name, u.key);
-        return;
-      }
-      openQuickUserModal(u);
-    });
+    if (!list) return;
+    if (list.dataset.delegatedBound !== '1') {
+      list.dataset.delegatedBound = '1';
+      list.addEventListener('click', (e) => {
+        const card = e.target.closest('.user-row-card');
+        if (!card) return;
+        const u = roomUsersDataByKey.get(card.dataset.userKey);
+        if (!u) return;
+        if (e.target.closest('.user-mini-ping-btn') || e.target.closest('.user-row-name-btn')) {
+          e.stopPropagation();
+          closeUsersSidePanel();
+          insertMention(u.name, u.key);
+          return;
+        }
+        openQuickUserModal(u);
+      });
+    }
+    if (list.dataset.infiniteScrollBound !== '1') {
+      list.dataset.infiniteScrollBound = '1';
+      list.addEventListener('scroll', () => {
+        if (String(roomUsersSearchQuery || '').trim()) return;
+        const remaining = list.scrollHeight - (list.scrollTop + list.clientHeight);
+        if (remaining <= 100) {
+          const totalCount = buildMergedMembersListForUi().length;
+          if (list.childElementCount >= roomUsersDisplayLimit && roomUsersDisplayLimit < totalCount) {
+            roomUsersDisplayLimit = Math.min(totalCount, roomUsersDisplayLimit + ROOM_USERS_PAGE_SIZE);
+            renderRoomUsers(true);
+          }
+        }
+      }, { passive: true });
+    }
   }
 
   function buildUserRowCardHtml(u, rowSig) {
@@ -5926,15 +5980,25 @@
     }
 
     roomUsersDataByKey.clear();
-    const rowEntries = mergedUsers.map((u) => {
+    for (const u of mergedUsers) {
       roomUsersDataByKey.set(u.key, u);
+    }
+
+    const activeQuery = String(roomUsersSearchQuery || ($('usersSideSearchInput')?.value || '')).trim();
+    const filteredUsers = filterUsersListBySearch(mergedUsers, activeQuery);
+    const visibleUsers = activeQuery
+      ? filteredUsers
+      : filteredUsers.slice(0, Math.min(filteredUsers.length, Math.max(ROOM_USERS_PAGE_SIZE, roomUsersDisplayLimit)));
+
+    const rowEntries = visibleUsers.map((u) => {
       const rk = getRank(u.role);
       const rowSig = `${u.online ? 1 : 0}:${u.inCurrentRoom ? 1 : 0}:${u.role}:${rk.label}:${rk.icon}:${u.name}:${u.avatarUrl}:${u.avatarFrame}:${u.nameplateStyle || ''}:${u.nameColor || ''}:${u.nameStyleMode || ''}:${u.activityPoints || 0}:${(u.isStealth || u.isHidden) ? 1 : 0}`;
       return { u, rowSig };
     });
 
-    const nextSig = `${boosted}|${onlineCount}|${rowEntries.map((e) => `${e.u.key}:${e.rowSig}`).join(',')}`;
-    if (nextSig === lastRoomUsersRenderSig && list.childElementCount === rowEntries.length) {
+    const nextSig = `${boosted}|${onlineCount}|${activeQuery.toLowerCase()}|${visibleUsers.length}|${rowEntries.map((e) => `${e.u.key}:${e.rowSig}`).join(',')}`;
+    const expectedChildCount = rowEntries.length > 0 ? rowEntries.length : 1;
+    if (nextSig === lastRoomUsersRenderSig && list.childElementCount === expectedChildCount) {
       return;
     }
     lastRoomUsersRenderSig = nextSig;
@@ -5951,6 +6015,15 @@
         node.remove();
         existingNodes.delete(k);
       }
+    }
+
+    if (rowEntries.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'muted users-empty-note';
+      emptyEl.style.cssText = 'text-align:center;padding:18px 10px;';
+      emptyEl.textContent = activeQuery ? 'لا توجد نتائج مطابقة للبحث.' : 'لا يوجد أعضاء متصلون حالياً.';
+      list.appendChild(emptyEl);
+      return;
     }
 
     rowEntries.forEach(({ u, rowSig }, idx) => {
@@ -5984,6 +6057,137 @@
     roomUsersRafId = requestAnimationFrame(() => {
       roomUsersRafId = 0;
       renderRoomUsersNow(false);
+    });
+  }
+
+  function renderMainDrawerOnlineUsers({ reset = false } = {}) {
+    const bodyEl = $('drawerBodyContent');
+    if (!bodyEl) return;
+    bodyEl.dataset.onlineMode = '1';
+
+    if (reset) {
+      drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+      drawerOnlineSearchQuery = '';
+      drawerOnlineCachedMembers = buildMergedMembersListForUi();
+      bodyEl.scrollTop = 0;
+      bodyEl.innerHTML = `
+        <div class="users-panel-search-wrap" style="margin:-10px -10px 8px -10px;border-radius:8px 8px 0 0;">
+          <i class="fa-solid fa-magnifying-glass users-panel-search-ico" aria-hidden="true"></i>
+          <input type="search" id="drawerOnlineSearchInput" class="users-panel-search-input" placeholder="ابحث في جميع المتواجدين..." autocomplete="off" />
+        </div>
+        <div id="drawerOnlineCardsWrap"></div>
+      `;
+      $('drawerOnlineSearchInput')?.addEventListener('input', (e) => {
+        drawerOnlineSearchQuery = String(e.target.value || '').trim();
+        bodyEl.scrollTop = 0;
+        renderMainDrawerOnlineUsers({ reset: false });
+      });
+    } else if (!drawerOnlineCachedMembers.length) {
+      drawerOnlineCachedMembers = buildMergedMembersListForUi();
+    }
+
+    if (bodyEl.dataset.onlineClickBound !== '1') {
+      bodyEl.dataset.onlineClickBound = '1';
+      bodyEl.addEventListener('click', (e) => {
+        if (bodyEl.dataset.onlineMode !== '1') return;
+        const card = e.target.closest('.user-row-card[data-uk]');
+        if (!card) return;
+        const found = drawerOnlineCachedMembers.find((x) => x.key === card.dataset.uk);
+        if (!found) return;
+        if (e.target.closest('.user-row-name-btn') || e.target.closest('.user-mini-ping-btn')) {
+          e.stopPropagation();
+          $('drawerBackdrop')?.classList.add('hidden');
+          $('mainDrawer')?.classList.add('hidden');
+          bodyEl.dataset.onlineMode = '0';
+          drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+          drawerOnlineSearchQuery = '';
+          insertMention(found.name, found.key);
+          return;
+        }
+        $('drawerBackdrop')?.classList.add('hidden');
+        $('mainDrawer')?.classList.add('hidden');
+        bodyEl.dataset.onlineMode = '0';
+        drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+        drawerOnlineSearchQuery = '';
+        openQuickUserModal(found);
+      });
+    }
+
+    if (bodyEl.dataset.onlineScrollBound !== '1') {
+      bodyEl.dataset.onlineScrollBound = '1';
+      bodyEl.addEventListener('scroll', () => {
+        if (bodyEl.dataset.onlineMode !== '1') return;
+        if (String(drawerOnlineSearchQuery || '').trim()) return;
+        const remaining = bodyEl.scrollHeight - (bodyEl.scrollTop + bodyEl.clientHeight);
+        if (remaining <= 100) {
+          const cardsWrapEl = $('drawerOnlineCardsWrap');
+          const totalCount = drawerOnlineCachedMembers.length;
+          if (cardsWrapEl && cardsWrapEl.childElementCount >= drawerOnlineDisplayLimit && drawerOnlineDisplayLimit < totalCount) {
+            drawerOnlineDisplayLimit = Math.min(totalCount, drawerOnlineDisplayLimit + ROOM_USERS_PAGE_SIZE);
+            renderMainDrawerOnlineUsers({ reset: false });
+          }
+        }
+      }, { passive: true });
+    }
+
+    const cardsWrap = $('drawerOnlineCardsWrap');
+    if (!cardsWrap) return;
+
+    const q = String(drawerOnlineSearchQuery || '').trim();
+    const filtered = filterUsersListBySearch(drawerOnlineCachedMembers, q);
+    const visible = q
+      ? filtered
+      : filtered.slice(0, Math.min(filtered.length, Math.max(ROOM_USERS_PAGE_SIZE, drawerOnlineDisplayLimit)));
+
+    const existingNodes = new Map();
+    for (const child of Array.from(cardsWrap.children)) {
+      const k = child.dataset?.uk;
+      if (k) existingNodes.set(k, child);
+      else child.remove();
+    }
+    const nextKeys = new Set(visible.map((u) => u.key));
+    for (const [k, node] of existingNodes.entries()) {
+      if (!nextKeys.has(k)) {
+        node.remove();
+        existingNodes.delete(k);
+      }
+    }
+
+    if (visible.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'muted';
+      emptyEl.style.cssText = 'text-align:center;padding:16px 8px;';
+      emptyEl.textContent = q ? 'لا توجد نتائج مطابقة للبحث.' : 'لا يوجد أعضاء مسجلون.';
+      cardsWrap.appendChild(emptyEl);
+      return;
+    }
+
+    visible.forEach((u, idx) => {
+      const sig = `${u.online ? 1 : 0}:${u.role}:${u.name}:${u.avatarUrl || ''}:${u.avatarFrame || ''}:${u.roomName || ''}:${(u.isStealth || u.isHidden) ? 1 : 0}`;
+      let node = existingNodes.get(u.key);
+      if (!node || node.dataset.rowSig !== sig) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = `
+          <div class="user-row-card ${u.online ? 'is-online' : 'is-offline'}" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}" data-row-sig="${escapeHtml(sig)}">
+            <div class="user-row-avatar-btn" title="بطاقة العضو">
+              ${formatAvatarHTML(u, 'sm')}
+              <span class="member-presence-dot ${u.online ? 'online' : 'offline'}"></span>
+            </div>
+            <div class="user-row-info">
+              <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
+              <div class="muted">${u.online ? '🟢 متصل' : '⚪ غير متصل'} ${u.roomName ? `• ${escapeHtml(u.roomName)}` : ''} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
+            </div>
+            <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
+          </div>
+        `.trim();
+        const freshNode = tpl.content.firstElementChild;
+        if (node) node.replaceWith(freshNode);
+        node = freshNode;
+      }
+      const atIdx = cardsWrap.children[idx];
+      if (atIdx !== node) {
+        cardsWrap.insertBefore(node, atIdx || null);
+      }
     });
   }
 
@@ -9225,7 +9429,7 @@
 
     state.activeSlideDrawer = mode;
     state.activeSlidePmTarget = mode === 'pm' ? targetArg : null;
-    $('usersSidePanel')?.classList.remove('open');
+    closeUsersSidePanel();
     const drawer = $('slideSheetDrawer');
     const titleEl = $('slideSheetTitle');
     const bodyEl = $('slideSheetBody');
@@ -10002,6 +10206,9 @@
       }
       if (state.messages.length > 500) state.messages = state.messages.slice(-500);
     } else {
+      resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
+      drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+      drawerOnlineSearchQuery = '';
       state.messages = incomingMsgs;
       state.olderHistoryLoading = false;
       state.olderHistoryLoadedCount = 0;
@@ -11141,6 +11348,10 @@
     chatShellBound = false;
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
+    resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
+    drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+    drawerOnlineSearchQuery = '';
+    drawerOnlineCachedMembers = [];
     state.olderHistoryLoading = false;
     state.olderHistoryHasMore = false;
     state.olderHistoryLoadedCount = 0;
@@ -11343,6 +11554,10 @@
                 <div class="muted" style="font-size:11px;">إجمالي الأعضاء: <span id="sideTotalCount">0</span></div>
               </div>
               <button type="button" id="closeUsersSideBtn" class="close-side-btn" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="users-panel-search-wrap">
+              <i class="fa-solid fa-magnifying-glass users-panel-search-ico" aria-hidden="true"></i>
+              <input type="search" id="usersSideSearchInput" class="users-panel-search-input" placeholder="ابحث في جميع المتواجدين..." autocomplete="off" />
             </div>
             <div id="roomUsersList" class="users-list"></div>
           </aside>
@@ -12109,10 +12324,21 @@
       closeSlideSheetDrawer();
       const panel = $('usersSidePanel');
       if (!panel) return;
-      panel.classList.toggle('open');
-      if (panel.classList.contains('open')) renderRoomUsers(true);
+      if (panel.classList.contains('open')) {
+        closeUsersSidePanel();
+      } else {
+        resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
+        panel.classList.add('open');
+        renderRoomUsers(true);
+      }
     });
-    $('closeUsersSideBtn')?.addEventListener('click', () => $('usersSidePanel')?.classList.remove('open'));
+    $('usersSideSearchInput')?.addEventListener('input', (e) => {
+      roomUsersSearchQuery = String(e.target.value || '').trim();
+      const listEl = $('roomUsersList');
+      if (listEl) listEl.scrollTop = 0;
+      renderRoomUsers(true);
+    });
+    $('closeUsersSideBtn')?.addEventListener('click', () => closeUsersSidePanel());
     $('closeSlideSheetBtn')?.addEventListener('click', closeSlideSheetDrawer);
     $('footerWallBtn')?.addEventListener('click', () => openSlideSheetDrawer('wall'));
     $('quickImageUploadBtn')?.addEventListener('click', () => $('chatImageFileInput')?.click());
@@ -12151,6 +12377,14 @@
     const closeMainDrawer = () => {
       $('drawerBackdrop')?.classList.add('hidden');
       $('mainDrawer')?.classList.add('hidden');
+      const bodyEl = $('drawerBodyContent');
+      if (bodyEl && bodyEl.dataset.onlineMode === '1') {
+        bodyEl.dataset.onlineMode = '0';
+        bodyEl.innerHTML = '';
+      }
+      drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
+      drawerOnlineSearchQuery = '';
+      drawerOnlineCachedMembers = [];
     };
     $('closeMainDrawerBtn')?.addEventListener('click', closeMainDrawer);
     $('drawerBackdrop')?.addEventListener('click', closeMainDrawer);
@@ -12159,40 +12393,7 @@
       btn.addEventListener('click', () => {
         const action = btn.dataset.drawer;
         if (action === 'online') {
-          const allMembers = buildMergedMembersListForUi();
-          if ($('drawerBodyContent')) {
-            $('drawerBodyContent').innerHTML = allMembers.map((u) => `
-              <div class="user-row-card ${u.online ? 'is-online' : 'is-offline'}" style="margin-bottom:6px;cursor:pointer;" data-uk="${escapeHtml(u.key)}">
-                <div class="user-row-avatar-btn" title="بطاقة العضو">
-                  ${formatAvatarHTML(u, 'sm')}
-                  <span class="member-presence-dot ${u.online ? 'online' : 'offline'}"></span>
-                </div>
-                <div class="user-row-info">
-                  <div class="user-row-name user-row-name-btn" title="اضغط لنداء العضو">${formatNameHTML(u)}</div>
-                  <div class="muted">${u.online ? '🟢 متصل' : '⚪ غير متصل'} ${u.roomName ? `• ${escapeHtml(u.roomName)}` : ''} ${(u.isStealth || u.isHidden) ? '<span class="stealth-mini-tag">👁️ متخفي</span>' : ''}</div>
-                </div>
-                <button type="button" class="user-mini-ping-btn" title="نداء العضو"><i class="fa-solid fa-bullhorn"></i></button>
-              </div>
-            `).join('') || '<div class="muted">لا يوجد أعضاء مسجلون.</div>';
-            $('drawerBodyContent').querySelectorAll('.user-row-card').forEach((c) => {
-              const found = allMembers.find((x) => x.key === c.dataset.uk);
-              if (!found) return;
-              c.querySelector('.user-row-name-btn')?.addEventListener('click', (e) => {
-                e.stopPropagation();
-                closeMainDrawer();
-                insertMention(found.name, found.key);
-              });
-              c.querySelector('.user-mini-ping-btn')?.addEventListener('click', (e) => {
-                e.stopPropagation();
-                closeMainDrawer();
-                insertMention(found.name, found.key);
-              });
-              c.addEventListener('click', () => {
-                closeMainDrawer();
-                openQuickUserModal(found);
-              });
-            });
-          }
+          renderMainDrawerOnlineUsers({ reset: true });
           return;
         }
         closeMainDrawer();

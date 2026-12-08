@@ -2097,6 +2097,45 @@ textarea:focus {
   font-weight: 800;
 }
 
+.users-panel-search-wrap {
+  position: relative;
+  padding: 8px 8px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.72);
+  flex-shrink: 0;
+}
+
+.users-panel-search-ico {
+  position: absolute;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-35%);
+  font-size: 12px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.users-panel-search-input {
+  width: 100%;
+  padding: 7px 30px 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.85);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.users-panel-search-input::placeholder {
+  color: #94a3b8;
+}
+
+.users-panel-search-input:focus {
+  border-color: rgba(245, 158, 11, 0.65);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.14);
+}
+
 .users-list {
   flex: 1;
   overflow-y: auto;
