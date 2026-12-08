@@ -1503,6 +1503,11 @@
     }
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.add('hidden');
+    teardownStoreUi();
+    teardownModerationUi();
+    teardownAdminUi();
+    hideGlobalBroadcastPopup();
+    teardownChatAppShell();
     const overlay = ensureBannedOverlayMounted();
     const txtEl = $('bannedOverlayReasonText');
     const subEl = $('bannedOverlaySubText');
@@ -1634,9 +1639,18 @@
   }
 
   function showOwnerModAlert(payload) {
-    if (!payload) return;
+    if (!payload || !isExclusiveOwnerObj(state.user)) return;
     playNotificationChime('mention');
-    const banner = $('ownerModAlertBanner');
+    let banner = $('ownerModAlertBanner');
+    if (!banner) {
+      const topicSubbar = $('roomTopicSubbar');
+      if (topicSubbar && topicSubbar.parentNode) {
+        banner = document.createElement('div');
+        banner.id = 'ownerModAlertBanner';
+        banner.className = 'owner-mod-alert-banner hidden';
+        topicSubbar.parentNode.insertBefore(banner, topicSubbar.nextSibling);
+      }
+    }
     const wordHtml = payload.violatingWord
       ? ` <span class="owner-alert-word-pill">الكلمة المخالفة: ${escapeHtml(payload.violatingWord)}</span>`
       : '';
@@ -1778,6 +1792,7 @@
   let lastMountedAdminSig = '';
   function teardownAdminUi() {
     lastMountedAdminSig = '';
+    state.adminNoticeMode = false;
     const wasOpen = Boolean($('adminModal') && !$('adminModal').classList.contains('hidden'));
     if (wasOpen) {
       closeModal('adminModal');
@@ -1785,6 +1800,9 @@
     }
     [
       'adminModal',
+      'ownerModAlertBanner',
+      'adminNoticeModePill',
+      'roomQuizToggleBtn',
       'dropStealthBtn',
       'dropOwnerSuiteBtn',
       'dropAdminBtn',
@@ -1883,10 +1901,55 @@
     }
     const stealthNow = Boolean(u.isStealth || u.isHidden);
     const mountSig = `${u.key}|${isOwner ? 1 : 0}|${canStealth ? 1 : 0}|${stealthNow ? 1 : 0}|${canPanel ? 1 : 0}|${canNotice ? 1 : 0}|${canClearRoom ? 1 : 0}`;
-    if (mountSig === lastMountedAdminSig && (!canStealth || $('dropStealthBtn')) && (!isOwner || $('dropAdminBtn'))) {
+    if (
+      mountSig === lastMountedAdminSig &&
+      (!canStealth || $('dropStealthBtn')) &&
+      (!isOwner || ($('dropAdminBtn') && $('ownerModAlertBanner'))) &&
+      (!canNotice || $('adminNoticeModePill'))
+    ) {
       return;
     }
     lastMountedAdminSig = mountSig;
+
+    // 0) Owner Moderation Alert Banner & Admin Notice Pill (strictly conditional)
+    if (isOwner) {
+      if (!$('ownerModAlertBanner')) {
+        const topicSubbar = $('roomTopicSubbar');
+        if (topicSubbar && topicSubbar.parentNode) {
+          const banner = document.createElement('div');
+          banner.id = 'ownerModAlertBanner';
+          banner.className = 'owner-mod-alert-banner hidden';
+          topicSubbar.parentNode.insertBefore(banner, topicSubbar.nextSibling);
+        }
+      }
+    } else {
+      $('ownerModAlertBanner')?.remove();
+    }
+
+    if (canNotice) {
+      if (!$('adminNoticeModePill')) {
+        const inputBar = document.querySelector('#bottomBar .cody-input-bar');
+        const sendBtn = $('sendMsgBtn');
+        if (inputBar) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.id = 'adminNoticeModePill';
+          pill.className = 'admin-mode-pill hidden';
+          pill.title = 'اضغط لإلغاء وضع إشعار الإدارة';
+          pill.innerHTML = '<i class="fa-solid fa-bullhorn"></i> إشعار إدارة ×';
+          pill.addEventListener('click', () => {
+            state.adminNoticeMode = false;
+            pill.classList.add('hidden');
+          });
+          if (sendBtn && sendBtn.parentNode === inputBar) inputBar.insertBefore(pill, sendBtn);
+          else inputBar.prepend(pill);
+        }
+      }
+      $('adminNoticeModePill')?.classList.toggle('hidden', !state.adminNoticeMode);
+    } else {
+      state.adminNoticeMode = false;
+      $('adminNoticeModePill')?.remove();
+    }
 
     // 1) Top Stealth Badge
     if (canStealth) {
@@ -3856,9 +3919,33 @@
     renderQuizBotRoomBar();
   }
 
+  async function toggleRoomQuizBot() {
+    if (!state.currentRoom || !isExclusiveOwnerObj(state.user)) return;
+    try {
+      const res = await api('/api/chat/quiz/toggle', {
+        method: 'POST',
+        body: { roomId: state.currentRoom.id, enabled: !state.quizBotState?.active }
+      });
+      if (res?.room) {
+        state.currentRoom = { ...state.currentRoom, ...res.room };
+      }
+      if (res?.settings) {
+        applySiteSettings(res.settings);
+      }
+      state.quizBotState = { active: Boolean(res?.active) };
+      renderQuizBotRoomBar();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   function renderQuizBotRoomBar() {
     const bar = $('quizBotRoomBar');
     if (!bar) return;
+    const isOwner = isExclusiveOwnerObj(state.user);
+    if (!isOwner) {
+      $('roomQuizToggleBtn')?.remove();
+    }
     const r = state.currentRoom;
     const configuredQuizRoomId = String(state.settings?.quiz_bot_room_id || 'competitions').trim() || 'competitions';
     const isQuizRoom = Boolean(r && (state.quizBotState?.active || r.id === configuredQuizRoomId || (r.id === 'competitions' && state.user?.role === 'site_owner')));
@@ -3892,12 +3979,20 @@
         ? `بوت المسابقات نشط • ${baseReward} / ${afterHint} / ${lastSec} روبي (سؤال كل ${intTxt} • تلميح بعد ${hintTxt})`
         : 'بوت المسابقات متوقف حالياً في هذه الغرفة';
     }
-    const toggleBtn = $('roomQuizToggleBtn');
-    const toggleLbl = $('roomQuizToggleLbl');
-    const isOwner = state.user?.role === 'site_owner';
-    if (toggleBtn) {
-      toggleBtn.classList.toggle('hidden', !isOwner);
+    if (isOwner) {
+      let toggleBtn = $('roomQuizToggleBtn');
+      if (!toggleBtn) {
+        toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.id = 'roomQuizToggleBtn';
+        toggleBtn.className = 'quiz-bot-toggle-btn';
+        toggleBtn.innerHTML = '<i class="fa-solid fa-power-off"></i> <span id="roomQuizToggleLbl">تشغيل</span>';
+        toggleBtn.addEventListener('click', toggleRoomQuizBot);
+        bar.appendChild(toggleBtn);
+      }
+      toggleBtn.classList.remove('hidden');
       toggleBtn.classList.toggle('stopped', !isActive);
+      const toggleLbl = $('roomQuizToggleLbl');
       if (toggleLbl) toggleLbl.textContent = isActive ? 'إيقاف البوت' : 'تشغيل البوت';
     }
   }
@@ -6276,7 +6371,7 @@
     window.AsilRealtime?.setTyping(false);
     if (state.adminNoticeMode) {
       state.adminNoticeMode = false;
-      $('adminNoticeModePill').classList.add('hidden');
+      $('adminNoticeModePill')?.classList.add('hidden');
     }
     window.AsilRealtime?.setTyping(false);
 
@@ -11434,7 +11529,6 @@
           </div>
         </header>
 
-        <div id="urgentBroadcastBar" class="urgent-broadcast-bar hidden"></div>
         <div id="roomTopicSubbar" class="room-topic-subbar">
           <div id="topRoomChip" class="top-room-chip">
             <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
@@ -11450,7 +11544,6 @@
             <button type="button" id="closeTopicBannerBtn" class="topic-close-btn" title="إخفاء" aria-label="إخفاء"><i class="fa-solid fa-xmark"></i></button>
           </div>
         </div>
-        <div id="ownerModAlertBanner" class="owner-mod-alert-banner hidden"></div>
 
         <section class="mics-and-room-strip">
           <div id="micsCollapsibleWrap">
@@ -11539,9 +11632,6 @@
                 <i class="fa-solid fa-trophy"></i>
                 <span id="quizBotStatusText">بوت المسابقات جاهز</span>
               </div>
-              <button type="button" id="roomQuizToggleBtn" class="quiz-bot-toggle-btn hidden">
-                <i class="fa-solid fa-power-off"></i> <span id="roomQuizToggleLbl">تشغيل</span>
-              </button>
             </div>
             <div id="chatFeed" class="chat-feed"></div>
             <div id="typingIndicator" class="typing-indicator hidden"></div>
@@ -11613,9 +11703,6 @@
 
         <footer id="bottomBar" class="cody-bottom-bar">
           <div class="cody-input-bar">
-            <button type="button" id="adminNoticeModePill" class="admin-mode-pill hidden" title="اضغط لإلغاء وضع إشعار الإدارة">
-              <i class="fa-solid fa-bullhorn"></i> إشعار إدارة ×
-            </button>
             <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
             <div class="input-pill-wrap">
               <input type="text" id="messageInput" placeholder="اكتب هنا..." maxlength="900" autocomplete="off" />
@@ -12611,25 +12698,6 @@
       state.ytLocalClosedVideoId = r.youtube_video_id || '';
       renderRoomYoutubeBar();
     });
-    $('roomQuizToggleBtn')?.addEventListener('click', async () => {
-      if (!state.currentRoom) return;
-      try {
-        const res = await api('/api/chat/quiz/toggle', {
-          method: 'POST',
-          body: { roomId: state.currentRoom.id, enabled: !state.quizBotState?.active }
-        });
-        if (res?.room) {
-          state.currentRoom = { ...state.currentRoom, ...res.room };
-        }
-        if (res?.settings) {
-          applySiteSettings(res.settings);
-        }
-        state.quizBotState = { active: Boolean(res?.active) };
-        renderQuizBotRoomBar();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
     $('ytSearchBtn')?.addEventListener('click', () => {
       performYouTubeSearch($('ytSearchInput')?.value || '');
     });
@@ -12783,11 +12851,6 @@
         maybeLoadOlderOwnerMessages();
       }
     }, { passive: true });
-
-    $('adminNoticeModePill')?.addEventListener('click', () => {
-      state.adminNoticeMode = false;
-      $('adminNoticeModePill')?.classList.add('hidden');
-    });
 
     // Emoji Popover
     $('emojiPickerBtn')?.addEventListener('click', (e) => {
