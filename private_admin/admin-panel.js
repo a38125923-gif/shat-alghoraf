@@ -3415,6 +3415,15 @@
               <button type="button" class="btn-primary btn-xs adm-fe-save-media-btn" data-kind="cover">حفظ الغلاف</button>
               <button type="button" class="btn-danger btn-xs adm-fe-del-media-btn" data-kind="cover">حذف الغلاف</button>
             </div>
+            ${isOwner && Array.isArray(ov.framesCatalog) && ov.framesCatalog.length > 1 ? `
+              <div class="adm-media-ctrl-row">
+                <span class="muted"><i class="fa-solid fa-crown" style="color:#f59e0b;"></i> منح وتطبيق إطار:</span>
+                <select class="adm-fe-frame-sel" style="flex:1;min-width:150px;">
+                  ${ov.framesCatalog.filter((f) => f && f.id !== 'none').map((f) => `<option value="${escapeHtml(f.id)}" ${f.id === targetUser.avatarFrame ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
+                </select>
+                <button type="button" class="btn-primary btn-xs adm-fe-grant-frame-btn">تطبيق الإطار</button>
+              </div>
+            ` : ''}
           `;
           openInlineUserBox(uid, `تعديل شامل وإدارة صور "${escapeHtml(targetUser.displayName)}"`, htmlBody, 'حفظ البيانات', false, async (box) => {
             const avatarUrlVal = (box.querySelector('.adm-fe-avatar-url')?.value || '').trim();
@@ -3449,6 +3458,15 @@
           });
           const box = body.querySelector(`.adm-user-inline-box[data-uid="${uid}"]`);
           if (!box) return;
+          box.querySelector('.adm-fe-grant-frame-btn')?.addEventListener('click', async () => {
+            const frameId = box.querySelector('.adm-fe-frame-sel')?.value || '';
+            if (!frameId) return showToast('اختر إطاراً أولاً.', true);
+            try {
+              await api('/api/admin/store/grant', { method: 'POST', body: { userId: uid, frameId, durationType: 'permanent' } });
+              showToast('تم منح وتطبيق الإطار للعضو بنجاح!');
+              refreshPanel('members_control', null, 'detector');
+            } catch (err) { showToast(err.message, true); }
+          });
           box.querySelector('.adm-fe-avatar-file')?.addEventListener('change', async (e) => {
             const file = e.target.files?.[0];
             if (!file) return;

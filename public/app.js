@@ -1169,8 +1169,6 @@
     const html = isPlaying ? '<i class="fa-solid fa-stop"></i>' : '<i class="fa-solid fa-play"></i>';
     const previewBtn = $('custMusicPreviewBtn');
     if (previewBtn) previewBtn.innerHTML = isPlaying ? '<i class="fa-solid fa-stop"></i> إيقاف' : '<i class="fa-solid fa-play"></i> تشغيل';
-    const custMiniBtn = $('custMiniMusicPlayBtn');
-    if (custMiniBtn) custMiniBtn.innerHTML = html;
     const quBtn = $('quMusicToggleBtn');
     if (quBtn) quBtn.innerHTML = html;
   }
@@ -1843,17 +1841,68 @@
       'ownerModAlertBanner',
       'adminNoticeModePill',
       'roomQuizToggleBtn',
-      'dropStealthBtn',
-      'dropOwnerSuiteBtn',
-      'dropAdminBtn',
       'topStealthBadge',
-      'dropAdminNoticeBtn',
-      'dropClearRoomBtn',
+      'drawerStealthBtn',
+      'drawerAdminNoticeBtn',
+      'drawerClearRoomBtn',
       'drawerOwnerSuiteBtn',
       'drawerAdminBtn',
+      'drawerLuckyBoxBtn',
+      'drawerGuestRegisterBtn',
       'custStealthCard'
     ].forEach((id) => $(id)?.remove());
     if (typeof teardownNewsPublisherUi === 'function') teardownNewsPublisherUi();
+  }
+
+  function syncDrawerUserShortcuts(userObj = state.user) {
+    const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
+    if (!drawerNav) return;
+    const closeMainDrawerLocal = () => {
+      $('drawerBackdrop')?.classList.add('hidden');
+      $('mainDrawer')?.classList.add('hidden');
+    };
+    const anchor =
+      drawerNav.querySelector('.drawer-item[data-drawer="download_app"]') ||
+      drawerNav.querySelector('.drawer-item[data-drawer="logout"]') ||
+      null;
+
+    if (!userObj) {
+      $('drawerLuckyBoxBtn')?.remove();
+      $('drawerGuestRegisterBtn')?.remove();
+      return;
+    }
+
+    if (!userObj.isGuest) {
+      $('drawerGuestRegisterBtn')?.remove();
+      if (!$('drawerLuckyBoxBtn')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'drawerLuckyBoxBtn';
+        btn.className = 'drawer-item';
+        btn.innerHTML = '<i class="fa-solid fa-box-open" style="color:#ea580c;"></i> صندوق الحظ اليومي';
+        btn.addEventListener('click', () => {
+          closeMainDrawerLocal();
+          claimDailyLuckyBox();
+        });
+        if (anchor && anchor.parentNode === drawerNav) drawerNav.insertBefore(btn, anchor);
+        else drawerNav.appendChild(btn);
+      }
+    } else {
+      $('drawerLuckyBoxBtn')?.remove();
+      if (!$('drawerGuestRegisterBtn')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'drawerGuestRegisterBtn';
+        btn.className = 'drawer-item';
+        btn.innerHTML = '<i class="fa-solid fa-user-plus" style="color:#16a34a;"></i> تسجيل عضوية دائمة';
+        btn.addEventListener('click', () => {
+          closeMainDrawerLocal();
+          openAuthRegisterForGuest();
+        });
+        if (anchor && anchor.parentNode === drawerNav) drawerNav.insertBefore(btn, anchor);
+        else drawerNav.appendChild(btn);
+      }
+    }
   }
 
   const STEALTH_SESSION_KEY = 'asil_stealth_state_v1';
@@ -1920,8 +1969,10 @@
     if (!u || u.isGuest) {
       teardownAdminUi();
       teardownModerationUi();
+      if (u) syncDrawerUserShortcuts(u);
       return;
     }
+    syncDrawerUserShortcuts(u);
     const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
     const isOwnerPre = isExclusiveOwnerObj(u);
     if (!ranksReady && !isOwnerPre) {
@@ -1937,15 +1988,17 @@
 
     if (!canPanel && !canStealth && !canClearRoom && !canNotice) {
       teardownAdminUi();
+      syncDrawerUserShortcuts(u);
       return;
     }
     const stealthNow = Boolean(u.isStealth || u.isHidden);
     const mountSig = `${u.key}|${isOwner ? 1 : 0}|${canStealth ? 1 : 0}|${stealthNow ? 1 : 0}|${canPanel ? 1 : 0}|${canNotice ? 1 : 0}|${canClearRoom ? 1 : 0}`;
     if (
       mountSig === lastMountedAdminSig &&
-      (!canStealth || $('dropStealthBtn')) &&
-      (!isOwner || ($('dropAdminBtn') && $('ownerModAlertBanner'))) &&
-      (!canNotice || $('adminNoticeModePill'))
+      (!canStealth || $('drawerStealthBtn')) &&
+      (!isOwner || ($('drawerAdminBtn') && $('drawerOwnerSuiteBtn') && $('ownerModAlertBanner'))) &&
+      (!canNotice || ($('adminNoticeModePill') && $('drawerAdminNoticeBtn'))) &&
+      (!canClearRoom || $('drawerClearRoomBtn'))
     ) {
       return;
     }
@@ -2011,97 +2064,63 @@
       $('topStealthBadge')?.remove();
     }
 
-    // 2) Profile Dropdown Admin/Owner Items
-    const profDrop = $('profileDropdown');
-    const dropLogout = $('dropLeaveRoomBtn') || $('dropLogoutBtn');
-    const dropAnchorParent = dropLogout?.parentNode || profDrop;
-    if (profDrop && dropLogout && dropAnchorParent) {
+    // 2) Slide Main Drawer Conditional Admin, Moderation & Owner Shortcuts (zero duplication)
+    const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
+    const drawerLogout = drawerNav?.querySelector('.drawer-item[data-drawer="logout"]');
+    const closeMainDrawerLocal = () => {
+      $('drawerBackdrop')?.classList.add('hidden');
+      $('mainDrawer')?.classList.add('hidden');
+    };
+    if (drawerNav && drawerLogout) {
       if (canStealth) {
-        if (!$('dropStealthBtn')) {
+        if (!$('drawerStealthBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.id = 'dropStealthBtn';
-          btn.className = 'drop-item';
+          btn.id = 'drawerStealthBtn';
+          btn.className = 'drawer-item';
           btn.addEventListener('click', async () => {
-            $('profileDropdown')?.classList.add('hidden');
+            closeMainDrawerLocal();
             const next = !Boolean(state.user?.isStealth || state.user?.isHidden);
             await applyStealthState(next);
           });
-          dropAnchorParent.insertBefore(btn, dropLogout);
+          drawerNav.insertBefore(btn, drawerLogout);
         }
         const isCurrentlyStealth = Boolean(u.isStealth || u.isHidden);
-        $('dropStealthBtn').innerHTML = isCurrentlyStealth
-          ? '<span class="drop-item-main"><i class="fa-solid fa-eye" style="color:#0284c7;"></i><span>إلغاء وضع التخفي</span></span>'
-          : '<span class="drop-item-main"><i class="fa-solid fa-user-secret" style="color:#475569;"></i><span>تفعيل وضع التخفي</span></span>';
+        $('drawerStealthBtn').innerHTML = isCurrentlyStealth
+          ? '<i class="fa-solid fa-eye" style="color:#38bdf8;"></i> إلغاء وضع التخفي'
+          : '<i class="fa-solid fa-user-secret" style="color:#94a3b8;"></i> تفعيل وضع التخفي';
       } else {
-        $('dropStealthBtn')?.remove();
+        $('drawerStealthBtn')?.remove();
       }
 
-      if (isOwner) {
-        if (!$('dropOwnerSuiteBtn')) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.id = 'dropOwnerSuiteBtn';
-          btn.className = 'drop-item';
-          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-crown" style="color:#d97706"></i><span>جناح المالك الحصري</span></span>';
-          btn.addEventListener('click', () => {
-            $('profileDropdown')?.classList.add('hidden');
-            openAdminPanel('owner_suite');
-          });
-          dropAnchorParent.insertBefore(btn, dropLogout);
-        }
-      } else {
-        $('dropOwnerSuiteBtn')?.remove();
-      }
-
-      if (isOwner) {
-        if (!$('dropAdminBtn')) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.id = 'dropAdminBtn';
-          btn.className = 'drop-item';
-          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-crown" style="color:#F59E0B"></i><span>مركز القيادة والإدارة</span></span>';
-          btn.addEventListener('click', () => {
-            $('profileDropdown')?.classList.add('hidden');
-            openAdminPanel('ranks_matrix');
-          });
-          dropAnchorParent.insertBefore(btn, dropLogout);
-        }
-      } else {
-        $('dropAdminBtn')?.remove();
-      }
-    }
-
-    // 3) Profile Dropdown Admin Notice & Clear Room Actions
-    if (profDrop && dropLogout && dropAnchorParent) {
       if (canNotice) {
-        if (!$('dropAdminNoticeBtn')) {
+        if (!$('drawerAdminNoticeBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.id = 'dropAdminNoticeBtn';
-          btn.className = 'drop-item';
-          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-bullhorn" style="color:#ea580c;"></i><span>إرسال كإشعار إدارة</span></span>';
+          btn.id = 'drawerAdminNoticeBtn';
+          btn.className = 'drawer-item';
+          btn.innerHTML = '<i class="fa-solid fa-bullhorn" style="color:#fb923c;"></i> إرسال كإشعار إدارة';
           btn.addEventListener('click', () => {
-            $('profileDropdown')?.classList.add('hidden');
+            closeMainDrawerLocal();
             state.adminNoticeMode = true;
             $('adminNoticeModePill')?.classList.remove('hidden');
             $('messageInput')?.focus();
           });
-          dropAnchorParent.insertBefore(btn, dropLogout);
+          drawerNav.insertBefore(btn, drawerLogout);
         }
       } else {
-        $('dropAdminNoticeBtn')?.remove();
+        $('drawerAdminNoticeBtn')?.remove();
       }
 
       if (canClearRoom) {
-        if (!$('dropClearRoomBtn')) {
+        if (!$('drawerClearRoomBtn')) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.id = 'dropClearRoomBtn';
-          btn.className = 'drop-item danger';
-          btn.innerHTML = '<span class="drop-item-main"><i class="fa-solid fa-broom"></i><span>مسح رسائل الغرفة</span></span>';
+          btn.id = 'drawerClearRoomBtn';
+          btn.className = 'drawer-item danger';
+          btn.innerHTML = '<i class="fa-solid fa-broom" style="color:#f87171;"></i> مسح رسائل الغرفة';
           btn.addEventListener('click', async () => {
-            $('profileDropdown')?.classList.add('hidden');
+            closeMainDrawerLocal();
             if (!confirm('مسح جميع رسائل هذه الغرفة؟')) return;
             try {
               await api('/api/mod/clear-room', { method: 'POST', body: { roomId: state.currentRoom?.id } });
@@ -2111,21 +2130,12 @@
               showToast(err.message, true);
             }
           });
-          dropAnchorParent.insertBefore(btn, dropLogout);
+          drawerNav.insertBefore(btn, drawerLogout);
         }
       } else {
-        $('dropClearRoomBtn')?.remove();
+        $('drawerClearRoomBtn')?.remove();
       }
-    }
 
-    // 4) Slide Main Drawer Admin Items (Owner Level 15 only)
-    const drawerNav = document.querySelector('#mainDrawer .drawer-nav');
-    const drawerLogout = drawerNav?.querySelector('.drawer-item[data-drawer="logout"]');
-    const closeMainDrawerLocal = () => {
-      $('drawerBackdrop')?.classList.add('hidden');
-      $('mainDrawer')?.classList.add('hidden');
-    };
-    if (drawerNav && drawerLogout) {
       if (isOwner) {
         if (!$('drawerOwnerSuiteBtn')) {
           const btn = document.createElement('button');
@@ -4011,14 +4021,13 @@
       dot.classList.add(QUICK_STATUS_META[clean].dotClass);
       dot.title = `الحالة: ${QUICK_STATUS_META[clean].label}`;
     }
-    $('dropStatusPillsRow')?.querySelectorAll('.drop-status-pill').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.presence === clean);
-    });
     const quickBtn = $('dropQuickStatusToggleBtn');
     if (quickBtn) {
       const colorMap = { online: '#22c55e', busy: '#ef4444', away: '#f59e0b' };
-      quickBtn.title = `الحالة الحالية: ${QUICK_STATUS_META[clean].label}`;
-      quickBtn.innerHTML = `<i class="fa-solid fa-circle" style="font-size:11px;color:${colorMap[clean] || '#22c55e'};"></i>`;
+      quickBtn.title = `الحالة: ${QUICK_STATUS_META[clean].label} (اضغط للتبديل)`;
+      quickBtn.setAttribute('aria-label', `الحالة الحالية ${QUICK_STATUS_META[clean].label}، اضغط للتبديل`);
+      quickBtn.dataset.presence = clean;
+      quickBtn.innerHTML = `<span class="drop-quick-status-dot" style="background:${colorMap[clean] || '#22c55e'};"></span>`;
     }
   }
 
@@ -4031,6 +4040,10 @@
       // ignore
     }
     document.body.classList.toggle('simple-lite-mode', on);
+    const sw = $('dropSimpleModeSwitch');
+    if (sw) sw.classList.toggle('is-on', on);
+    const btn = $('dropSimpleModeBtn');
+    if (btn) btn.setAttribute('aria-checked', on ? 'true' : 'false');
     const badge = $('dropSimpleModeBadge');
     if (badge) {
       badge.textContent = on ? 'مفعّل' : 'متوقف';
@@ -4306,13 +4319,14 @@
     }
 
     ensureAdminUiMounted();
-    const myLvl = Math.max(1, Number(u.level) || Number(getRank(u.role)?.power) || 1);
+    syncDrawerUserShortcuts(u);
 
-    $('dropUserName').innerHTML = isOwnerGalaxy ? formatNameHTML(u) : escapeHtml(u.name || '');
-    $('dropUserRole').innerHTML = isOwnerGalaxy
-      ? `${roleBadgeHTML(u.role)} <span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مؤسس ومالك الشات</span>`
-      : `${roleBadgeHTML(u.role)} <span class="lvl-pill-mini">المستوى ${myLvl}</span>`;
-    $('dropUserCoins').innerHTML = `<i class="fa-solid fa-gem" style="color:#f43f5e;"></i> ${u.coins || 0} روبي • <i class="fa-solid fa-fire" style="color:#fb923c;"></i> ${u.activityPoints || 0} تفاعل`;
+    if ($('dropUserName')) {
+      $('dropUserName').innerHTML = isOwnerGalaxy ? formatNameHTML(u) : escapeHtml(u.name || '');
+    }
+    if ($('dropUserRole')) {
+      $('dropUserRole').innerHTML = roleBadgeHTML(u.role);
+    }
 
     const isFrozen = Boolean(u.isFrozen && !isOwner);
     const fBanner = $('frozenUserBanner');
@@ -4325,7 +4339,6 @@
     syncChatComposerLockState();
 
     const isGuestUser = Boolean(u.isGuest);
-    $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
 
     const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
@@ -7457,6 +7470,7 @@
                     ${canMod ? '<button type="button" class="qu-admin-grid-btn" id="quRenameUserBtn"><i class="fa-solid fa-pen"></i><span>تغيير الاسم</span></button>' : ''}
                     ${canMod ? '<button type="button" class="qu-admin-grid-btn warning" id="quClearAvatarBtn"><i class="fa-solid fa-user-xmark"></i><span>مسح الصورة</span></button>' : ''}
                     ${canGiveCoins ? '<button type="button" class="qu-admin-grid-btn ruby" id="quCoinsBtn"><i class="fa-solid fa-gem"></i><span>منح روبي</span></button>' : ''}
+                    ${isOwner && targetUserId ? '<button type="button" class="qu-admin-grid-btn info" id="quGrantFrameBtn"><i class="fa-solid fa-crown"></i><span>منح إطار</span></button>' : ''}
                     ${isOwner ? `<button type="button" class="qu-admin-grid-btn" id="quShadowMuteBtn"><i class="fa-solid fa-user-ninja"></i><span>${u.isShadowMuted ? 'فك كتم صامت' : 'كتم صامت'}</span></button>` : ''}
                     ${canMod && targetUserId ? `<button type="button" class="qu-admin-grid-btn" id="quGhostBtn"><i class="fa-solid fa-ghost"></i><span>${u.isGhosted ? 'إلغاء شبح' : 'وضع الشبح'}</span></button>` : ''}
                     ${canSupremeManageMedia ? '<button type="button" class="qu-admin-grid-btn info" id="quOwnerEmailBtn"><i class="fa-solid fa-envelope"></i><span>تغيير البريد الإلكتروني</span></button>' : ''}
@@ -8161,6 +8175,55 @@
       });
     });
 
+    $('quGrantFrameBtn')?.addEventListener('click', async () => {
+      if (!targetUserId || !isOwner) return;
+      if (!Array.isArray(state.shopItems?.frames) || state.shopItems.frames.length <= 1) {
+        try {
+          const shopRes = await api('/api/shop/items');
+          if (shopRes) state.shopItems = { ...state.shopItems, ...shopRes };
+        } catch {
+          // fallback
+        }
+      }
+      const framesList = (state.shopItems?.frames || []).filter((f) => f && f.id !== 'none');
+      if (!framesList.length) return showToast('لا توجد إطارات متاحة حالياً.', true);
+      const frameOpts = framesList
+        .map((f) => `<option value="${escapeHtml(f.id)}" ${f.id === u.avatarFrame ? 'selected' : ''}>${escapeHtml(f.label)} (${f.isFree || Number(f.price || 0) === 0 ? 'مجاني' : `${Number(f.price || 0)} روبي`})</option>`)
+        .join('');
+      showInlinePrompt({
+        title: `<i class="fa-solid fa-crown" style="color:#f59e0b;"></i> منح وتطبيق إطار لـ "${escapeHtml(u.name)}"`,
+        htmlBody: `
+          <select id="quInlineGrantFrameSel">${frameOpts}</select>
+          <select id="quInlineGrantDurationSel">
+            <option value="permanent">دائم</option>
+            <option value="monthly">شهري (30 يوماً)</option>
+          </select>
+        `,
+        confirmText: 'منح وتطبيق الإطار',
+        onConfirm: async (_box, done) => {
+          const frameId = $('quInlineGrantFrameSel')?.value || '';
+          const durationType = $('quInlineGrantDurationSel')?.value || 'permanent';
+          if (!frameId) return showToast('اختر إطاراً أولاً.', true);
+          try {
+            const res = await api('/api/admin/store/grant', {
+              method: 'POST',
+              body: { userId: targetUserId, frameId, durationType }
+            });
+            u.avatarFrame = res?.user?.avatarFrame || frameId;
+            if (res?.user?.ownedFrames) u.ownedFrames = res.user.ownedFrames;
+            const slot = $('quAvatarRenderSlot');
+            if (slot) slot.innerHTML = formatAvatarHTML(u, 'profile-avatar-85');
+            patchUserInLists(u);
+            renderRoomUsers();
+            showToast(`تم منح وتطبيق الإطار على "${u.name}" وحفظه في Firebase!`);
+            done();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+    });
+
     $('quXBanBtn')?.addEventListener('click', () => openSmartBanPrompt('xban'));
 
     $('quBanBtn')?.addEventListener('click', () => openSmartBanPrompt('device'));
@@ -8535,24 +8598,10 @@
     }
 
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
-    $('custBelowCoverActionsBar')?.classList.toggle('hidden', isGuestUser);
 
     const isOwner = isExclusiveOwnerObj(u);
     const canAdminTab = !isGuestUser && (isOwner || hasPerm('access_panel'));
     $('custAdminQuickTabBtn')?.classList.toggle('hidden', !canAdminTab);
-
-    if ($('custVisitorsCountVal')) $('custVisitorsCountVal').textContent = String(u.visitorsCount || 0);
-    if ($('custLikesCountVal')) $('custLikesCountVal').textContent = String(u.likesCount || 0);
-    const avg = u.ratingCount > 0 ? (Number(u.ratingSum || 0) / Number(u.ratingCount)).toFixed(1) : '5.0';
-    if ($('custRatingAvgVal')) $('custRatingAvgVal').textContent = isGuestUser ? '-' : avg;
-
-    const featLikes = isFeatureEnabled('feat_profile_likes');
-    const featRating = isFeatureEnabled('feat_profile_rating') && !isGuestUser;
-    const featMusic = isFeatureEnabled('feat_profile_music');
-    const canMusic = !isGuestUser && featMusic && (isOwner || (hasPerm('profile_music') && passesSettingRankThreshold('min_rank_music', 'member')));
-    $('custLikesStatPill')?.classList.toggle('hidden', !featLikes);
-    $('custRatingStatPill')?.classList.toggle('hidden', !featRating);
-    $('custMiniMusicPlayer')?.classList.toggle('hidden', !canMusic);
 
     const canAvatar = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
     const canCover = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
@@ -8911,35 +8960,10 @@
     }
     if ($('custPreviewRoleLine')) {
       $('custPreviewRoleLine').innerHTML = isOwnerGalaxy
-        ? `<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مؤسس ومالك الشات</span> ${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}`
-        : `${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}${u.vipFamily ? ` • ${escapeHtml(u.vipFamily)}` : ''}`;
+        ? `<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مالك الشات</span> <span class="cust-level-pill">المستوى ${lvlNum}</span>`
+        : `<span class="cust-level-pill">${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}</span>`;
     }
 
-    const curStatusVal = String(u.statusText || '').trim();
-    if ($('custPreviewStatus')) {
-      $('custPreviewStatus').textContent = curStatusVal;
-      $('custPreviewStatus').classList.toggle('hidden', !curStatusVal);
-    }
-    const miniMsgVal = String(cf.mini_msg || '').trim();
-    if ($('custPreviewMiniMsg')) {
-      $('custPreviewMiniMsg').innerHTML = miniMsgVal ? `<i class="fa-solid fa-comment-dots"></i> ${escapeHtml(miniMsgVal)}` : '';
-      $('custPreviewMiniMsg').classList.toggle('hidden', !miniMsgVal);
-    }
-    if ($('custPreviewBio')) {
-      $('custPreviewBio').textContent = u.bio || '';
-    }
-
-    const activeMusicRef = String(u.profileMusic || '').trim();
-    if ($('custMiniMusicLabel')) {
-      $('custMiniMusicLabel').textContent = activeMusicRef
-        ? (MUSIC_LABEL_MAP[activeMusicRef] || 'أغنية البروفايل (MP3)')
-        : 'أغنية البروفايل: بدون أغنية';
-    }
-    if ($('custMiniMusicPlayBtn')) {
-      const playingThis = Boolean(activeMusicRef && state.activeMusicRef === activeMusicRef);
-      $('custMiniMusicPlayBtn').innerHTML = playingThis ? '<i class="fa-solid fa-stop"></i>' : '<i class="fa-solid fa-play"></i>';
-      $('custMiniMusicPlayBtn').disabled = !activeMusicRef;
-    }
     if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(u.coins || 0);
     refreshCustomizeDynamicSubtitles();
   }
@@ -13297,51 +13321,39 @@
                     </div>
                     <div class="drop-header-meta">
                       <strong id="dropUserName">عضو</strong>
-                      <span id="dropUserRole" class="muted">عضو</span>
-                      <span id="dropUserCoins" class="coins-pill"><i class="fa-solid fa-gem"></i> 0 روبي</span>
+                      <span id="dropUserRole">عضو</span>
                     </div>
-                    <button type="button" id="dropQuickStatusToggleBtn" class="drop-quick-status-btn" title="تغيير الحالة السريع" aria-label="تغيير الحالة السريع">
-                      <i class="fa-solid fa-circle" style="font-size:11px;color:#22c55e;"></i>
+                    <button type="button" id="dropQuickStatusToggleBtn" class="drop-quick-status-btn" title="تبديل الحالة (متصل / مشغول / خامل)" aria-label="تبديل الحالة السريعة">
+                      <span class="drop-quick-status-dot" style="background:#22c55e;"></span>
                     </button>
                   </div>
-                  <div id="dropStatusPillsRow" class="drop-status-pills">
-                    <button type="button" class="drop-status-pill active" data-presence="online"><span class="st-dot"></span><span>متصل</span></button>
-                    <button type="button" class="drop-status-pill" data-presence="busy"><span class="st-dot"></span><span>مشغول</span></button>
-                    <button type="button" class="drop-status-pill" data-presence="away"><span class="st-dot"></span><span>خامل</span></button>
-                  </div>
                 </div>
-                <button type="button" id="dropLevelInfoBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-chart-line" style="color:#0284c7;"></i><span>معلومات المستوى</span></span>
-                </button>
-                <button type="button" id="dropRubyWalletBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-gem" style="color:#f43f5e;"></i><span>محفظة الروبي</span></span>
-                </button>
-                <button type="button" id="dropProfileBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-user-pen" style="color:#2563eb;"></i><span>تحرير الملف الشخصي</span></span>
-                </button>
-                <button type="button" id="dropCustomizeBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-palette" style="color:#d97706;"></i><span>تخصيص الألوان والخطوط</span></span>
-                </button>
-                <button type="button" id="dropToggleQuizPointsBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-trophy" style="color:#f59e0b;"></i><span>تبديل نقاط المسابقة</span></span>
-                  <span id="dropQuizPointsBadge" class="drop-state-pill is-on">ظاهرة</span>
-                </button>
-                <button type="button" id="dropSimpleModeBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-bolt" style="color:#10b981;"></i><span>الوضع البسيط</span></span>
-                  <span id="dropSimpleModeBadge" class="drop-state-pill">متوقف</span>
-                </button>
-                <button type="button" id="dropLuckyBoxBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-box-open" style="color:#ea580c;"></i><span>صندوق الحظ اليومي</span></span>
-                </button>
-                <button type="button" id="dropGuestRegisterBtn" class="drop-item hidden">
-                  <span class="drop-item-main"><i class="fa-solid fa-user-plus" style="color:#16a34a;"></i><span>تسجيل عضوية دائمة</span></span>
-                </button>
-                <button type="button" id="dropLeaveRoomBtn" class="drop-item">
-                  <span class="drop-item-main"><i class="fa-solid fa-door-open" style="color:#64748b;"></i><span>غادر الغرفة</span></span>
-                </button>
-                <button type="button" id="dropLogoutBtn" class="drop-item danger">
-                  <span class="drop-item-main"><i class="fa-solid fa-right-from-bracket"></i><span>خروج</span></span>
-                </button>
+                <div class="drop-white-list">
+                  <button type="button" id="dropLevelInfoBtn" class="drop-item">
+                    <span class="drop-item-main"><i class="fa-solid fa-chart-line" style="color:#0284c7;"></i><span>معلومات المستوى</span></span>
+                  </button>
+                  <button type="button" id="dropRubyWalletBtn" class="drop-item">
+                    <span class="drop-item-main"><i class="fa-solid fa-wallet" style="color:#f43f5e;"></i><span>محفظة</span></span>
+                  </button>
+                  <button type="button" id="dropProfileBtn" class="drop-item">
+                    <span class="drop-item-main"><i class="fa-solid fa-user-pen" style="color:#2563eb;"></i><span>تحرير الملف الشخصي</span></span>
+                  </button>
+                  <button type="button" id="dropToggleQuizPointsBtn" class="drop-item">
+                    <span class="drop-item-main"><i class="fa-solid fa-trophy" style="color:#f59e0b;"></i><span>تبديل نقاط المسابقة</span></span>
+                    <span id="dropQuizPointsBadge" class="drop-state-pill is-on">ظاهرة</span>
+                  </button>
+                  <button type="button" id="dropSimpleModeBtn" class="drop-item" role="switch" aria-checked="false">
+                    <span class="drop-item-main"><i class="fa-solid fa-bolt" style="color:#10b981;"></i><span>الوضع البسيط</span></span>
+                    <span id="dropSimpleModeSwitch" class="drop-toggle-switch" aria-hidden="true"><span class="drop-toggle-thumb"></span></span>
+                  </button>
+                  <div class="drop-divider" role="separator"></div>
+                  <button type="button" id="dropLeaveRoomBtn" class="drop-item">
+                    <span class="drop-item-main"><i class="fa-solid fa-door-open" style="color:#64748b;"></i><span>غادر الغرفة</span></span>
+                  </button>
+                  <button type="button" id="dropLogoutBtn" class="drop-item danger">
+                    <span class="drop-item-main"><i class="fa-solid fa-right-from-bracket"></i><span>خروج</span></span>
+                  </button>
+                </div>
               </div>
             </div>
             <button type="button" id="goldRichBtn" class="top-icon-btn gold-tint" title="الأثرياء" aria-label="الأثرياء">
@@ -13709,12 +13721,7 @@
               </div>
               <div class="profile-cover-identity-meta">
                 <div id="custPreviewNameRow" class="cust-preview-name-row"></div>
-                <div id="custPreviewRoleLine" class="profile-role-subtitle">عضو</div>
-                <div class="profile-cover-stats-bar">
-                  <span class="hero-stat-pill"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <span id="custVisitorsCountVal">0</span></span>
-                  <span id="custRatingStatPill" class="hero-stat-pill"><i class="fa-solid fa-star" style="color:#f59e0b;"></i> <span id="custRatingAvgVal">5.0</span></span>
-                  <span id="custLikesStatPill" class="hero-stat-pill"><i class="fa-solid fa-heart" style="color:#f43f5e;"></i> <span id="custLikesCountVal">0</span></span>
-                </div>
+                <div id="custPreviewRoleLine" class="profile-role-subtitle">المستوى 1</div>
               </div>
             </div>
           </div>
@@ -13725,22 +13732,6 @@
               <button type="button" id="custSavePendingMediaBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> حفظ الصورة</button>
               <button type="button" id="custCancelPendingMediaBtn" class="btn-secondary btn-xs">إلغاء</button>
             </div>
-          </div>
-
-          <div id="custBelowCoverActionsBar" class="profile-below-cover-bar">
-            <button type="button" id="custSwitchToMoreBtn" class="below-cover-pill-btn"><i class="fa-solid fa-wand-magic-sparkles"></i> زخرفة الاسم والخط</button>
-            <button type="button" id="custQuickBgEffectsBtn" class="below-cover-pill-btn"><i class="fa-solid fa-sparkles"></i> الإضافات والزينة</button>
-          </div>
-
-          <div class="profile-centered-identity">
-            <div id="custMiniMusicPlayer" class="profile-mini-music-bar">
-              <button type="button" id="custMiniMusicPlayBtn" class="mini-music-play-btn" title="تشغيل / إيقاف" aria-label="تشغيل أغنية البروفايل"><i class="fa-solid fa-play"></i></button>
-              <span id="custMiniMusicLabel" class="mini-music-title">أغنية البروفايل: بدون أغنية</span>
-              <button type="button" id="custMiniMusicEditBtn" class="mini-music-edit-btn" title="تغيير الأغنية" aria-label="تغيير الأغنية"><i class="fa-solid fa-pen"></i></button>
-            </div>
-            <div id="custPreviewStatus" class="cust-preview-status hidden"></div>
-            <div id="custPreviewMiniMsg" class="profile-mini-msg-pill hidden"></div>
-            <div id="custPreviewBio" class="cust-preview-bio"></div>
           </div>
 
           <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" class="sr-file-input" />
@@ -14402,14 +14393,10 @@
 
     $('dropQuickStatusToggleBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      $('dropStatusPillsRow')?.classList.toggle('hidden');
-    });
-
-    $('dropStatusPillsRow')?.querySelectorAll('.drop-status-pill').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setQuickPresenceStatus(btn.dataset.presence || 'online');
-      });
+      const order = ['online', 'busy', 'away'];
+      const curIdx = order.indexOf(state.presenceStatus || 'online');
+      const next = order[(curIdx + 1) % order.length];
+      setQuickPresenceStatus(next);
     });
 
     $('dropLevelInfoBtn')?.addEventListener('click', () => {
@@ -14427,11 +14414,6 @@
       openCustomizeModal('info');
     });
 
-    $('dropCustomizeBtn')?.addEventListener('click', () => {
-      $('profileDropdown')?.classList.add('hidden');
-      openColorFontPickerModal('name');
-    });
-
     $('dropToggleQuizPointsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       toggleQuizPointsPreference();
@@ -14442,13 +14424,7 @@
       toggleSimpleModePreference();
     });
 
-    $('dropGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
     $('custGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
-
-    $('dropLuckyBoxBtn')?.addEventListener('click', () => {
-      $('profileDropdown')?.classList.add('hidden');
-      claimDailyLuckyBox();
-    });
 
     $('dropLeaveRoomBtn')?.addEventListener('click', () => {
       leaveCurrentRoomAction();
@@ -15088,24 +15064,6 @@
     $('custClaimLuckyBoxBtn')?.addEventListener('click', async () => {
       await claimDailyLuckyBox();
       updateCustomizePreview();
-    });
-    $('custSwitchToMoreBtn')?.addEventListener('click', () => {
-      openColorFontPickerModal('name');
-    });
-    $('custQuickBgEffectsBtn')?.addEventListener('click', () => {
-      switchCustomizeTab('addons');
-    });
-    $('custMiniMusicPlayBtn')?.addEventListener('click', () => {
-      const ref = String(state.user?.profileMusic || '').trim();
-      if (!ref) {
-        stopProfileMusic();
-        openCustomizeSubModal('addon_profile_music');
-        return;
-      }
-      playProfileMusic(ref);
-    });
-    $('custMiniMusicEditBtn')?.addEventListener('click', () => {
-      openCustomizeSubModal('addon_profile_music');
     });
     $('custSubEditorCloseBtn')?.addEventListener('click', closeCustomizeSubModal);
     $('custSubEditorModal')?.addEventListener('click', (e) => {
