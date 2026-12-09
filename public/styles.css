@@ -14061,34 +14061,127 @@ body.simple-lite-mode .cinematic-entrance-card {
   box-shadow: 0 2px 10px rgba(245, 158, 11, 0.18);
 }
 
-.dice-roll-glyph {
-  display: inline-block;
-  font-size: 16px;
-  animation: dicePopSpin 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+.dice-msg-verb {
+  font-weight: 800;
 }
 
-.msg-dice-result-pill.is-static .dice-roll-glyph {
+.dice-mini-die-cube {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  padding: 4px;
+  gap: 2px;
+  place-items: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+  animation: diceMiniPop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.msg-dice-result-pill.is-static .dice-mini-die-cube {
   animation: none !important;
 }
 
-.dice-num-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #0f172a;
-  color: #fde68a;
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  font-size: 12.5px;
-  font-weight: 900;
+.dice-mini-die-cube.is-gold-winner {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28), 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
-.dice-num-badge.is-gold {
-  background: linear-gradient(135deg, #b45309, #f59e0b);
-  color: #ffffff;
-  border-color: #fde68a;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
+.dice-mini-die-cube.is-golden-target {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 3px;
+  gap: 1.5px;
+  border-radius: 5px;
+}
+
+.dice-mini-pip {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #111827;
+  display: block;
+}
+
+.dice-mini-die-cube.is-golden-target .dice-mini-pip {
+  width: 3.8px;
+  height: 3.8px;
+}
+
+.dice-pip-empty {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dice-center-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  pointer-events: none;
+  z-index: 50;
+}
+
+.dice-3d-scene {
+  width: 140px;
+  height: 140px;
+  perspective: 720px;
+  pointer-events: none;
+}
+
+.dice-3d-cube {
+  width: 140px;
+  height: 140px;
+  position: relative;
+  transform-style: preserve-3d;
+  will-change: transform;
+  animation: dice3dTumble 0.56s linear infinite;
+}
+
+.dice-3d-face {
+  position: absolute;
+  inset: 0;
+  width: 140px;
+  height: 140px;
+  background: linear-gradient(145deg, #ffffff 0%, #f1f5f9 100%);
+  border: 2px solid #cbd5e1;
+  border-radius: 22px;
+  box-shadow: inset 0 0 18px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.22);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  padding: 20px;
+  gap: 8px;
+  place-items: center;
+  backface-visibility: visible;
+}
+
+.dice-3d-face.face-1 { transform: rotateY(0deg) translateZ(70px); }
+.dice-3d-face.face-6 { transform: rotateY(180deg) translateZ(70px); }
+.dice-3d-face.face-3 { transform: rotateY(90deg) translateZ(70px); }
+.dice-3d-face.face-4 { transform: rotateY(-90deg) translateZ(70px); }
+.dice-3d-face.face-5 { transform: rotateX(90deg) translateZ(70px); }
+.dice-3d-face.face-2 { transform: rotateX(-90deg) translateZ(70px); }
+
+.dice-3d-pip {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 35%, #374151 0%, #111827 72%, #000000 100%);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.6);
+  display: block;
 }
 
 .msg-dice-win-badge {
@@ -14106,7 +14199,7 @@ body.simple-lite-mode .cinematic-entrance-card {
 .msg-dice-new-golden-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 2px 8px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.85);
@@ -14124,6 +14217,24 @@ body.simple-lite-mode .cinematic-entrance-card {
   background-image: none !important;
   text-shadow: 0 0 1px rgba(120, 53, 15, 0.85), 0 0 10px rgba(251, 191, 36, 0.58) !important;
   font-weight: 900 !important;
+}
+
+@keyframes dice3dTumble {
+  0% {
+    transform: rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(0.94);
+  }
+  25% {
+    transform: rotateX(120deg) rotateY(90deg) rotateZ(45deg) scale(1.06);
+  }
+  50% {
+    transform: rotateX(240deg) rotateY(210deg) rotateZ(90deg) scale(0.98);
+  }
+  75% {
+    transform: rotateX(320deg) rotateY(300deg) rotateZ(150deg) scale(1.06);
+  }
+  100% {
+    transform: rotateX(360deg) rotateY(360deg) rotateZ(180deg) scale(0.94);
+  }
 }
 
 @keyframes diceCubeSpinRoll {
@@ -14144,26 +14255,28 @@ body.simple-lite-mode .cinematic-entrance-card {
   }
 }
 
-@keyframes dicePopSpin {
+@keyframes diceMiniPop {
   0% {
-    transform: scale(0.6) rotate(-90deg);
-    opacity: 0.4;
+    transform: scale(0.7);
+    opacity: 0.5;
   }
   100% {
-    transform: scale(1) rotate(0deg);
+    transform: scale(1);
     opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .dice-rolling-cube,
-  .dice-roll-glyph {
+  .dice-mini-die-cube,
+  .dice-3d-cube {
     animation: none !important;
   }
 }
 
-body.simple-lite-mode .dice-roll-glyph,
-body.simple-lite-mode .dice-rolling-cube {
+body.simple-lite-mode .dice-mini-die-cube,
+body.simple-lite-mode .dice-rolling-cube,
+body.simple-lite-mode .dice-3d-cube {
   animation: none !important;
 }
 

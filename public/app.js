@@ -5754,8 +5754,18 @@
   const DICE_ANIM_MAX_MS = 1000;
   const DICE_STALE_MS = 2000;
   const DICE_FACE_CHARS = { '1': '⚀', '2': '⚁', '3': '⚂', '4': '⚃', '5': '⚄', '6': '⚅' };
+  const DICE_PIP_PATTERNS = {
+    '1': [5],
+    '2': [3, 7],
+    '3': [3, 5, 7],
+    '4': [1, 3, 7, 9],
+    '5': [1, 3, 5, 7, 9],
+    '6': [1, 3, 4, 6, 7, 9]
+  };
   let roomGoldenDiceUnsub = null;
   let roomGoldenDiceBoundRoomId = '';
+  let diceCenterOverlayTimer = null;
+  let diceCenterOverlayTrackKey = '';
 
   function safeDiceRoomDocId(roomId) {
     const clean = String(roomId || 'general').replace(/[^a-zA-Z0-9:_-]/g, '_') || 'general';
@@ -5768,7 +5778,48 @@
     return pool[Math.floor(Math.random() * pool.length)] || 1;
   }
 
+  function hideCenterDiceOverlay() {
+    if (diceCenterOverlayTimer) {
+      clearTimeout(diceCenterOverlayTimer);
+      diceCenterOverlayTimer = null;
+    }
+    diceCenterOverlayTrackKey = '';
+    const overlay = $('diceCenterOverlay');
+    if (overlay) {
+      overlay.classList.add('hidden');
+      overlay.classList.remove('is-active');
+    }
+  }
+
+  function showCenterDiceOverlay(trackKey, remainingMs) {
+    const boundedMs = Math.min(DICE_ANIM_MAX_MS, Math.max(0, Number(remainingMs) || 0));
+    if (boundedMs <= 0) {
+      hideCenterDiceOverlay();
+      return;
+    }
+    const overlay = $('diceCenterOverlay');
+    if (!overlay) return;
+    if (diceCenterOverlayTimer) {
+      clearTimeout(diceCenterOverlayTimer);
+      diceCenterOverlayTimer = null;
+    }
+    const key = String(trackKey || `ov_${Date.now()}`);
+    diceCenterOverlayTrackKey = key;
+    overlay.classList.remove('hidden');
+    overlay.classList.add('is-active');
+    diceCenterOverlayTimer = setTimeout(() => {
+      if (diceCenterOverlayTimer) {
+        clearTimeout(diceCenterOverlayTimer);
+        diceCenterOverlayTimer = null;
+      }
+      if (diceCenterOverlayTrackKey === key) {
+        hideCenterDiceOverlay();
+      }
+    }, Math.min(DICE_ANIM_MAX_MS, Math.max(16, boundedMs)));
+  }
+
   function clearAllDiceTimers() {
+    hideCenterDiceOverlay();
     if (state.diceRollTracks instanceof Map) {
       for (const track of state.diceRollTracks.values()) {
         if (track && track.timerId) {
@@ -5990,20 +6041,47 @@
     return null;
   }
 
+  function buildDicePipCellsHtml(numStr, pipCls = 'dice-mini-pip') {
+    const active = DICE_PIP_PATTERNS[String(numStr || '1')] || DICE_PIP_PATTERNS['1'];
+    let html = '';
+    for (let i = 1; i <= 9; i++) {
+      html += active.includes(i)
+        ? `<span class="${pipCls}" aria-hidden="true"></span>`
+        : '<span class="dice-pip-empty" aria-hidden="true"></span>';
+    }
+    return html;
+  }
+
+  function buildSmallWhiteDieHtml(numStr, { isGoldWinner = false, extraClass = '' } = {}) {
+    const n = String(numStr || '1');
+    const winCls = isGoldWinner ? ' is-gold-winner' : '';
+    const exCls = extraClass ? ` ${extraClass}` : '';
+    return `<span class="dice-mini-die-cube${winCls}${exCls}" role="img" aria-label="نتيجة النرد ${escapeHtml(n)}" title="نتيجة النرد: ${escapeHtml(n)}">${buildDicePipCellsHtml(n, 'dice-mini-pip')}</span>`;
+  }
+
+  function buildDiceCenter3dFacesHtml() {
+    const faces = ['1', '6', '3', '4', '5', '2'];
+    return faces
+      .map((f) => `<div class="dice-3d-face face-${f}">${buildDicePipCellsHtml(f, 'dice-3d-pip')}</div>`)
+      .join('');
+  }
+
   function buildDiceRollingHtml() {
     return `<span class="msg-dice-rolling-pill" data-dice-slot="1"><span class="dice-rolling-cube" aria-hidden="true">🎲</span><span class="dice-rolling-text">يرمي النرد...</span></span>`;
   }
 
   function buildDiceRevealedHtml(info, { isStatic = true } = {}) {
     const dieNum = String(info?.dieNum || '1');
-    const face = DICE_FACE_CHARS[dieNum] || '🎲';
     const staticCls = isStatic ? ' is-static' : ' is-just-revealed';
+    const smallDieHtml = buildSmallWhiteDieHtml(dieNum, { isGoldWinner: Boolean(info?.isWin) });
     if (info?.isWin) {
       const nextGolden = String(info.nextGolden || '');
-      const nextFace = DICE_FACE_CHARS[nextGolden] || '✨';
-      return `<span class="msg-dice-result-pill is-win${staticCls}" data-dice-slot="1"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على رقم:</span><strong class="dice-num-badge is-gold">${escapeHtml(face)} ${escapeHtml(dieNum)}</strong><span class="msg-dice-win-badge">فاز بـ 5 روبي 🎉</span>${nextGolden ? `<span class="msg-dice-new-golden-pill">الرقم الذهبي الجديد: <strong>${escapeHtml(nextFace)} ${escapeHtml(nextGolden)}</strong></span>` : ''}</span>`;
+      const nextDieHtml = nextGolden
+        ? buildSmallWhiteDieHtml(nextGolden, { isGoldWinner: true, extraClass: 'is-golden-target' })
+        : '';
+      return `<span class="msg-dice-result-pill is-win${staticCls}" data-dice-slot="1"><span class="dice-msg-verb">رمى النرد وحصل على:</span>${smallDieHtml}<span class="msg-dice-win-badge">فاز بـ 5 روبي 🎉</span>${nextDieHtml ? `<span class="msg-dice-new-golden-pill">الرقم الذهبي الجديد: ${nextDieHtml}</span>` : ''}</span>`;
     }
-    return `<span class="msg-dice-result-pill${staticCls}" data-dice-slot="1"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على رقم:</span><strong class="dice-num-badge">${escapeHtml(face)} ${escapeHtml(dieNum)}</strong></span>`;
+    return `<span class="msg-dice-result-pill${staticCls}" data-dice-slot="1"><span class="dice-msg-verb">رمى النرد وحصل على:</span>${smallDieHtml}</span>`;
   }
 
   function resolveDiceRenderPlan(msg, diceInfo) {
@@ -6055,6 +6133,7 @@
       track.timerId = null;
     }
     const boundedDelay = Math.min(DICE_ANIM_MAX_MS, Math.max(16, plan.remainingMs));
+    showCenterDiceOverlay(plan.trackKey || String(msg?.id || msg?.client_msg_id || ''), boundedDelay);
     track.timerId = setTimeout(() => {
       if (track.timerId) {
         clearTimeout(track.timerId);
@@ -14066,6 +14145,12 @@
         <button type="button" id="plusImageBtn" class="plus-drop-item"><i class="fa-regular fa-image" style="color:#38bdf8;"></i> إرسال صورة من الجهاز</button>
         <button type="button" id="plusYoutubeBtn" class="plus-drop-item"><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> بحث ومشاركة يوتيوب</button>
         <button type="button" id="plusDiceRollBtn" class="plus-drop-item"><span class="plus-dice-ico" aria-hidden="true">🎲</span><span>رمي النرد</span><small id="plusDiceGoldenTag" class="plus-dice-golden hidden" title="الرقم الذهبي الحالي في الغرفة"></small><small id="plusDiceCooldownTag" class="plus-dice-cd hidden"></small></button>
+      </div>
+
+      <div id="diceCenterOverlay" class="dice-center-overlay hidden" aria-hidden="true">
+        <div class="dice-3d-scene">
+          <div class="dice-3d-cube">${buildDiceCenter3dFacesHtml()}</div>
+        </div>
       </div>
 
       <div id="chatYtSearchPopover" class="chat-yt-popover hidden">
