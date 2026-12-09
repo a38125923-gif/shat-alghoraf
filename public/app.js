@@ -660,6 +660,10 @@
     lastRankEntranceShownAt: 0,
     lastDiceRollAt: 0,
     diceCooldownTimer: null,
+    roomGoldenDice: {},
+    diceRollTracks: new Map(),
+    _diceCoinsFloor: null,
+    _suppressDiceAnimForBatch: false,
     quizBotState: { active: false, hintSent: false, enabledSetting: true },
     activeCustomizeTab: 'info',
     pendingAvatarDataUrl: undefined,
@@ -1069,6 +1073,49 @@
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + duration + 0.02);
+    } catch {
+      // ignore audio context block
+    }
+  }
+
+  function playDiceWinChime(dedupKey = '') {
+    const volLevel = readEffectiveSoundVolume();
+    if (volLevel <= 0) return;
+    if (dedupKey) {
+      const dk = `dice_win:${String(dedupKey)}`;
+      const nowMs = Date.now();
+      const prevTs = recentSoundDedupMap.get(dk) || 0;
+      if (nowMs - prevTs < 4000) return;
+      recentSoundDedupMap.set(dk, nowMs);
+    }
+    try {
+      const ctx = ensureSharedSoundContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const gainScalar = Math.min(1, Math.pow(volLevel / 10, 1.35));
+      const peak = Math.max(0.02, gainScalar * 0.18);
+      const notes = [
+        { freq: 523.25, start: 0.0, dur: 0.14, type: 'triangle' },
+        { freq: 659.25, start: 0.07, dur: 0.14, type: 'triangle' },
+        { freq: 783.99, start: 0.14, dur: 0.16, type: 'triangle' },
+        { freq: 1046.5, start: 0.22, dur: 0.34, type: 'sine' }
+      ];
+      notes.forEach((n) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = n.type;
+        osc.frequency.setValueAtTime(n.freq, now + n.start);
+        gain.gain.setValueAtTime(0.0001, now + n.start);
+        gain.gain.linearRampToValueAtTime(peak, now + n.start + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + n.start);
+        osc.stop(now + n.start + n.dur + 0.02);
+      });
     } catch {
       // ignore audio context block
     }
@@ -5703,6 +5750,340 @@
     return `<div class="msg-reactions-bar">${pills.join('')}</div>`;
   }
 
+  const DICE_COOLDOWN_MS = 5000;
+  const DICE_ANIM_MAX_MS = 1000;
+  const DICE_STALE_MS = 2000;
+  const DICE_FACE_CHARS = { '1': '⚀', '2': '⚁', '3': '⚂', '4': '⚃', '5': '⚄', '6': '⚅' };
+  let roomGoldenDiceUnsub = null;
+  let roomGoldenDiceBoundRoomId = '';
+
+  function safeDiceRoomDocId(roomId) {
+    const clean = String(roomId || 'general').replace(/[^a-zA-Z0-9:_-]/g, '_') || 'general';
+    return `dice_room_${clean}`;
+  }
+
+  function randomDiceFace(excludeNum = 0) {
+    const ex = Number(excludeNum) || 0;
+    const pool = [1, 2, 3, 4, 5, 6].filter((n) => n !== ex);
+    return pool[Math.floor(Math.random() * pool.length)] || 1;
+  }
+
+  function clearAllDiceTimers() {
+    if (state.diceRollTracks instanceof Map) {
+      for (const track of state.diceRollTracks.values()) {
+        if (track && track.timerId) {
+          clearTimeout(track.timerId);
+          track.timerId = null;
+        }
+      }
+      state.diceRollTracks.clear();
+    }
+  }
+
+  function pruneDiceRollTracks() {
+    if (!(state.diceRollTracks instanceof Map) || state.diceRollTracks.size <= 100) return;
+    const now = Date.now();
+    for (const [k, track] of state.diceRollTracks.entries()) {
+      if (!track || (!track.timerId && now - (track.rollEndAt || 0) > 15000)) {
+        state.diceRollTracks.delete(k);
+      }
+    }
+  }
+
+  function syncPlusDiceGoldenUi() {
+    const tag = $('plusDiceGoldenTag');
+    if (!tag) return;
+    const roomId = state.currentRoom?.id || '';
+    const golden = Number(state.roomGoldenDice?.[roomId] || 0);
+    if (golden >= 1 && golden <= 6) {
+      tag.textContent = `الذهبي: ${DICE_FACE_CHARS[String(golden)] || ''} ${golden}`;
+      tag.classList.remove('hidden');
+    } else {
+      tag.textContent = '';
+      tag.classList.add('hidden');
+    }
+  }
+
+  function detachRoomGoldenDiceListener() {
+    if (typeof roomGoldenDiceUnsub === 'function') {
+      try {
+        roomGoldenDiceUnsub();
+      } catch {
+        // ignore
+      }
+    }
+    roomGoldenDiceUnsub = null;
+    roomGoldenDiceBoundRoomId = '';
+  }
+
+  async function ensureRoomGoldenDiceNumber(roomId) {
+    const rid = String(roomId || state.currentRoom?.id || '').trim();
+    if (!rid) return randomDiceFace();
+    const cached = Number(state.roomGoldenDice?.[rid] || 0);
+    try {
+      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+        const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+        if (sdk?.db && sdk?.mods?.fsMod) {
+          const { doc, getDoc, setDoc, runTransaction } = sdk.mods.fsMod;
+          const ref = doc(sdk.db, 'site_settings', safeDiceRoomDocId(rid));
+          const snap = await getDoc(ref);
+          const existing = Number(snap.exists() ? snap.data()?.goldenNumber : 0);
+          if (existing >= 1 && existing <= 6) {
+            state.roomGoldenDice[rid] = existing;
+            syncPlusDiceGoldenUi();
+            return existing;
+          }
+          const initialGolden = randomDiceFace();
+          if (typeof runTransaction === 'function') {
+            const committed = await runTransaction(sdk.db, async (tx) => {
+              const curSnap = await tx.get(ref);
+              const curNum = Number(curSnap.exists() ? curSnap.data()?.goldenNumber : 0);
+              if (curNum >= 1 && curNum <= 6) return curNum;
+              tx.set(ref, {
+                roomId: rid,
+                goldenNumber: initialGolden,
+                updatedAt: Date.now()
+              }, { merge: true });
+              return initialGolden;
+            });
+            state.roomGoldenDice[rid] = committed;
+            syncPlusDiceGoldenUi();
+            return committed;
+          }
+          await setDoc(ref, {
+            roomId: rid,
+            goldenNumber: initialGolden,
+            updatedAt: Date.now()
+          }, { merge: true });
+          state.roomGoldenDice[rid] = initialGolden;
+          syncPlusDiceGoldenUi();
+          return initialGolden;
+        }
+      }
+    } catch {
+      // fallback below
+    }
+    const fallbackNum = (cached >= 1 && cached <= 6) ? cached : randomDiceFace();
+    state.roomGoldenDice[rid] = fallbackNum;
+    syncPlusDiceGoldenUi();
+    return fallbackNum;
+  }
+
+  async function attachRoomGoldenDiceListener(roomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid || !state.token || !state.user) return;
+    if (roomGoldenDiceBoundRoomId === rid && roomGoldenDiceUnsub) return;
+    detachRoomGoldenDiceListener();
+    roomGoldenDiceBoundRoomId = rid;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token || state.currentRoom?.id !== rid) return;
+      const { doc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', safeDiceRoomDocId(rid));
+      ensureRoomGoldenDiceNumber(rid).catch(() => {});
+      roomGoldenDiceUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token || state.currentRoom?.id !== rid) return;
+        const n = Number(snap.exists() ? snap.data()?.goldenNumber : 0);
+        if (n >= 1 && n <= 6) {
+          state.roomGoldenDice[rid] = n;
+          syncPlusDiceGoldenUi();
+        }
+      }, () => {});
+    } catch {
+      // ignore listener errors
+    }
+  }
+
+  async function attemptDiceWinFirebaseClaim(roomId, rolled, userObj) {
+    const rid = String(roomId || state.currentRoom?.id || '').trim();
+    if (!rid || !userObj || userObj.isGuest || !userObj.userId) {
+      return { won: false };
+    }
+    const nextGoldenCandidate = randomDiceFace(rolled);
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+        return { won: false };
+      }
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return { won: false };
+      const { doc, runTransaction, getDoc, setDoc } = sdk.mods.fsMod;
+      const diceRef = doc(sdk.db, 'site_settings', safeDiceRoomDocId(rid));
+      const userRef = doc(sdk.db, 'users', String(userObj.userId));
+
+      if (typeof runTransaction === 'function') {
+        return await runTransaction(sdk.db, async (tx) => {
+          const diceSnap = await tx.get(diceRef);
+          const userSnap = await tx.get(userRef);
+          const liveGolden = Number(diceSnap.exists() ? diceSnap.data()?.goldenNumber : 0);
+          if (liveGolden !== rolled) {
+            return {
+              won: false,
+              currentGolden: (liveGolden >= 1 && liveGolden <= 6) ? liveGolden : Number(state.roomGoldenDice?.[rid] || 0)
+            };
+          }
+          const prevCoins = userSnap.exists()
+            ? (Number(userSnap.data()?.coins) || 0)
+            : (Number(userObj.coins) || 0);
+          const nextCoins = prevCoins + 5;
+          tx.set(userRef, { coins: nextCoins }, { merge: true });
+          tx.set(diceRef, {
+            roomId: rid,
+            goldenNumber: nextGoldenCandidate,
+            lastWinnerKey: String(userObj.key || ''),
+            lastWinnerName: String(userObj.name || ''),
+            lastWinningRoll: rolled,
+            updatedAt: Date.now()
+          }, { merge: true });
+          return { won: true, nextGolden: nextGoldenCandidate, prevCoins, nextCoins };
+        });
+      }
+
+      const [diceSnap, userSnap] = await Promise.all([getDoc(diceRef), getDoc(userRef)]);
+      const liveGolden = Number(diceSnap.exists() ? diceSnap.data()?.goldenNumber : 0);
+      if (liveGolden !== rolled) {
+        return { won: false, currentGolden: liveGolden };
+      }
+      const prevCoins = userSnap.exists()
+        ? (Number(userSnap.data()?.coins) || 0)
+        : (Number(userObj.coins) || 0);
+      const nextCoins = prevCoins + 5;
+      await Promise.all([
+        setDoc(userRef, { coins: nextCoins }, { merge: true }),
+        setDoc(diceRef, {
+          roomId: rid,
+          goldenNumber: nextGoldenCandidate,
+          lastWinnerKey: String(userObj.key || ''),
+          lastWinnerName: String(userObj.name || ''),
+          lastWinningRoll: rolled,
+          updatedAt: Date.now()
+        }, { merge: true })
+      ]);
+      return { won: true, nextGolden: nextGoldenCandidate, prevCoins, nextCoins };
+    } catch {
+      return { won: false };
+    }
+  }
+
+  function parseDiceMessageContent(rawContent) {
+    const txt = String(rawContent || '').trim();
+    const winMatch = txt.match(
+      /^🎲🏆\s*رمى النرد وحصل على الرقم:\s*\[([1-6])\]\s*•\s*فاز بـ\s*5\s*روبي(?:\s*🎉)?\s*•\s*الذهبي الجديد:\s*\[([1-6])\]$/
+    );
+    if (winMatch) {
+      return {
+        dieNum: winMatch[1],
+        isWin: true,
+        prizeCoins: 5,
+        nextGolden: winMatch[2]
+      };
+    }
+    const stdMatch = txt.match(/^🎲\s*رمى النرد وحصل على الرقم:\s*\[([1-6])\]$/);
+    if (stdMatch) {
+      return {
+        dieNum: stdMatch[1],
+        isWin: false,
+        prizeCoins: 0,
+        nextGolden: ''
+      };
+    }
+    return null;
+  }
+
+  function buildDiceRollingHtml() {
+    return `<span class="msg-dice-rolling-pill" data-dice-slot="1"><span class="dice-rolling-cube" aria-hidden="true">🎲</span><span class="dice-rolling-text">يرمي النرد...</span></span>`;
+  }
+
+  function buildDiceRevealedHtml(info, { isStatic = true } = {}) {
+    const dieNum = String(info?.dieNum || '1');
+    const face = DICE_FACE_CHARS[dieNum] || '🎲';
+    const staticCls = isStatic ? ' is-static' : ' is-just-revealed';
+    if (info?.isWin) {
+      const nextGolden = String(info.nextGolden || '');
+      const nextFace = DICE_FACE_CHARS[nextGolden] || '✨';
+      return `<span class="msg-dice-result-pill is-win${staticCls}" data-dice-slot="1"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على رقم:</span><strong class="dice-num-badge is-gold">${escapeHtml(face)} ${escapeHtml(dieNum)}</strong><span class="msg-dice-win-badge">فاز بـ 5 روبي 🎉</span>${nextGolden ? `<span class="msg-dice-new-golden-pill">الرقم الذهبي الجديد: <strong>${escapeHtml(nextFace)} ${escapeHtml(nextGolden)}</strong></span>` : ''}</span>`;
+    }
+    return `<span class="msg-dice-result-pill${staticCls}" data-dice-slot="1"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على رقم:</span><strong class="dice-num-badge">${escapeHtml(face)} ${escapeHtml(dieNum)}</strong></span>`;
+  }
+
+  function resolveDiceRenderPlan(msg, diceInfo) {
+    if (!diceInfo) return null;
+    const nowMs = Date.now();
+    const trackKey = String(msg?.client_msg_id || (msg?.id ? `id:${msg.id}` : '')).trim();
+    const existingTrack = trackKey && state.diceRollTracks instanceof Map
+      ? state.diceRollTracks.get(trackKey)
+      : null;
+
+    if (state._suppressDiceAnimForBatch && !existingTrack) {
+      return { info: diceInfo, revealed: true, isStatic: true, remainingMs: 0, trackKey, track: null };
+    }
+
+    const createdAtMs = Number(msg?.created_at_ms) || 0;
+    const rawAgeMs = createdAtMs > 0 ? (nowMs - createdAtMs) : 0;
+    if (!existingTrack && createdAtMs > 0 && rawAgeMs > DICE_STALE_MS) {
+      return { info: diceInfo, revealed: true, isStatic: true, remainingMs: 0, trackKey, track: null };
+    }
+
+    let track = existingTrack;
+    if (!track) {
+      const initialRem = createdAtMs > 0 && rawAgeMs >= 0
+        ? Math.min(DICE_ANIM_MAX_MS, Math.max(0, DICE_ANIM_MAX_MS - rawAgeMs))
+        : DICE_ANIM_MAX_MS;
+      track = {
+        rollEndAt: nowMs + initialRem,
+        timerId: null,
+        soundPlayed: false
+      };
+      if (trackKey && state.diceRollTracks instanceof Map) {
+        state.diceRollTracks.set(trackKey, track);
+        pruneDiceRollTracks();
+      }
+    }
+
+    const remainingMs = Math.min(DICE_ANIM_MAX_MS, Math.max(0, track.rollEndAt - nowMs));
+    if (remainingMs <= 0) {
+      return { info: diceInfo, revealed: true, isStatic: !existingTrack, remainingMs: 0, trackKey, track };
+    }
+    return { info: diceInfo, revealed: false, isStatic: false, remainingMs, trackKey, track };
+  }
+
+  function scheduleDiceRowReveal(row, plan, msg) {
+    if (!row || !plan || plan.revealed || !plan.track || plan.remainingMs <= 0) return;
+    const track = plan.track;
+    if (track.timerId) {
+      clearTimeout(track.timerId);
+      track.timerId = null;
+    }
+    const boundedDelay = Math.min(DICE_ANIM_MAX_MS, Math.max(16, plan.remainingMs));
+    track.timerId = setTimeout(() => {
+      if (track.timerId) {
+        clearTimeout(track.timerId);
+        track.timerId = null;
+      }
+      if (!row.isConnected) return;
+      const slot = row.querySelector('[data-dice-slot="1"]');
+      if (slot) {
+        slot.outerHTML = buildDiceRevealedHtml(plan.info, { isStatic: false });
+      }
+      if (plan.info.isWin) {
+        row.querySelector('.msg-name-trigger')?.classList.add('dice-winner-name-gold');
+        const nextGolden = Number(plan.info.nextGolden || 0);
+        if (nextGolden >= 1 && nextGolden <= 6 && state.currentRoom?.id) {
+          state.roomGoldenDice[state.currentRoom.id] = nextGolden;
+          syncPlusDiceGoldenUi();
+        }
+        if (!track.soundPlayed) {
+          track.soundPlayed = true;
+          playDiceWinChime(plan.trackKey || String(msg?.id || msg?.client_msg_id || ''));
+        }
+        if (state.user && msg?.sender_key === state.user.key && !state.user.isGuest) {
+          renderUserIdentity();
+          showToast('🏆 مبروك! طابقت الرقم الذهبي وفزت بـ 5 روبي 💎');
+        }
+      }
+    }, boundedDelay);
+  }
+
   function createMessageRowElement(msg) {
     const row = document.createElement('div');
     const isQuizBotMsg = msg.sender_key === 'system:quizbot';
@@ -5919,13 +6300,12 @@
       const bgCss = (isRegularMsg && customMsgBg)
         ? `background-color:${escapeHtml(customMsgBg)};padding:2px 7px;border-radius:7px;`
         : '';
-      const diceMatch = isRegularMsg
-        ? String(msg.content || '').trim().match(/^🎲\s*رمى النرد وحصل على الرقم:\s*\[([1-6])\]$/)
-        : null;
-      if (diceMatch) {
-        const dieNum = diceMatch[1];
-        const diceFaces = { '1': '⚀', '2': '⚁', '3': '⚂', '4': '⚃', '5': '⚄', '6': '⚅' };
-        inlineTextHtml = `<span class="msg-dice-result-pill"><span class="dice-roll-glyph" aria-hidden="true">🎲</span><span>رمى النرد وحصل على الرقم:</span><strong class="dice-num-badge">${escapeHtml(diceFaces[dieNum] || '🎲')} ${escapeHtml(dieNum)}</strong></span>`;
+      const diceInfo = isRegularMsg ? parseDiceMessageContent(msg.content) : null;
+      var diceRenderPlan = diceInfo ? resolveDiceRenderPlan(msg, diceInfo) : null;
+      if (diceRenderPlan) {
+        inlineTextHtml = diceRenderPlan.revealed
+          ? buildDiceRevealedHtml(diceRenderPlan.info, { isStatic: diceRenderPlan.isStatic })
+          : buildDiceRollingHtml();
       } else {
         inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}${bgCss}${glowCss}font-size:${msgFontSize}px;${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
       }
@@ -6008,6 +6388,9 @@
       </div>
     `;
 
+    const diceWinnerNameCls = (typeof diceRenderPlan !== 'undefined' && diceRenderPlan?.revealed && diceRenderPlan.info?.isWin)
+      ? ' dice-winner-name-gold'
+      : '';
     row.innerHTML = `
       ${useOwnerPortal ? '<span class="owner-portal-edge-dots" aria-hidden="true"></span>' : ''}
       <div class="msg-avatar-trigger" style="cursor:pointer" title="عرض البطاقة">${formatAvatarHTML(msg, '')}</div>
@@ -6016,7 +6399,7 @@
         <div class="msg-head-line">
           <div class="msg-inline-main">
             ${roleBadgeHTML(msg.sender_role, true)}
-            <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(displayMsgForIdentity, { surface: rowIsDarkSurface ? 'dark' : 'light' })}</span>
+            <span class="msg-name-trigger${diceWinnerNameCls}" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(displayMsgForIdentity, { surface: rowIsDarkSurface ? 'dark' : 'light' })}</span>
             ${inlineTextHtml}
           </div>
           <div class="msg-time-actions">
@@ -6050,6 +6433,10 @@
         ${clickBarHtml}
       </div>
     `;
+
+    if (typeof diceRenderPlan !== 'undefined' && diceRenderPlan && !diceRenderPlan.revealed) {
+      scheduleDiceRowReveal(row, diceRenderPlan, msg);
+    }
 
     const openTarget = () => openQuickUserModal(targetObj);
     row.querySelector('.msg-avatar-trigger').addEventListener('click', (e) => {
@@ -6397,8 +6784,13 @@
         state.olderHistoryLoadedCount = (state.olderHistoryLoadedCount || 0) + olderUnique.length;
 
         const frag = document.createDocumentFragment();
-        for (const m of olderUnique) {
-          frag.appendChild(createMessageRowElement(m));
+        state._suppressDiceAnimForBatch = true;
+        try {
+          for (const m of olderUnique) {
+            frag.appendChild(createMessageRowElement(m));
+          }
+        } finally {
+          state._suppressDiceAnimForBatch = false;
         }
         feed.prepend(frag);
       }
@@ -7064,7 +7456,17 @@
       const savedMsg = res?.message || res?.msg;
       if (savedMsg) appendOrReconcileMessage(savedMsg);
       if (res?.user && state.user) {
-        state.user = { ...state.user, ...res.user };
+        const mergedUser = { ...state.user, ...res.user };
+        const floor = state._diceCoinsFloor;
+        if (floor && Date.now() < floor.expiresAt) {
+          const srvCoins = Number(mergedUser.coins) || 0;
+          if (srvCoins >= floor.minCoins || srvCoins !== floor.prevCoins) {
+            state._diceCoinsFloor = null;
+          } else {
+            mergedUser.coins = floor.minCoins;
+          }
+        }
+        state.user = mergedUser;
         if (state.token) persistSessionState(state.user, state.token);
       }
       if (res?.autoMuted) {
@@ -12106,6 +12508,7 @@
       }
       if (state.messages.length > 500) state.messages = state.messages.slice(-500);
     } else {
+      clearAllDiceTimers();
       resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
       drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
       drawerOnlineSearchQuery = '';
@@ -12127,9 +12530,15 @@
     if (data.activeMute !== undefined) updateMutedStateUI(data.activeMute || null);
     renderTypingAvatarsBar();
     localStorage.setItem(ROOM_KEY, data.room.id);
+    attachRoomGoldenDiceListener(data.room.id);
     renderRoomBanner();
     renderMics();
-    renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
+    state._suppressDiceAnimForBatch = !isSameRoomResume;
+    try {
+      renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
+    } finally {
+      state._suppressDiceAnimForBatch = false;
+    }
     renderRoomUsers();
     renderUserIdentity();
     syncChatComposerLockState();
@@ -12388,7 +12797,17 @@
           if (!patch) return;
           const sigOfUser = (u) => !u ? '' : `${u.key}|${u.name}|${u.role}|${u.avatarUrl}|${u.avatarFrame}|${u.nameplateStyle}|${u.nameColor}|${u.nameStyleMode}|${u.nameBgColor}|${u.nameWings}|${u.nameShine}|${u.nameNeonColor}|${u.coins}|${u.activityPoints}|${Boolean(u.isFrozen)}|${Boolean(u.isStealth || u.isHidden)}`;
           const prevSig = sigOfUser(state.user);
-          state.user = state.user ? { ...state.user, ...patch } : patch;
+          const nextUser = state.user ? { ...state.user, ...patch } : { ...patch };
+          const floor = state._diceCoinsFloor;
+          if (floor && Date.now() < floor.expiresAt && patch.coins !== undefined) {
+            const srvCoins = Number(nextUser.coins) || 0;
+            if (srvCoins >= floor.minCoins || srvCoins !== floor.prevCoins) {
+              state._diceCoinsFloor = null;
+            } else {
+              nextUser.coins = floor.minCoins;
+            }
+          }
+          state.user = nextUser;
           const nextSig = sigOfUser(state.user);
           patchUserInLists(state.user);
           window.AsilRealtime?.updateUser(state.user);
@@ -12452,9 +12871,15 @@
             if (changed) state.messages = keep;
           }
           const incomingNew = msgs.filter((m) => !prevIds.has(String(m.id)));
-          for (const m of incomingNew) {
-            appendOrReconcileMessage(m);
-            handleIncomingRoomMessageEffects(m, prevIds.size > 0);
+          const isInitialBacklog = prevIds.size === 0 && incomingNew.length > 0;
+          state._suppressDiceAnimForBatch = isInitialBacklog;
+          try {
+            for (const m of incomingNew) {
+              appendOrReconcileMessage(m);
+              handleIncomingRoomMessageEffects(m, prevIds.size > 0);
+            }
+          } finally {
+            state._suppressDiceAnimForBatch = false;
           }
           if (incomingNew.length || changed) syncLocalMirror();
         },
@@ -13264,6 +13689,9 @@
   function teardownChatAppShell() {
     chatShellBound = false;
     detachWallPostsFirestoreListener();
+    detachRoomGoldenDiceListener();
+    clearAllDiceTimers();
+    state._diceCoinsFloor = null;
     if (state.diceCooldownTimer) {
       clearInterval(state.diceCooldownTimer);
       state.diceCooldownTimer = null;
@@ -13637,7 +14065,7 @@
       <div id="chatPlusPopover" class="plus-dropdown hidden">
         <button type="button" id="plusImageBtn" class="plus-drop-item"><i class="fa-regular fa-image" style="color:#38bdf8;"></i> إرسال صورة من الجهاز</button>
         <button type="button" id="plusYoutubeBtn" class="plus-drop-item"><i class="fa-brands fa-youtube" style="color:#ef4444;"></i> بحث ومشاركة يوتيوب</button>
-        <button type="button" id="plusDiceRollBtn" class="plus-drop-item"><span class="plus-dice-ico" aria-hidden="true">🎲</span><span>رمي النرد</span><small id="plusDiceCooldownTag" class="plus-dice-cd hidden"></small></button>
+        <button type="button" id="plusDiceRollBtn" class="plus-drop-item"><span class="plus-dice-ico" aria-hidden="true">🎲</span><span>رمي النرد</span><small id="plusDiceGoldenTag" class="plus-dice-golden hidden" title="الرقم الذهبي الحالي في الغرفة"></small><small id="plusDiceCooldownTag" class="plus-dice-cd hidden"></small></button>
       </div>
 
       <div id="chatYtSearchPopover" class="chat-yt-popover hidden">
@@ -14886,7 +15314,7 @@
       const tag = $('plusDiceCooldownTag');
       if (!btn || !tag) return;
       const elapsed = Date.now() - (state.lastDiceRollAt || 0);
-      const remMs = 3000 - elapsed;
+      const remMs = DICE_COOLDOWN_MS - elapsed;
       if (remMs > 0) {
         const remSec = Math.ceil(remMs / 1000);
         btn.classList.add('is-cooldown');
@@ -14910,7 +15338,11 @@
       const willOpen = pop.classList.contains('hidden');
       $('emojiPopover')?.classList.add('hidden');
       closeChatYoutubePopover();
-      if (willOpen) syncDiceButtonCooldownUi();
+      if (willOpen) {
+        syncDiceButtonCooldownUi();
+        syncPlusDiceGoldenUi();
+        if (state.currentRoom?.id) ensureRoomGoldenDiceNumber(state.currentRoom.id).catch(() => {});
+      }
       pop.classList.toggle('hidden', !willOpen);
       $('chatPlusMenuBtn')?.classList.toggle('is-open', willOpen);
       $('chatPlusMenuBtn')?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
@@ -14938,19 +15370,46 @@
     $('plusDiceRollBtn')?.addEventListener('click', async (e) => {
       e.stopPropagation();
       const elapsed = Date.now() - (state.lastDiceRollAt || 0);
-      if (elapsed < 3000) {
-        const remSec = Math.ceil((3000 - elapsed) / 1000);
+      if (elapsed < DICE_COOLDOWN_MS) {
+        const remSec = Math.ceil((DICE_COOLDOWN_MS - elapsed) / 1000);
         syncDiceButtonCooldownUi();
         showToast(`⏳ انتظر ${remSec} ثوانٍ قبل رمي النرد مرة أخرى.`, true);
         return;
       }
+      const roomId = state.currentRoom?.id;
+      if (!roomId || !state.user) return;
       state.lastDiceRollAt = Date.now();
       syncDiceButtonCooldownUi();
       if (state.diceCooldownTimer) clearInterval(state.diceCooldownTimer);
       state.diceCooldownTimer = setInterval(syncDiceButtonCooldownUi, 350);
       closeChatPlusMenu();
+
+      const goldenNumber = await ensureRoomGoldenDiceNumber(roomId);
       const rolled = Math.floor(Math.random() * 6) + 1;
-      await dispatchRoomTextMessage(`🎲 رمى النرد وحصل على الرقم: [${rolled}]`, { fromComposer: false });
+      const isRegisteredMember = Boolean(state.user && !state.user.isGuest && state.user.userId);
+      let winClaim = null;
+      if (isRegisteredMember && rolled === goldenNumber) {
+        winClaim = await attemptDiceWinFirebaseClaim(roomId, rolled, state.user);
+        if (winClaim?.won) {
+          state.roomGoldenDice[roomId] = winClaim.nextGolden;
+          syncPlusDiceGoldenUi();
+          state._diceCoinsFloor = {
+            prevCoins: winClaim.prevCoins,
+            minCoins: winClaim.nextCoins,
+            expiresAt: Date.now() + 9000
+          };
+          state.user = { ...state.user, coins: winClaim.nextCoins };
+          if (state.token) persistSessionState(state.user, state.token);
+        } else if (winClaim?.currentGolden >= 1 && winClaim.currentGolden <= 6) {
+          state.roomGoldenDice[roomId] = winClaim.currentGolden;
+          syncPlusDiceGoldenUi();
+        }
+      }
+
+      const msgText = winClaim?.won
+        ? `🎲🏆 رمى النرد وحصل على الرقم: [${rolled}] • فاز بـ 5 روبي 🎉 • الذهبي الجديد: [${winClaim.nextGolden}]`
+        : `🎲 رمى النرد وحصل على الرقم: [${rolled}]`;
+      await dispatchRoomTextMessage(msgText, { fromComposer: false });
     });
 
     $('chatYtSearchCloseBtn')?.addEventListener('click', closeChatYoutubePopover);
