@@ -123,7 +123,7 @@
   const DEFAULT_AVATAR_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect width="100" height="100" rx="50" fill="url(#g)"/><circle cx="50" cy="38" r="17" fill="#93c5fd"/><path d="M22 86c4-17 17-25 28-25s24 8 28 25" fill="#93c5fd"/></svg>'
   );
-  const DEFAULT_LOGO_SVG = '/assets/icon-192.png';
+  const DEFAULT_LOGO_SVG = '/icon-512.png';
   const DEFAULT_ROOM_SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2342"/><stop offset="100%" stop-color="#2563eb"/></linearGradient></defs><rect width="100" height="100" rx="20" fill="url(#rg)"/><path d="M24 34h52v32a6 6 0 0 1-6 6H42l-14 10V66h-4a6 6 0 0 1-6-6V40a6 6 0 0 1 6-6z" fill="#f8fafc" opacity="0.92"/><circle cx="39" cy="50" r="4" fill="#1d4ed8"/><circle cx="50" cy="50" r="4" fill="#1d4ed8"/><circle cx="61" cy="50" r="4" fill="#1d4ed8"/></svg>'
   );
@@ -3450,12 +3450,17 @@
     }
     if ($('drawerSiteTitle')) $('drawerSiteTitle').textContent = s.site_name || 'القائمة الرئيسية';
     const siteLogoBust = getSettingsMediaBustToken(s);
-    if (s.site_logo && $('authSiteLogo')) {
-      $('authSiteLogo').src = withSafeExternalCacheBust(s.site_logo, siteLogoBust);
-      $('authSiteLogo').classList.remove('hidden');
-    } else if ($('authSiteLogo')) {
-      $('authSiteLogo').src = DEFAULT_LOGO_SVG;
-      $('authSiteLogo').classList.add('hidden');
+    const authLogoEl = $('authSiteLogo');
+    if (authLogoEl) {
+      authLogoEl.alt = 'شعار شات العرب الأصيل';
+      authLogoEl.setAttribute('width', '150');
+      authLogoEl.setAttribute('height', '150');
+      if (s.site_logo) {
+        authLogoEl.src = withSafeExternalCacheBust(s.site_logo, siteLogoBust);
+      } else {
+        authLogoEl.src = '/api/app-icon.png?v=4';
+      }
+      authLogoEl.classList.remove('hidden');
     }
     if (Array.isArray(s.radio_stations) && s.radio_stations.length) {
       state.shopItems.radioStations = s.radio_stations;
