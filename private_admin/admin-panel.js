@@ -3193,15 +3193,14 @@
             ${canPub ? `
               <div class="news-composer">
                 <strong>📰 نشر خبر جديد</strong>
-                <input type="text" id="admNewsTitle" placeholder="عنوان الخبر" />
-                <textarea id="admNewsContent" rows="2" placeholder="تفاصيل الخبر..."></textarea>
+                <textarea id="admNewsContent" rows="2" placeholder="اكتب نص الخبر هنا..."></textarea>
                 <div class="inline-row">
                   <input type="file" id="admNewsFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" />
                   <button type="button" id="admNewsPublishBtn" class="btn-primary btn-sm">🚀 نشر</button>
                 </div>
                 <div class="news-feed-list" style="margin-top:6px;">
                   ${(ov.news || []).map((n) => `
-                    <div class="admin-list-card"><div><strong>${escapeHtml(n.title)}</strong><div class="muted">${escapeHtml((n.content || '').slice(0, 80))}</div></div><button type="button" class="btn-danger btn-xs adm-del-news-btn" data-nid="${n.id}">حذف</button></div>
+                    <div class="admin-list-card"><div><strong>${escapeHtml(n.title || (n.content || '').slice(0, 48) || 'خبر')}</strong>${n.title ? `<div class="muted">${escapeHtml((n.content || '').slice(0, 80))}</div>` : ''}</div><button type="button" class="btn-danger btn-xs adm-del-news-btn" data-nid="${n.id}">حذف</button></div>
                   `).join('') || '<div class="muted">لا توجد أخبار.</div>'}
                 </div>
               </div>
@@ -3830,7 +3829,7 @@
             const up = await api('/api/upload/news', { method: 'POST', body: fd });
             imageUrl = up.url;
           }
-          await api('/api/news', { method: 'POST', body: { title: $('admNewsTitle').value, content: $('admNewsContent').value, imageUrl } });
+          await api('/api/news', { method: 'POST', body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
           if ($('admNewsFile')) $('admNewsFile').value = '';
           showToast('تم نشر الخبر!');
           refreshPanel('members_control', null, 'appearance');

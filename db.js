@@ -6711,8 +6711,8 @@ function isTargetBanned(input) {
 function addNewsPost({ title, content, imageUrl, authorKey, authorName, authorRole }) {
   const cleanTitle = sanitizePlainText(title || '', 120);
   const cleanContent = sanitizePlainText(content || '', 2000);
-  if (cleanTitle.length < 2 || cleanContent.length < 2) {
-    return { error: 'يرجى كتابة عنوان ومحتوى الخبر.' };
+  if (cleanContent.length < 2) {
+    return { error: 'يرجى كتابة نص الخبر.' };
   }
   const id = nextSeq('news');
   const post = {

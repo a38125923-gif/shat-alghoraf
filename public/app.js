@@ -713,7 +713,7 @@
     recordedChunks: [],
     isRecordingAudio: false,
     typingTimeout: null,
-    micsCollapsed: false,
+    micsCollapsed: true,
     olderHistoryLoading: false,
     olderHistoryHasMore: false,
     olderHistoryLoadedCount: 0,
@@ -722,7 +722,6 @@
     deepLinkHandled: false,
     activeSlideDrawer: null,
     activeSlidePmTarget: null,
-    roomKingKey: null,
     activeOwnerSubTab: 'surveillance',
     ownerSuite: null,
     deferredInstallPrompt: earlyDeferredInstallPrompt,
@@ -1774,6 +1773,122 @@
     $('authBackToChatBtn')?.classList.toggle('hidden', !state.guestRegisterReturnToChat);
   }
 
+  function showGuestRegError(msg) {
+    const el = $('guestRegError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
+  function openGuestPermanentRegModal() {
+    if (!state.token || !state.user || !state.user.isGuest) return;
+    if (!ensureChatAppShellMounted()) return;
+    $('profileDropdown')?.classList.add('hidden');
+    const nameInp = $('guestRegUsername');
+    const emailInp = $('guestRegEmail');
+    const passInp = $('guestRegPassword');
+    if (nameInp) nameInp.value = String(state.user.displayName || state.user.name || '').trim();
+    if (emailInp) emailInp.value = '';
+    if (passInp) passInp.value = '';
+    showGuestRegError('');
+    openModal('guestPermanentRegModal');
+  }
+
+  async function submitGuestPermanentReg(e) {
+    e.preventDefault();
+    if (!state.token || !state.user) return;
+    showGuestRegError('');
+    const username = String($('guestRegUsername')?.value || '').trim();
+    const email = String($('guestRegEmail')?.value || '').trim().toLowerCase();
+    const password = String($('guestRegPassword')?.value || '');
+    const invitedBy = String(localStorage.getItem(REF_KEY) || '').trim();
+
+    if (username.length < 2 || username.length > 24) {
+      showGuestRegError('اسم المستخدم يجب أن يكون بين 2 و 24 حرفاً.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showGuestRegError('يرجى إدخال بريد إلكتروني صالح.');
+      return;
+    }
+    if (password.length < 6) {
+      showGuestRegError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
+      return;
+    }
+    if (Number(state.settings?.allow_register ?? 1) === 0 && email !== 'a38125923@gmail.com') {
+      showGuestRegError('التسجيل الجديد مقفل حالياً من قبل صاحب الموقع.');
+      return;
+    }
+
+    const btn = $('guestRegSubmitBtn');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري تثبيت العضوية...';
+    }
+
+    const prevGuestToken = state.token;
+    const prevGuestKey = state.user?.key || '';
+    const prevRoomId = state.currentRoom?.id || 'general';
+
+    try {
+      let firebaseUid = '';
+      if (state._justCreatedGuestFb && state._justCreatedGuestFb.email === email && state._justCreatedGuestFb.uid) {
+        firebaseUid = state._justCreatedGuestFb.uid;
+      } else if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.registerWithEmailPassword) {
+        const fbRes = await window.AsilRealtime.registerWithEmailPassword(state.firebaseWebConfig, {
+          email,
+          password,
+          displayName: username
+        });
+        if (fbRes?.error) {
+          throw new Error(fbRes.error);
+        }
+        firebaseUid = String(fbRes?.firebaseUid || '').trim();
+        if (firebaseUid) {
+          state._justCreatedGuestFb = { email, uid: firebaseUid };
+        }
+      }
+
+      const res = await api('/api/register', {
+        method: 'POST',
+        body: { username, email, password, invitedBy, firebaseUid }
+      });
+      if (!res?.token || !res?.user) {
+        throw new Error('تعذر تسجيل العضوية الدائمة.');
+      }
+      state._justCreatedGuestFb = null;
+
+      // Immediately remove the temporary guest presence from server & Firestore before joining as registered member
+      if (prevGuestToken) {
+        await fetch('/api/chat/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${prevGuestToken}` }
+        }).catch(() => {});
+      }
+      if (prevGuestKey) {
+        state.roomUsers = (state.roomUsers || []).filter((u) => u && u.key !== prevGuestKey);
+        state.onlineUsers = (state.onlineUsers || []).filter((u) => u && u.key !== prevGuestKey);
+      }
+
+      closeModal('guestPermanentRegModal');
+      closeModal('customizeModal');
+      enterApp(res.user, res.token, {
+        freshLogin: false,
+        roomId: prevRoomId,
+        sessionId: res.sessionId
+      });
+      showToast('تم تسجيل عضويتك الدائمة وتثبيت حسابك في الغرفة بنجاح!');
+    } catch (err) {
+      showGuestRegError(err?.message || 'حدث خطأ أثناء تسجيل العضوية.');
+    } finally {
+      if (btn && document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml || '<i class="fa-solid fa-check-circle"></i> تسجيل وتثبيت العضوية';
+      }
+    }
+  }
+
   function getMiniPanelCapabilities(userObj = state.user) {
     if (!userObj || userObj.isGuest) {
       return {
@@ -1944,7 +2059,7 @@
         btn.innerHTML = '<i class="fa-solid fa-user-plus" style="color:#16a34a;"></i> تسجيل عضوية دائمة';
         btn.addEventListener('click', () => {
           closeMainDrawerLocal();
-          openAuthRegisterForGuest();
+          openGuestPermanentRegModal();
         });
         if (anchor && anchor.parentNode === drawerNav) drawerNav.insertBefore(btn, anchor);
         else drawerNav.appendChild(btn);
@@ -2945,12 +3060,9 @@
     const verifiedHtml = isExclusiveOwner
       ? '<i class="fa-solid fa-circle-check owner-verified-badge" title="مؤسس ومالك الشات الموثق"></i>'
       : '';
-    const kingHtml = uKey && state.roomKingKey && uKey === state.roomKingKey && role !== 'site_owner'
-      ? '<span class="room-king-badge" title="الأكثر تفاعلاً في الغرفة"><i class="fa-solid fa-crown"></i> ملك الغرفة</span>'
-      : '';
 
     const textClass = isExclusiveOwner ? 'name-anim-text owner-hologram-text' : 'name-anim-text';
-    return `<span class="${classes.join(' ')}" style="${styles.join(';')}">${leftWing}<span class="${textClass}">${name}</span>${rightWing}</span>${verifiedHtml}${kingHtml}`;
+    return `<span class="${classes.join(' ')}" style="${styles.join(';')}">${leftWing}<span class="${textClass}">${name}</span>${rightWing}</span>${verifiedHtml}`;
   }
 
   function findFrameCatalogEntry(frameId) {
@@ -3427,6 +3539,33 @@
     renderAdSlotHtml($('drawerAdsSlot'), drawerAds);
   }
 
+  function syncMicsCollapsedUi() {
+    const micsEnabled = Number(state.settings?.feat_mics ?? 1) !== 0;
+    const collapsed = !micsEnabled || Boolean(state.micsCollapsed);
+    $('micsCollapsibleWrap')?.classList.toggle('hidden', collapsed);
+    $('micsAndRoomStrip')?.classList.toggle('is-mics-collapsed', collapsed);
+    const subBtn = $('subbarMicsToggleBtn');
+    if (subBtn) {
+      subBtn.classList.toggle('hidden', !micsEnabled);
+      subBtn.classList.toggle('is-active', !collapsed);
+      subBtn.setAttribute('aria-expanded', String(!collapsed));
+    }
+    const divBtn = $('toggleMicsCollapseBtn');
+    if (divBtn) {
+      divBtn.classList.toggle('hidden', !micsEnabled);
+      divBtn.setAttribute('aria-expanded', String(!collapsed));
+      divBtn.innerHTML = collapsed
+        ? '<i class="fa-solid fa-chevron-down"></i>'
+        : '<i class="fa-solid fa-chevron-up"></i>';
+    }
+  }
+
+  function toggleMicsCollapse() {
+    state.micsCollapsed = !state.micsCollapsed;
+    syncMicsCollapsedUi();
+    syncMicWaveLoop();
+  }
+
   let lastSettingsVisualSig = '';
   function applySiteSettings(s, skipMirror = false) {
     if (!s) return;
@@ -3531,7 +3670,7 @@
     const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
     const canEvaluatePerms = !state.user || isOwnerSelf || state.user.isGuest || ranksReady;
 
-    $('micsCollapsibleWrap')?.classList.toggle('hidden', !micsEnabled || state.micsCollapsed);
+    syncMicsCollapsedUi();
     if (canEvaluatePerms) {
       const canPmUi = !state.user || isOwnerSelf || (pmEnabled && passesSettingRankThreshold('min_rank_pm') && hasPerm('pm'));
       const canMediaUi = !state.user || isOwnerSelf || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
@@ -3640,6 +3779,8 @@
     }
   }
 
+  const sessionShownBroadcastIds = new Set();
+
   function getSeenBroadcastIds() {
     try {
       const parsed = JSON.parse(localStorage.getItem(SEEN_BROADCASTS_KEY) || '[]');
@@ -3653,14 +3794,30 @@
     if (!id) return;
     try {
       const cur = getSeenBroadcastIds();
-      if (!cur.includes(id)) {
-        cur.push(id);
-        const trimmed = cur.slice(-60);
+      if (!cur.includes(String(id))) {
+        cur.push(String(id));
+        const trimmed = cur.slice(-80);
         localStorage.setItem(SEEN_BROADCASTS_KEY, JSON.stringify(trimmed));
       }
     } catch {
       // ignore storage failure
     }
+  }
+
+  function resolveBroadcastSenderAvatar(payload, byName) {
+    const direct = String(payload?.byAvatar || payload?.avatarUrl || '').trim();
+    if (direct) return direct;
+    const pool = [...(state.roomUsers || []), ...(state.onlineUsers || [])];
+    const match = pool.find((u) => {
+      if (!u) return false;
+      const nm = String(u.name || u.displayName || '').trim();
+      return (byName && nm === byName) || u.role === 'site_owner';
+    });
+    if (match?.avatarUrl) return String(match.avatarUrl).trim();
+    if (state.user && (state.user.name === byName || state.user.role === 'site_owner') && state.user.avatarUrl) {
+      return String(state.user.avatarUrl).trim();
+    }
+    return String(state.settings?.site_logo || '').trim();
   }
 
   function ensureGlobalBroadcastPopupMounted() {
@@ -3670,21 +3827,25 @@
     const host = document.createElement('div');
     host.innerHTML = `
       <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gbPopupTitle">
-        <div id="globalBroadcastPopupCard" class="broadcast-popup-card broadcast-style-gold_3d">
-          <div class="broadcast-popup-glow" aria-hidden="true"></div>
-          <div class="broadcast-popup-header">
-            <div class="broadcast-popup-badge"><i class="fa-solid fa-bullhorn"></i> إعلان إداري عاجل</div>
-            <button type="button" id="gbPopupCloseX" class="broadcast-popup-x" title="إغلاق" aria-label="إغلاق">✕</button>
+        <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card">
+          <div class="classic-bc-header">
+            <span class="classic-bc-hdr-icon" aria-hidden="true"><i class="fa-solid fa-users"></i></span>
+            <h2 id="gbPopupTitle" class="classic-bc-hdr-title">إعلان إداري للجميع</h2>
+            <span class="classic-bc-hdr-icon" aria-hidden="true">📢</span>
           </div>
-          <h2 id="gbPopupTitle" class="broadcast-popup-title">إعلان عام</h2>
-          <div id="gbPopupContent" class="broadcast-popup-content"></div>
-          <div class="broadcast-popup-meta">
-            <span id="gbPopupSender"><i class="fa-solid fa-crown"></i> الإدارة العليا</span>
-            <span id="gbPopupTime">الآن</span>
+          <div class="classic-bc-body">
+            <div class="classic-bc-avatar-box">
+              <img id="gbPopupAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" />
+              <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback"><i class="fa-solid fa-user-shield"></i></span>
+            </div>
+            <div class="classic-bc-text-col">
+              <div id="gbPopupSender" class="classic-bc-sender">الإدارة العليا</div>
+              <div id="gbPopupContent" class="classic-bc-content"></div>
+            </div>
           </div>
-          <button type="button" id="gbPopupCloseBtn" class="broadcast-popup-close-btn">
-            <i class="fa-solid fa-check"></i> إغلاق
-          </button>
+          <div class="classic-bc-footer">
+            <button type="button" id="gbPopupCloseBtn" class="classic-bc-close-btn">إغلاق</button>
+          </div>
         </div>
       </div>
     `.trim();
@@ -3703,7 +3864,7 @@
     if (!state.token || !state.user) return;
     if (!payload || !payload.content) return;
     const bcTs = Number(payload.ts || 0);
-    const bcId = String(payload.id || (bcTs > 0 ? `bc_${bcTs}_${String(payload.content).slice(0, 20)}` : ''));
+    const bcId = String(payload.id || (bcTs > 0 ? String(bcTs) : `bc_${String(payload.content).slice(0, 24)}`));
     if (!bcId) return;
 
     // Never show past broadcasts to visitors/users who enter the site after the broadcast was sent
@@ -3712,54 +3873,54 @@
       return;
     }
 
-    // Never repeat a broadcast already shown/dismissed in this browser
-    if (getSeenBroadcastIds().includes(bcId)) {
+    // Never repeat a broadcast already dismissed in localStorage or already shown in this session
+    if (getSeenBroadcastIds().includes(bcId) || sessionShownBroadcastIds.has(bcId)) {
       return;
     }
-
-    markBroadcastSeen(bcId);
-    state.dismissedBroadcastTs = bcTs || Date.now();
+    sessionShownBroadcastIds.add(bcId);
 
     const overlay = ensureGlobalBroadcastPopupMounted();
     const card = $('globalBroadcastPopupCard');
     const titleEl = $('gbPopupTitle');
     const contentEl = $('gbPopupContent');
     const senderEl = $('gbPopupSender');
-    const timeEl = $('gbPopupTime');
+    const avatarImg = $('gbPopupAvatarImg');
+    const avatarFallback = $('gbPopupAvatarFallback');
     if (!overlay || !card || !contentEl) {
       return;
     }
 
-    const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
-    const cardStyle = allowedStyles.has(String(payload.cardStyle || '')) ? String(payload.cardStyle) : 'gold_3d';
-    const textColor = /^#[0-9a-fA-F]{3,8}$/.test(String(payload.textColor || '')) ? String(payload.textColor) : '#fef3c7';
-    const ff = resolveFontFamilyCss(payload.fontFamily || 'Cairo');
-    const title = String(payload.title || '📢 إعلان إداري عاجل').trim();
     const content = String(payload.content || '').trim();
     const byName = String(payload.byName || 'الإدارة العليا').trim();
+    const avatarUrl = resolveBroadcastSenderAvatar(payload, byName);
 
-    card.className = `broadcast-popup-card broadcast-style-${cardStyle}`;
-    card.style.fontFamily = ff;
-    if (titleEl) titleEl.textContent = title;
+    card.className = 'broadcast-popup-card classic-admin-bc-card';
+    if (titleEl) titleEl.textContent = 'إعلان إداري للجميع';
+    if (senderEl) senderEl.textContent = byName;
     contentEl.textContent = content;
-    contentEl.style.color = textColor;
-    if (senderEl) senderEl.innerHTML = `<i class="fa-solid fa-crown"></i> ${escapeHtml(byName)}`;
-    if (timeEl) {
-      try {
-        timeEl.textContent = new Date(bcTs || Date.now()).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-      } catch {
-        timeEl.textContent = 'الآن';
+
+    if (avatarImg && avatarFallback) {
+      if (avatarUrl) {
+        avatarImg.src = avatarUrl;
+        avatarImg.classList.remove('hidden');
+        avatarFallback.classList.add('hidden');
+      } else {
+        avatarImg.classList.add('hidden');
+        avatarFallback.textContent = byName.charAt(0) || 'إ';
+        avatarFallback.classList.remove('hidden');
       }
     }
 
-    // Hide legacy thin bar so only the luxury centered golden popup is shown
     $('urgentBroadcastBar')?.classList.add('hidden');
     overlay.classList.remove('hidden');
     playNotificationChime('admin_notice', { dedupKey: `admin_bc:${bcId}` });
 
-    const closePopup = () => hideGlobalBroadcastPopup();
+    const closePopup = () => {
+      markBroadcastSeen(bcId);
+      state.dismissedBroadcastTs = bcTs || Date.now();
+      hideGlobalBroadcastPopup();
+    };
     if ($('gbPopupCloseBtn')) $('gbPopupCloseBtn').onclick = closePopup;
-    if ($('gbPopupCloseX')) $('gbPopupCloseX').onclick = closePopup;
     overlay.onclick = (e) => {
       if (e.target === overlay) closePopup();
     };
@@ -6243,6 +6404,9 @@
     const effFontStyle = isRegularMsg
       ? normalizeUiFontStyle(customMsgStyle || (hasCustomStyle ? (msg.font_style || defMsgStyle) : defMsgStyle))
       : normalizeUiFontStyle(msg.font_style || 'Normal');
+    const hasExplicitSize = isRegularMsg
+      ? (hasCustomSize || Boolean(Number(siteSet.default_msg_font_size) && Number(siteSet.default_msg_font_size) !== 14))
+      : Boolean(Number(msg.font_size || msg.fontSize) && Number(msg.font_size || msg.fontSize) !== 14);
     const msgFontSize = isRegularMsg
       ? Math.max(12, Math.min(20, Number(hasCustomSize ? (msg.font_size || msg.fontSize) : defMsgSize) || 14))
       : Math.max(12, Math.min(20, Number(msg.font_size || msg.fontSize) || 14));
@@ -6391,7 +6555,8 @@
           ? buildDiceRevealedHtml(diceRenderPlan.info, { isStatic: diceRenderPlan.isStatic })
           : buildDiceRollingHtml();
       } else {
-        inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}${bgCss}${glowCss}font-size:${msgFontSize}px;${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
+        const sizeCss = hasExplicitSize ? `font-size:${msgFontSize}px;` : '';
+        inlineTextHtml = `<span class="msg-text-inline ${readableColor ? '' : 'msg-auto-color'}" style="${colorCss}${bgCss}${glowCss}${sizeCss}${ff}${fw}${fi}">${prefix}${rendered.html}</span>`;
       }
     }
 
@@ -6402,7 +6567,7 @@
         ? joinRankObj.bg_color.trim()
         : '#f59e0b';
       row.style.setProperty('--royal-rank-accent', rankAccent);
-      inlineTextHtml = `<span class="join-royal-rank-badge"><i class="fa-solid fa-crown"></i> دخول ملكي • ${escapeHtml(joinRankObj?.label || 'رتبة مميزة')}</span> <span class="msg-text-inline msg-auto-color">${escapeHtml(rawContent || 'انضم إلى الغرفة')}</span>`;
+      inlineTextHtml = `<span class="join-royal-rank-badge"><i class="fa-solid fa-crown"></i> ${escapeHtml(joinRankObj?.label || 'رتبة مميزة')}</span> <span class="msg-text-inline msg-auto-color">${escapeHtml(rawContent || 'انضم للغرفة')}</span>`;
     }
 
     const quizSizeKey = ['small', 'medium', 'large'].includes(msg.quiz_card_size || state.settings?.quiz_card_size)
@@ -6970,8 +7135,8 @@
       const rk = getRank(u.role || 'member');
       const customJoinTxt = String(payload.joinMessage || payload.text || '').trim();
       const defaultRoyalJoin = isRoyalOwner
-        ? `انضم إلى الغرفه مؤسس ومالك الشات ${escapeHtml(u.name || '')} • أهلاً بك`
-        : `دخول ملكي • ${escapeHtml(rk?.label || 'رتبة مميزة')} انضم إلى الغرفة`;
+        ? 'انضم مالك الشات'
+        : `انضم • ${rk?.label || 'رتبة مميزة'}`;
       const row = document.createElement('div');
       row.className = `cody-msg-row cody-join-row${isRankedEntry ? ' royal-rank-join-card' : ''}${isRoyalOwner ? ' owner-royal-msg-row owner-portal-card' : ''}`;
       if (isRankedEntry && !isRoyalOwner) {
@@ -6986,7 +7151,7 @@
             <div class="msg-inline-main">
               ${roleBadgeHTML(u.role, true)}
               <span class="msg-name-trigger" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(u, { surface: isRankedEntry ? 'dark' : 'stage' })}</span>
-              <span class="${isRoyalOwner ? 'join-royal-bar' : (isRankedEntry ? 'join-royal-rank-badge' : 'join-maroon-bar')}"><i class="fa-solid ${isRankedEntry ? 'fa-crown' : 'fa-check'}"></i> ${isRankedEntry ? escapeHtml(customJoinTxt || defaultRoyalJoin) : 'انضم إلى الغرفة الآن'}</span>
+              <span class="${isRoyalOwner ? 'join-royal-bar' : (isRankedEntry ? 'join-royal-rank-badge' : 'join-maroon-bar')}"><i class="fa-solid ${isRankedEntry ? 'fa-crown' : 'fa-door-open'}"></i> ${isRankedEntry ? escapeHtml(customJoinTxt || defaultRoyalJoin) : 'انضم للغرفة'}</span>
             </div>
             <span class="msg-time">${formatTimeAgo(Date.now())}</span>
           </div>
@@ -10618,8 +10783,7 @@
       const formHost = document.createElement('div');
       formHost.innerHTML = `
         <div id="newsComposerForm" class="news-composer hidden">
-          <input type="text" id="newsTitleInput" placeholder="عنوان الخبر..." maxlength="120" />
-          <textarea id="newsContentInput" rows="3" placeholder="تفاصيل الخبر أو الإعلان..." maxlength="2000"></textarea>
+          <textarea id="newsContentInput" rows="3" placeholder="اكتب نص الخبر أو الإعلان..." maxlength="2000"></textarea>
           <div class="inline-row">
             <input type="file" id="newsImageFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" />
             <input type="text" id="newsImageUrl" placeholder="أو رابط صورة الخبر (اختياري)" />
@@ -10633,6 +10797,11 @@
         $('newsComposerForm')?.classList.toggle('hidden');
       });
       $('submitNewsBtn')?.addEventListener('click', async () => {
+        const content = String($('newsContentInput')?.value || '').trim();
+        if (content.length < 2) {
+          showToast('يرجى كتابة نص الخبر.', true);
+          return;
+        }
         const btn = $('submitNewsBtn');
         if (btn) btn.disabled = true;
         try {
@@ -10647,9 +10816,8 @@
           }
           await api('/api/news', {
             method: 'POST',
-            body: { title: $('newsTitleInput')?.value || '', content: $('newsContentInput')?.value || '', imageUrl }
+            body: { title: '', content, imageUrl }
           });
-          if ($('newsTitleInput')) $('newsTitleInput').value = '';
           if ($('newsContentInput')) $('newsContentInput').value = '';
           if ($('newsImageUrl')) $('newsImageUrl').value = '';
           if ($('newsImageFile')) $('newsImageFile').value = '';
@@ -12579,7 +12747,6 @@
     state.currentRoom = data.room;
     state.isRoomManager = Boolean(data.isRoomManager);
     state.canStyleRoom = Boolean(data.canStyleRoom || data.isRoomManager);
-    state.roomKingKey = data.roomKingKey || null;
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
     if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
     const incomingMsgs = Array.isArray(data.messages) ? data.messages : [];
@@ -12617,6 +12784,7 @@
     attachRoomGoldenDiceListener(data.room.id);
     renderRoomBanner();
     renderMics();
+    syncMicsCollapsedUi();
     state._suppressDiceAnimForBatch = !isSameRoomResume;
     try {
       renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
@@ -13033,12 +13201,9 @@
           }
           if (updatedAny) syncLocalMirror();
         },
-        onRoomUsers(users, roomKingKey) {
-          const kingChanged = roomKingKey !== undefined && roomKingKey !== state.roomKingKey;
-          if (roomKingKey !== undefined) state.roomKingKey = roomKingKey;
+        onRoomUsers(users) {
           state.roomUsers = users || [];
           renderRoomUsers();
-          if (kingChanged) renderAllMessages({ preserveScrollIfReadingUp: true });
         },
         onRooms(rooms) {
           state.rooms = rooms || [];
@@ -13255,7 +13420,7 @@
           } else {
             updateNewsAndWallRedDots();
             if (payload.latestNews && payload.latestNews.author_key !== state.user?.key) {
-              showToast(`📰 خبر جديد: ${payload.latestNews.title || 'أخبار الموقع'}`);
+              showToast(`📰 خبر جديد: ${payload.latestNews.title || (payload.latestNews.content || '').slice(0, 45) || 'أخبار الموقع'}`);
             }
           }
         },
@@ -13791,6 +13956,7 @@
     state.olderHistoryLoadedCount = 0;
     state.lastOlderHistoryFetchAt = 0;
     state.oldestHistoryCursorKey = '';
+    state.micsCollapsed = true;
     const mount = $('chatAppMountPoint');
     if (mount) mount.innerHTML = '';
   }
@@ -13903,10 +14069,16 @@
         </header>
 
         <div id="roomTopicSubbar" class="room-topic-subbar">
-          <div id="topRoomChip" class="top-room-chip">
-            <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
-              <i class="fa-solid fa-door-open"></i>
-              <span id="topRoomNameLabel">الغرفة العامة</span>
+          <div class="subbar-start-group">
+            <div id="topRoomChip" class="top-room-chip">
+              <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
+                <i class="fa-solid fa-door-open"></i>
+                <span id="topRoomNameLabel">الغرفة العامة</span>
+              </button>
+            </div>
+            <button type="button" id="subbarMicsToggleBtn" class="subbar-mics-toggle-btn" title="إظهار / إخفاء المايكات" aria-label="المايكات" aria-expanded="false">
+              <i class="fa-solid fa-microphone"></i>
+              <span>المايكات</span>
             </button>
           </div>
           <div id="topicBannerBar" class="topic-banner-bar">
@@ -13918,8 +14090,8 @@
           </div>
         </div>
 
-        <section class="mics-and-room-strip">
-          <div id="micsCollapsibleWrap">
+        <section id="micsAndRoomStrip" class="mics-and-room-strip is-mics-collapsed">
+          <div id="micsCollapsibleWrap" class="hidden">
             <div class="mics-bar-row">
               <div id="micSlotsContainer" class="mic-slots-row"></div>
               <div id="micSelfFloating" class="mic-self-floating hidden">
@@ -13952,7 +14124,7 @@
           <div class="mics-blue-divider">
             <span class="blue-divider-line"></span>
             <div class="blue-divider-btns">
-              <button type="button" id="toggleMicsCollapseBtn" class="divider-circle-btn" title="إظهار / إخفاء المايكات" aria-label="إظهار أو إخفاء المايكات"><i class="fa-solid fa-chevron-up"></i></button>
+              <button type="button" id="toggleMicsCollapseBtn" class="divider-circle-btn" title="إظهار / إخفاء المايكات" aria-label="إظهار أو إخفاء المايكات" aria-expanded="false"><i class="fa-solid fa-chevron-down"></i></button>
               <button type="button" id="micsAndYtSettingsBtn" class="divider-circle-btn" title="بطاقة الغرفة" aria-label="بطاقة الغرفة"><i class="fa-solid fa-circle-info"></i></button>
             </div>
             <span class="blue-divider-line"></span>
@@ -14265,12 +14437,12 @@
 
             <div class="modal-body profile-modal-body">
               <div id="custPane_account" class="profile-tab-content">
-                <div id="custGuestUpgradeCard" class="stealth-box hidden" style="margin-bottom:8px;">
-                  <div>
-                    <strong><i class="fa-solid fa-user-plus"></i> ترقية حساب الزائر</strong>
-                    <p>سجّل عضوية دائمة للحصول على النقاط والروبي والهدايا والتخصيص الكامل.</p>
+                <div id="custGuestUpgradeCard" class="guest-perm-upgrade-banner hidden" style="margin-bottom:10px;">
+                  <div class="guest-perm-upgrade-info">
+                    <strong><i class="fa-solid fa-crown"></i> حساب زائر مؤقت</strong>
+                    <p>ثبّت اسمك الآن واحصل على النقاط والروبي والهدايا والتخصيص الكامل.</p>
                   </div>
-                  <button type="button" id="custGuestRegisterBtn" class="btn-primary btn-xs">إنشاء عضوية الآن</button>
+                  <button type="button" id="custGuestRegisterBtn" class="guest-perm-upgrade-btn"><i class="fa-solid fa-user-plus"></i> تسجيل عضوية دائمة</button>
                 </div>
 
                 <div class="classic-menu-list">
@@ -14610,9 +14782,35 @@
           </div>
         </div>
       </div>
+
+      <div id="guestPermanentRegModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card guest-perm-modal-card">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-user-plus" style="color:#16a34a;"></i> تسجيل عضوية دائمة</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="guestPermanentRegModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <form id="guestPermanentRegForm" class="guest-perm-form" autocomplete="off">
+            <div class="guest-perm-field">
+              <label for="guestRegUsername">اسم المستخدم</label>
+              <input type="text" id="guestRegUsername" maxlength="24" required placeholder="اختر اسمك الدائم..." />
+            </div>
+            <div class="guest-perm-field">
+              <label for="guestRegEmail">البريد الإلكتروني</label>
+              <input type="email" id="guestRegEmail" required placeholder="example@mail.com" />
+            </div>
+            <div class="guest-perm-field">
+              <label for="guestRegPassword">كلمة المرور</label>
+              <input type="password" id="guestRegPassword" minlength="6" required placeholder="6 أحرف على الأقل..." />
+            </div>
+            <div id="guestRegError" class="form-error hidden"></div>
+            <button type="submit" id="guestRegSubmitBtn" class="btn-primary guest-perm-submit-btn"><i class="fa-solid fa-check-circle"></i> تسجيل وتثبيت العضوية</button>
+          </form>
+        </div>
+      </div>
     `;
 
     bindChatShellEvents();
+    syncMicsCollapsedUi();
     if (state.settings && Object.keys(state.settings).length) {
       renderDynamicDrawerSections(state.settings);
       mountAdSlots(state.settings);
@@ -14942,7 +15140,8 @@
       toggleSimpleModePreference();
     });
 
-    $('custGuestRegisterBtn')?.addEventListener('click', openAuthRegisterForGuest);
+    $('custGuestRegisterBtn')?.addEventListener('click', openGuestPermanentRegModal);
+    $('guestPermanentRegForm')?.addEventListener('submit', submitGuestPermanentReg);
 
     $('dropLeaveRoomBtn')?.addEventListener('click', () => {
       leaveCurrentRoomAction();
@@ -15178,11 +15377,9 @@
     $('leaveMicBtn')?.addEventListener('click', leaveVoiceMic);
     $('toggleSelfMicMuteBtn')?.addEventListener('click', togglePersonalMicMute);
 
-    // Mics collapse divider buttons + Topic close + Footer bar buttons
-    $('toggleMicsCollapseBtn')?.addEventListener('click', () => {
-      state.micsCollapsed = !state.micsCollapsed;
-      $('micsCollapsibleWrap')?.classList.toggle('hidden', state.micsCollapsed);
-    });
+    // Mics collapse buttons + Topic close + Footer bar buttons
+    $('subbarMicsToggleBtn')?.addEventListener('click', toggleMicsCollapse);
+    $('toggleMicsCollapseBtn')?.addEventListener('click', toggleMicsCollapse);
     $('micsAndYtSettingsBtn')?.addEventListener('click', () => {
       $('roomBannerCard')?.classList.toggle('hidden');
     });

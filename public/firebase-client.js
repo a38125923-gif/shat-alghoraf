@@ -196,6 +196,45 @@
     }
   }
 
+  async function registerWithEmailPassword(firebaseWebConfig, { email, password, displayName } = {}) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPass = String(password || '');
+    const cleanName = String(displayName || '').trim();
+    if (!firebaseWebConfig?.apiKey) {
+      return { unavailable: true };
+    }
+    const sdk = await ensureFirebaseWebSdk(firebaseWebConfig);
+    if (!sdk || !sdk.auth || !sdk.mods?.authMod?.createUserWithEmailAndPassword) {
+      return { unavailable: true };
+    }
+    try {
+      const { createUserWithEmailAndPassword, updateProfile, setPersistence, browserLocalPersistence } = sdk.mods.authMod;
+      if (typeof setPersistence === 'function' && browserLocalPersistence) {
+        await setPersistence(sdk.auth, browserLocalPersistence).catch(() => {});
+      }
+      const cred = await createUserWithEmailAndPassword(sdk.auth, cleanEmail, cleanPass);
+      if (cleanName && typeof updateProfile === 'function') {
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+      const idToken = await cred.user.getIdToken().catch(() => '');
+      return {
+        idToken,
+        firebaseUid: cred.user.uid,
+        email: cred.user.email || cleanEmail,
+        displayName: cleanName || cred.user.displayName || ''
+      };
+    } catch (err) {
+      const code = String(err?.code || '');
+      let msg = 'تعذر إنشاء الحساب في Firebase Authentication.';
+      if (code === 'auth/email-already-in-use') msg = 'هذا البريد الإلكتروني مسجل مسبقاً.';
+      else if (code === 'auth/invalid-email') msg = 'صيغة البريد الإلكتروني غير صالحة.';
+      else if (code === 'auth/weak-password') msg = 'كلمة المرور ضعيفة، يجب أن تكون 6 أحرف على الأقل.';
+      else if (code === 'auth/operation-not-allowed') return { unavailable: true };
+      else if (err?.message) msg = err.message;
+      return { error: msg, code };
+    }
+  }
+
   function clearUnsubs(list) {
     while (list.length) {
       const fn = list.pop();
@@ -1173,6 +1212,7 @@
     tryRestoreFirebaseAuthSession,
     signOutFirebaseAuth,
     signInWithGoogle,
+    registerWithEmailPassword,
     start,
     switchRoom,
     resumeOnForeground,
