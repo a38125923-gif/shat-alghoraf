@@ -404,8 +404,15 @@
           }, 300);
         }, () => {})
       );
+      let initialRanksSnap = true;
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'ranks'), (snap) => {
+          if (initialRanksSnap) {
+            initialRanksSnap = false;
+            if (session.socketConnected && session.hasSocketJoinedOnce) return;
+          } else if (session.socketConnected && session.hasSocketJoinedOnce) {
+            return;
+          }
           const ranks = snap.docs
             .map((d) => normalizeClientRankDoc(d.data()))
             .filter((r) => r && r.key && r.isActive !== false)
@@ -417,8 +424,15 @@
           if (ranks.length && typeof cb.onRanks === 'function') cb.onRanks(ranks);
         }, () => {})
       );
+      let initialSettingsSnap = true;
       session.unsubs.push(
         onSnapshot(doc(fsDb, 'settings', 'site'), (snap) => {
+          if (initialSettingsSnap) {
+            initialSettingsSnap = false;
+            if (session.socketConnected && session.hasSocketJoinedOnce) return;
+          } else if (session.socketConnected && session.hasSocketJoinedOnce) {
+            return;
+          }
           if (!snap.exists()) return;
           const raw = { ...(snap.data() || {}) };
           delete raw.welcome_bot_gemini_key;
@@ -436,6 +450,7 @@
       });
       session.unsubs.push(
         onSnapshot(collection(fsDb, 'online_presence'), (snap) => {
+          if (session.socketConnected && session.hasSocketJoinedOnce) return;
           const viewerIsOwner = Boolean(
             session.user &&
               (session.user.role === 'site_owner' ||
@@ -527,6 +542,7 @@
 
     const emitMessagesSnap = (snap) => {
       if (!session.active || session.roomId !== roomId) return;
+      if (session.socketConnected && session.hasSocketJoinedOnce) return;
       const msgs = snap.docs
         .map((d) => d.data())
         .filter((m) => m && m.id)
@@ -574,6 +590,7 @@
           doc(fsDb, 'room_mics', safeFirestoreDocId(roomId)),
           (snap) => {
             if (!snap.exists() || !session.active || session.roomId !== roomId) return;
+            if (session.socketConnected && session.hasSocketJoinedOnce) return;
             const data = snap.data();
             if (Array.isArray(data?.slots) && typeof cb.onRoomMics === 'function') {
               cb.onRoomMics(roomId, data.slots);
@@ -986,6 +1003,7 @@
 
     const socialMs = hasLiveSocket ? 18000 : (session.firestoreActive ? 14000 : 6000);
     session.socialTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncSocialState();
     }, socialMs);
   }

@@ -408,8 +408,10 @@
     return lum <= 0.38;
   }
 
-  function refreshLucideIcons() {
+  function refreshLucideIcons(rootEl = document) {
     try {
+      const scope = rootEl && typeof rootEl.querySelector === 'function' ? rootEl : document;
+      if (!scope.querySelector('[data-lucide]')) return;
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
       }
@@ -3567,9 +3569,24 @@
   }
 
   let lastSettingsVisualSig = '';
+  let _lastAppliedSettingsSig = '';
   function applySiteSettings(s, skipMirror = false) {
     if (!s) return;
     state.settings = s;
+    const isOwnerSelfPre = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+    const ranksReadyPre = Array.isArray(state.ranks) && state.ranks.length > 0;
+    const userRolePre = state.user ? `${state.user.role || ''}:${state.user.isGuest ? 1 : 0}:${isOwnerSelfPre ? 1 : 0}` : 'anon';
+    let rawSettingsJson = '';
+    try {
+      rawSettingsJson = JSON.stringify(s);
+    } catch {
+      rawSettingsJson = '';
+    }
+    const nextAppliedSig = `${rawSettingsJson}|${ranksReadyPre ? 1 : 0}|${userRolePre}`;
+    if (rawSettingsJson && nextAppliedSig === _lastAppliedSettingsSig) {
+      return;
+    }
+    _lastAppliedSettingsSig = nextAppliedSig;
     const siteTitleName = String(s.site_name || '').trim();
     document.title = siteTitleName
       ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
@@ -4468,12 +4485,56 @@
     showToast('غادرت الغرفة الحالية. اختر غرفة للانضمام.');
   }
 
-  function renderUserIdentity() {
+  let _lastIdentityRenderSig = '';
+  function renderUserIdentity(opts = {}) {
     const u = state.user;
     if (!u) return;
+    const s = state.settings || {};
+    const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
+    const cf = getMergedUserCustomFields(u);
+    const nextIdentitySig = [
+      u.key || '',
+      u.name || '',
+      u.role || '',
+      u.isGuest ? 1 : 0,
+      u.isFrozen ? 1 : 0,
+      (u.isStealth || u.isHidden) ? 1 : 0,
+      u.avatarUrl || '',
+      u.avatarFrame || '',
+      u.nameplateStyle || '',
+      u.nameColor || '',
+      u.nameStyleMode || '',
+      u.nameBgColor || '',
+      u.nameGradient || '',
+      u.nameWings || '',
+      u.nameShine || '',
+      u.nameAnim || '',
+      u.nameAnimSpeed || '',
+      u.neonColor || '',
+      u.coins ?? '',
+      u.activityPoints ?? '',
+      cf.presence_status || '',
+      cf.simple_mode ?? '',
+      cf.show_quiz_points ?? '',
+      state.presenceStatus || '',
+      state.simpleMode ? 1 : 0,
+      state.showQuizPoints ? 1 : 0,
+      ranksReady ? state.ranks.length : 0,
+      s.fx_owner_galaxy_identity ?? '',
+      s.feat_pm ?? 1,
+      s.feat_wall ?? 1,
+      s.feat_youtube ?? 1,
+      s.min_rank_pm || '',
+      s.min_rank_chat_media || '',
+      s.min_rank_msg_style || ''
+    ].join('|');
+    if (!opts?.force && nextIdentitySig === _lastIdentityRenderSig) {
+      return;
+    }
+    _lastIdentityRenderSig = nextIdentitySig;
+
     cacheUserCustomUiStyles(u);
     if (state.token) persistSessionState(u, state.token);
-    const cf = getMergedUserCustomFields(u);
     if (cf.presence_status && QUICK_STATUS_META[cf.presence_status]) {
       state.presenceStatus = cf.presence_status;
     }
@@ -4501,22 +4562,44 @@
     syncFrameOrnament(wrap, effectiveFrame, isOwnerGalaxy);
     if (u.avatarUrl) {
       const avSrc = withSafeExternalCacheBust(u.avatarUrl, getUserMediaBustToken(u));
-      $('topAvatarImg').src = avSrc;
-      $('topAvatarImg').classList.remove('hidden');
-      $('topAvatarLetter').classList.add('hidden');
-      if ($('dropHeaderAvatarImg')) {
-        $('dropHeaderAvatarImg').src = avSrc;
-        $('dropHeaderAvatarImg').classList.remove('hidden');
+      const topImg = $('topAvatarImg');
+      if (topImg) {
+        if (topImg.dataset.currentSrc !== avSrc) {
+          topImg.src = avSrc;
+          topImg.dataset.currentSrc = avSrc;
+        }
+        topImg.classList.remove('hidden');
+      }
+      $('topAvatarLetter')?.classList.add('hidden');
+      const dropImg = $('dropHeaderAvatarImg');
+      if (dropImg) {
+        if (dropImg.dataset.currentSrc !== avSrc) {
+          dropImg.src = avSrc;
+          dropImg.dataset.currentSrc = avSrc;
+        }
+        dropImg.classList.remove('hidden');
       }
       $('dropHeaderAvatarLetter')?.classList.add('hidden');
     } else {
-      $('topAvatarImg').src = DEFAULT_AVATAR_SVG;
-      $('topAvatarImg').classList.add('hidden');
-      $('topAvatarLetter').classList.remove('hidden');
-      $('topAvatarLetter').textContent = (u.name || 'ع').slice(0, 1);
-      if ($('dropHeaderAvatarImg')) {
-        $('dropHeaderAvatarImg').src = DEFAULT_AVATAR_SVG;
-        $('dropHeaderAvatarImg').classList.add('hidden');
+      const topImg = $('topAvatarImg');
+      if (topImg) {
+        if (topImg.dataset.currentSrc !== DEFAULT_AVATAR_SVG) {
+          topImg.src = DEFAULT_AVATAR_SVG;
+          topImg.dataset.currentSrc = DEFAULT_AVATAR_SVG;
+        }
+        topImg.classList.add('hidden');
+      }
+      if ($('topAvatarLetter')) {
+        $('topAvatarLetter').classList.remove('hidden');
+        $('topAvatarLetter').textContent = (u.name || 'ع').slice(0, 1);
+      }
+      const dropImg = $('dropHeaderAvatarImg');
+      if (dropImg) {
+        if (dropImg.dataset.currentSrc !== DEFAULT_AVATAR_SVG) {
+          dropImg.src = DEFAULT_AVATAR_SVG;
+          dropImg.dataset.currentSrc = DEFAULT_AVATAR_SVG;
+        }
+        dropImg.classList.add('hidden');
       }
       if ($('dropHeaderAvatarLetter')) {
         $('dropHeaderAvatarLetter').classList.remove('hidden');
@@ -4553,9 +4636,7 @@
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
     $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
 
-    const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
     if (isOwner || isGuestUser || ranksReady) {
-      const s = state.settings || {};
       const pmOn = Number(s.feat_pm ?? 1) !== 0 && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
       const mediaOn = isOwner || (passesSettingRankThreshold('min_rank_chat_media') && hasPerm('chat_media'));
       const wallOn = Number(s.feat_wall ?? 1) !== 0 && (isOwner || hasPerm('wall'));
@@ -4584,17 +4665,67 @@
     return false;
   }
 
-  function renderRoomBanner() {
+  let _lastRoomBannerSig = '';
+  function renderRoomBanner(opts = {}) {
     const r = state.currentRoom;
     if (!r || !$('roomBannerName')) return;
+    const s = state.settings || {};
+    const canManageCurRoom = canManageSpecificRoom(r);
+    const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
+    const boosted = Math.max(state.roomUsers.length, Number(r.onlineCount || 0));
+    if ($('roomOnlineCounter') && $('roomOnlineCounter').textContent !== String(boosted)) {
+      $('roomOnlineCounter').textContent = String(boosted);
+    }
+
+    const nextBannerSig = [
+      r.id || '',
+      r.name || '',
+      r.description || '',
+      r.image_url || '',
+      r.is_frozen ? 1 : 0,
+      r.activity_points || 0,
+      r.pinned_message || '',
+      r.welcome_message || '',
+      r.bg_theme || '',
+      r.wallpaper_url || '',
+      r.bg_custom || '',
+      r.updated_at || '',
+      canManageCurRoom ? 1 : 0,
+      nightOn ? 1 : 0,
+      state.dismissedWelcomeBarKey || '',
+      state.user?.name || '',
+      state.user?.role || '',
+      s.welcome_message || '',
+      s.marquee_text || '',
+      s.welcome_position || '',
+      s.welcome_bot_enabled ?? '',
+      s.welcome_bot_greeting || '',
+      s.welcome_font_size || '',
+      s.welcome_border_style || '',
+      s.welcome_bg_color || '',
+      s.welcome_text_color || '',
+      s.default_msg_font_family || '',
+      s.font_family || '',
+      s.fx_night_atmosphere || ''
+    ].join('|');
+
+    if (!opts?.force && nextBannerSig === _lastRoomBannerSig) {
+      return;
+    }
+    _lastRoomBannerSig = nextBannerSig;
+
     const roomTitle = `${r.name}${r.is_frozen ? ' ❄️' : ''}`;
     $('roomBannerName').textContent = roomTitle;
     if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = roomTitle;
     if ($('roomBannerDesc')) $('roomBannerDesc').textContent = r.description || '';
     const roomMediaBust = getRoomMediaBustToken(r);
-    if ($('roomBannerImg')) $('roomBannerImg').src = r.image_url ? withSafeExternalCacheBust(r.image_url, roomMediaBust) : DEFAULT_ROOM_SVG;
+    const nextBannerSrc = r.image_url ? withSafeExternalCacheBust(r.image_url, roomMediaBust) : DEFAULT_ROOM_SVG;
+    const bannerImgEl = $('roomBannerImg');
+    if (bannerImgEl && bannerImgEl.dataset.currentSrc !== nextBannerSrc) {
+      bannerImgEl.src = nextBannerSrc;
+      bannerImgEl.dataset.currentSrc = nextBannerSrc;
+    }
     if ($('roomActivityBadge')) $('roomActivityBadge').innerHTML = `<i class="fa-solid fa-fire"></i> ${r.activity_points || 0} تفاعل`;
-    const canManageCurRoom = canManageSpecificRoom(r);
     if (canManageCurRoom) {
       if (!$('topRoomGearBtn') && $('topRoomChip')) {
         const gearBtn = document.createElement('button');
@@ -4649,11 +4780,10 @@
       }
     }
 
-    const baseTopic = r.welcome_message || r.description || state.settings?.welcome_message || state.settings?.marquee_text || 'أهلاً بكم في شات الغرف المباشر!';
+    const baseTopic = r.welcome_message || r.description || s.welcome_message || s.marquee_text || 'أهلاً بكم في شات الغرف المباشر!';
     const topicTxt = r.is_frozen ? `❄️ الغرفة مجمدة حالياً (للقراءة فقط) • ${baseTopic}` : baseTopic;
     if ($('topicBannerText')) $('topicBannerText').textContent = topicTxt;
 
-    const s = state.settings || {};
     const wPos = ['top', 'bottom', 'chat'].includes(String(s.welcome_position || '')) ? String(s.welcome_position) : 'chat';
     const rawWelcomeTpl = String(r.welcome_message || s.welcome_message || (Number(s.welcome_bot_enabled ?? 1) !== 0 ? s.welcome_bot_greeting : '') || '').trim();
     const resolvedWelcomeText = rawWelcomeTpl
@@ -4667,7 +4797,7 @@
       if (!el) return;
       el.classList.toggle('hidden', !shouldShow);
       if (!shouldShow) {
-        el.innerHTML = '';
+        if (el.innerHTML) el.innerHTML = '';
         return;
       }
       const wSize = ['small', 'medium', 'large'].includes(s.welcome_font_size) ? s.welcome_font_size : 'medium';
@@ -4694,13 +4824,9 @@
     renderTargetWelcomeBar(topBar, showStickyWelcome && wPos === 'top');
     renderTargetWelcomeBar(botBar, showStickyWelcome && wPos === 'bottom');
 
-    const boosted = Math.max(state.roomUsers.length, Number(r.onlineCount || 0));
-    if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
-
     const stage = $('chatStage');
     if (!stage) return;
     const rawTheme = r.bg_theme || 'classic_light';
-    const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
     const isDarkStage = Boolean(nightOn || rawTheme === 'royal_night' || r.wallpaper_url || r.bg_custom);
     stage.className = `chat-stage theme-${rawTheme} ${isDarkStage ? 'is-dark-stage' : 'is-light-stage'}${nightOn ? ' night-atmosphere-active' : ''}`;
     $('appView')?.classList.toggle('app-dark-mode', isDarkStage);
@@ -4716,7 +4842,7 @@
     $('nightStarsLayer')?.classList.toggle('hidden', !nightOn);
     const nightBtn = $('toggleNightAtmosBtn');
     if (nightBtn) {
-      const globalOff = String(state.settings?.fx_night_atmosphere || 'off') === 'off';
+      const globalOff = String(s.fx_night_atmosphere || 'off') === 'off';
       nightBtn.classList.toggle('hidden', globalOff);
       nightBtn.classList.toggle('active-night', nightOn);
       nightBtn.title = nightOn ? 'إيقاف أجواء السهرة الليلية مؤقتاً' : 'تفعيل أجواء السهرة الليلية';
@@ -5196,16 +5322,41 @@
     }
   }
 
+  function stopMicWaveformLoop() {
+    if (state.micWaveRaf) {
+      cancelAnimationFrame(state.micWaveRaf);
+      state.micWaveRaf = null;
+    }
+  }
+
+  function syncMicWaveLoop() {
+    const wavesEnabled = Number(state.settings?.fx_mic_waves ?? 1) !== 0;
+    const hasOccupied = (state.mics || []).some((m) => Boolean(m.holderKey) && !m.isSelfMuted && !m.isAdminMuted);
+    if (!wavesEnabled || !hasOccupied || state.micsCollapsed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      stopMicWaveformLoop();
+    } else {
+      startMicWaveformLoop();
+    }
+  }
+
   function startMicWaveformLoop() {
     if (state.micWaveRaf) return;
-    const tick = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    let lastDomDrawAt = 0;
+    const tick = (rafNow) => {
       const wavesEnabled = Number(state.settings?.fx_mic_waves ?? 1) !== 0;
       const hasOccupied = (state.mics || []).some((m) => Boolean(m.holderKey) && !m.isSelfMuted && !m.isAdminMuted);
-      if (!wavesEnabled || !hasOccupied || state.micsCollapsed) {
+      if (!wavesEnabled || !hasOccupied || state.micsCollapsed || document.visibilityState === 'hidden') {
         state.micWaveRaf = null;
         return;
       }
+      if (rafNow - lastDomDrawAt < 75) {
+        state.micWaveRaf = requestAnimationFrame(tick);
+        return;
+      }
+      lastDomDrawAt = rafNow;
       const now = Date.now();
+      const container = $('micSlotsContainer');
 
       for (const m of state.mics || []) {
         const slot = Number(m.slot);
@@ -5246,10 +5397,18 @@
             }
           }
         }
-        const btn = $('micSlotsContainer')?.querySelector(`.mic-slot-btn[data-mic-slot="${slot}"]`);
+        const btn = container?.querySelector(`.mic-slot-btn[data-mic-slot="${slot}"]`);
         if (btn) {
-          btn.style.setProperty('--mic-level', level.toFixed(2));
-          btn.classList.toggle('is-speaking-live', level > 0.08);
+          const lvlFixed = level.toFixed(2);
+          const speakingFlag = level > 0.08 ? '1' : '0';
+          if (btn.dataset.lastMicLvl !== lvlFixed) {
+            btn.dataset.lastMicLvl = lvlFixed;
+            btn.style.setProperty('--mic-level', lvlFixed);
+          }
+          if (btn.dataset.lastSpeaking !== speakingFlag) {
+            btn.dataset.lastSpeaking = speakingFlag;
+            btn.classList.toggle('is-speaking-live', speakingFlag === '1');
+          }
         }
       }
 
@@ -5771,9 +5930,7 @@
       }).join('');
     }
 
-    if (wavesOn && micsArr.some((m) => m.holderKey && !m.isSelfMuted && !m.isAdminMuted)) {
-      startMicWaveformLoop();
-    }
+    syncMicWaveLoop();
 
     if (!iHoldMic && state.localStream) {
       stopLocalMicStream();
@@ -7680,7 +7837,6 @@
         state.adminNoticeMode = false;
         $('adminNoticeModePill')?.classList.add('hidden');
       }
-      window.AsilRealtime?.setTyping(false);
     }
 
     try {
@@ -12755,6 +12911,12 @@
       if (state.messages.length > 500) state.messages = state.messages.slice(-500);
     } else {
       clearAllDiceTimers();
+      if (roomUsersRafId) {
+        cancelAnimationFrame(roomUsersRafId);
+        roomUsersRafId = 0;
+      }
+      _lastRoomBannerSig = '';
+      lastMicsRenderSig = '';
       resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
       drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
       drawerOnlineSearchQuery = '';
@@ -12777,9 +12939,10 @@
     renderTypingAvatarsBar();
     localStorage.setItem(ROOM_KEY, data.room.id);
     attachRoomGoldenDiceListener(data.room.id);
-    renderRoomBanner();
+    renderRoomBanner({ force: !isSameRoomResume });
     renderMics();
     syncMicsCollapsedUi();
+    syncMicWaveLoop();
     state._suppressDiceAnimForBatch = !isSameRoomResume;
     try {
       renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
@@ -13627,14 +13790,34 @@
       }
     }
     closeMicSlotActionMenu();
+    stopMicWaveformLoop();
+    stopProfileMusic();
+    stopRadioStream();
     stopLocalMicStream();
     closeAllMicPeers();
     clearTimeout(state.typingTimeout);
     state.typingTimeout = null;
     state._lastTypingEmitAt = 0;
     clearTimeout(state.ytSearchTimer);
+    state.ytSearchTimer = null;
     clearTimeout(state.chatYtSearchTimer);
+    state.chatYtSearchTimer = null;
     clearTimeout(state.cinematicTimer);
+    state.cinematicTimer = null;
+    clearTimeout(state.ownerModAlertTimer);
+    state.ownerModAlertTimer = null;
+    if (state.muteTimer) {
+      clearInterval(state.muteTimer);
+      state.muteTimer = null;
+    }
+    if (state.diceCooldownTimer) {
+      clearInterval(state.diceCooldownTimer);
+      state.diceCooldownTimer = null;
+    }
+    if (_mirrorSaveTimer) {
+      clearTimeout(_mirrorSaveTimer);
+      _mirrorSaveTimer = null;
+    }
     if (roomUsersRafId) {
       cancelAnimationFrame(roomUsersRafId);
       roomUsersRafId = 0;
@@ -13644,6 +13827,11 @@
     lastSeenPmIds.clear();
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
+    _lastIdentityRenderSig = '';
+    _lastRoomBannerSig = '';
+    _lastAppliedSettingsSig = '';
+    lastSettingsVisualSig = '';
+    lastMicsRenderSig = '';
     state.olderHistoryLoading = false;
     state.olderHistoryHasMore = false;
     state.olderHistoryLoadedCount = 0;
@@ -13929,9 +14117,14 @@
   }
 
   let chatShellBound = false;
+  let _chatFeedScrollRaf = 0;
+  let _resizeRaf = 0;
 
   function teardownChatAppShell() {
     chatShellBound = false;
+    stopMicWaveformLoop();
+    stopProfileMusic();
+    stopRadioStream();
     detachWallPostsFirestoreListener();
     detachRoomGoldenDiceListener();
     clearAllDiceTimers();
@@ -13940,8 +14133,45 @@
       clearInterval(state.diceCooldownTimer);
       state.diceCooldownTimer = null;
     }
+    if (state.muteTimer) {
+      clearInterval(state.muteTimer);
+      state.muteTimer = null;
+    }
+    if (state.typingTimeout) {
+      clearTimeout(state.typingTimeout);
+      state.typingTimeout = null;
+    }
+    if (state.ytSearchTimer) {
+      clearTimeout(state.ytSearchTimer);
+      state.ytSearchTimer = null;
+    }
+    if (state.chatYtSearchTimer) {
+      clearTimeout(state.chatYtSearchTimer);
+      state.chatYtSearchTimer = null;
+    }
+    if (state.cinematicTimer) {
+      clearTimeout(state.cinematicTimer);
+      state.cinematicTimer = null;
+    }
+    if (state.ownerModAlertTimer) {
+      clearTimeout(state.ownerModAlertTimer);
+      state.ownerModAlertTimer = null;
+    }
+    if (_chatFeedScrollRaf) {
+      cancelAnimationFrame(_chatFeedScrollRaf);
+      _chatFeedScrollRaf = 0;
+    }
+    if (roomUsersRafId) {
+      cancelAnimationFrame(roomUsersRafId);
+      roomUsersRafId = 0;
+    }
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
+    _lastIdentityRenderSig = '';
+    _lastRoomBannerSig = '';
+    _lastAppliedSettingsSig = '';
+    lastSettingsVisualSig = '';
+    lastMicsRenderSig = '';
     resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
     drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
     drawerOnlineSearchQuery = '';
@@ -15546,6 +15776,11 @@
         sendTextMessage();
       }
     });
+    const stopTypingLater = () => {
+      state.typingTimeout = null;
+      state._lastTypingEmitAt = 0;
+      window.AsilRealtime?.setTyping(false);
+    };
     msgInputEl?.addEventListener('input', () => {
       if (state.mentionedUserId && state.mentionedUserName) {
         if (!doesInputContainCleanName(msgInputEl.value, state.mentionedUserName)) {
@@ -15554,24 +15789,12 @@
         }
       }
       const now = Date.now();
-      if (!state._lastTypingEmitAt || now - state._lastTypingEmitAt >= 750) {
+      if (!state._lastTypingEmitAt || now - state._lastTypingEmitAt >= 900) {
         state._lastTypingEmitAt = now;
         window.AsilRealtime?.setTyping(true);
       }
-      if (!state.typingTimeout) {
-        state.typingTimeout = setTimeout(() => {
-          state.typingTimeout = null;
-          state._lastTypingEmitAt = 0;
-          window.AsilRealtime?.setTyping(false);
-        }, 1600);
-      } else {
-        clearTimeout(state.typingTimeout);
-        state.typingTimeout = setTimeout(() => {
-          state.typingTimeout = null;
-          state._lastTypingEmitAt = 0;
-          window.AsilRealtime?.setTyping(false);
-        }, 1600);
-      }
+      if (state.typingTimeout) clearTimeout(state.typingTimeout);
+      state.typingTimeout = setTimeout(stopTypingLater, 1600);
     });
 
     $('chatImageFileInput')?.addEventListener('change', async (e) => {
@@ -15724,9 +15947,14 @@
     });
 
     $('chatFeed')?.addEventListener('scroll', () => {
-      if (isExclusiveOwnerObj(state.user) && ($('chatFeed')?.scrollTop || 0) <= 48) {
-        maybeLoadOlderOwnerMessages();
-      }
+      if (!isExclusiveOwnerObj(state.user) || state.olderHistoryLoading || !state.olderHistoryHasMore) return;
+      if (_chatFeedScrollRaf) return;
+      _chatFeedScrollRaf = requestAnimationFrame(() => {
+        _chatFeedScrollRaf = 0;
+        if (isExclusiveOwnerObj(state.user) && ($('chatFeed')?.scrollTop || 0) <= 48) {
+          maybeLoadOlderOwnerMessages();
+        }
+      });
     }, { passive: true });
 
     // Emoji Popover
@@ -16230,8 +16458,12 @@
     }, true);
 
     window.addEventListener('resize', () => {
-      if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) positionEmojiPopover();
-    });
+      if (_resizeRaf) return;
+      _resizeRaf = requestAnimationFrame(() => {
+        _resizeRaf = 0;
+        if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) positionEmojiPopover();
+      });
+    }, { passive: true });
 
     // Dismiss popovers on outside click
     document.addEventListener('click', (e) => {
@@ -16246,11 +16478,17 @@
       }
     });
 
-    // Resume realtime listeners & check server version cleanly when returning to browser/tab
+    // Resume realtime listeners & pause GPU animations/loops cleanly when tab/app is backgrounded
     let _lastForegroundSyncAt = 0;
     let _lastVersionCheckAt = Date.now();
     const handleForegroundResume = (evt) => {
-      if (document.visibilityState === 'hidden') return;
+      const isHidden = document.visibilityState === 'hidden';
+      document.body.classList.toggle('page-visibility-hidden', isHidden);
+      if (isHidden) {
+        stopMicWaveformLoop();
+        return;
+      }
+      syncMicWaveLoop();
       const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = Date.now();
       if (isOnline && (evt?.persisted || now - _lastVersionCheckAt > 30000 || state.pendingAppUpdateVersion)) {
@@ -16609,12 +16847,14 @@
     } else {
       $('authView')?.classList.remove('hidden');
     }
-    setInterval(() => {
-      if (state.currentRoom && state.settings?.fx_night_atmosphere === 'auto' && state.userNightPref === 'follow') {
+    if (window.__asilNightAtmosInterval) clearInterval(window.__asilNightAtmosInterval);
+    window.__asilNightAtmosInterval = setInterval(() => {
+      if (document.visibilityState === 'visible' && state.currentRoom && state.settings?.fx_night_atmosphere === 'auto' && state.userNightPref === 'follow') {
         renderRoomBanner();
       }
     }, 60000);
-    setInterval(() => {
+    if (window.__asilVersionCheckInterval) clearInterval(window.__asilVersionCheckInterval);
+    window.__asilVersionCheckInterval = setInterval(() => {
       if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         checkServerVersionFresh();
       }
