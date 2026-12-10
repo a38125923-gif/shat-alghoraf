@@ -753,7 +753,11 @@
       : 'online',
     cfpTarget: 'name',
     cfpColorTab: 'color',
-    cfpDraft: null
+    cfpDraft: null,
+    externalLinkFilter: {
+      blockAllExternal: false,
+      blockedDomains: []
+    }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -2862,6 +2866,12 @@
     if (!state.user || state.user.isGuest) {
       throw new Error('حفظ التعديلات متاح للأعضاء المسجلين فقط.');
     }
+    if (patchBody && typeof patchBody.bio === 'string') {
+      const bioCheck = checkTextAgainstChatProtections(patchBody.bio, state.user);
+      if (bioCheck.blocked) {
+        throw new Error(bioCheck.reason);
+      }
+    }
     const existingCf = (state.user.customFields && typeof state.user.customFields === 'object')
       ? { ...state.user.customFields }
       : {};
@@ -3000,6 +3010,223 @@
     const role = userObj.sender_role || userObj.role || '';
     const email = String(userObj.email || '').toLowerCase();
     return role === 'site_owner' || Boolean(userObj.isSupremeOwner) || email === 'a38125923@gmail.com';
+  }
+
+  function isModerationBypassOwner(userObj = state.user) {
+    if (!userObj) return false;
+    if (isExclusiveOwnerObj(userObj)) return true;
+    const role = String(userObj.sender_role || userObj.role || '').trim().toLowerCase();
+    return role === 'site_owner' || role === 'owner' || Boolean(userObj.isSupremeOwner);
+  }
+
+  function normalizeModerationPhrase(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/[\u0640\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/[\s\u00A0]+/g, ' ')
+      .trim();
+  }
+
+  function escapeModerationRegex(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function normalizeExternalLinkFilterPayload(raw) {
+    const obj = raw && typeof raw === 'object' ? raw : {};
+    const list = Array.isArray(obj.blockedDomains)
+      ? obj.blockedDomains.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const seen = new Set();
+    const dedup = [];
+    for (const item of list) {
+      if (!seen.has(item)) {
+        seen.add(item);
+        dedup.push(item);
+      }
+    }
+    return {
+      blockAllExternal: Boolean(obj.blockAllExternal),
+      blockedDomains: dedup
+    };
+  }
+
+  let externalLinksFilterUnsub = null;
+
+  function detachExternalLinksFilterListener() {
+    if (typeof externalLinksFilterUnsub === 'function') {
+      try { externalLinksFilterUnsub(); } catch { /* ignore */ }
+    }
+    externalLinksFilterUnsub = null;
+  }
+
+  async function attachExternalLinksFilterListener() {
+    if (!state.token || !state.user) return;
+    if (externalLinksFilterUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'external_links_filter');
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          state.externalLinkFilter = normalizeExternalLinkFilterPayload(snap.data());
+        }
+      } catch {
+        // ignore initial read fallback
+      }
+      if (!state.token || externalLinksFilterUnsub) return;
+      externalLinksFilterUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token) return;
+        state.externalLinkFilter = normalizeExternalLinkFilterPayload(snap.exists() ? snap.data() : {});
+      }, () => {});
+    } catch {
+      // ignore listener setup failure
+    }
+  }
+
+  async function saveExternalLinksFilterToFirebase(nextFilter) {
+    const clean = normalizeExternalLinkFilterPayload(nextFilter);
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const ref = doc(sdk.db, 'site_settings', 'external_links_filter');
+    const payload = {
+      blockAllExternal: clean.blockAllExternal,
+      blockedDomains: clean.blockedDomains,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner')
+    };
+    await setDoc(ref, payload, { merge: true });
+    state.externalLinkFilter = clean;
+    return clean;
+  }
+
+  function isWhitelistedChatUrlOrDomain(candidate) {
+    const raw = String(candidate || '').trim().toLowerCase();
+    if (!raw) return true;
+    if (raw.startsWith('/api/')) return true;
+    let parsedUrl = null;
+    try {
+      parsedUrl = new URL(raw.includes('://') ? raw : `https://${raw}`);
+    } catch {
+      parsedUrl = null;
+    }
+    const host = String(parsedUrl?.hostname || raw.split('/')[0] || '').toLowerCase().replace(/\.$/, '');
+    const pathname = String(parsedUrl?.pathname || '');
+    if (host === 'youtube.com' || host.endsWith('.youtube.com')) return true;
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) return true;
+    if (host === 'firebasestorage.googleapis.com') return true;
+    try {
+      const ownHost = String(window.location?.hostname || '').toLowerCase();
+      if (ownHost && host === ownHost && pathname.startsWith('/api/')) return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  function checkExternalLinksAgainstFilter(rawText, filterCfg = state.externalLinkFilter) {
+    const text = String(rawText || '').trim();
+    if (!text) return false;
+    const cfg = normalizeExternalLinkFilterPayload(filterCfg);
+    if (!cfg.blockAllExternal && cfg.blockedDomains.length === 0) return false;
+
+    const cleaned = text.replace(/[\u0640\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '');
+    const compacted = cleaned
+      .replace(/\bw\s+w\s+w\s*\./gi, 'www.')
+      .replace(/\s*([.:/])\s*/g, '$1');
+    const compactedLower = compacted.toLowerCase();
+
+    for (const rawBlocked of cfg.blockedDomains) {
+      const dom = String(rawBlocked || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s*([.:/])\s*/g, '$1');
+      if (!dom) continue;
+      if (dom.startsWith('.')) {
+        const extRe = new RegExp(`${escapeModerationRegex(dom)}(?=$|[^a-z0-9])`, 'i');
+        if (extRe.test(compactedLower)) return true;
+      } else {
+        const domNoProto = dom.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+        if (!domNoProto) continue;
+        const domRe = new RegExp(`(?:^|[^a-z0-9-])(?:https?:\\/\\/)?(?:www\\.)?${escapeModerationRegex(domNoProto)}(?=$|[^a-z0-9-])`, 'i');
+        if (domRe.test(compactedLower)) return true;
+      }
+    }
+
+    if (!cfg.blockAllExternal) return false;
+
+    const safeAbbr = new Set(['e.g', 'i.e', 'a.m', 'p.m', 'v.s', 'u.s']);
+    const scanSources = [cleaned, compacted];
+    const tokenRegex = /(?:https?:\/\/[^\s<>"']+|\/api\/[^\s<>"']*|\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{2,5})?(?:\/[^\s<>"']*)?|\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,12}(?::\d{2,5})?(?:\/[^\s<>"']*)?)/gi;
+
+    for (const src of scanSources) {
+      tokenRegex.lastIndex = 0;
+      let match;
+      while ((match = tokenRegex.exec(src)) !== null) {
+        const token = String(match[0] || '').trim();
+        if (!token) continue;
+        const lowerTok = token.toLowerCase();
+        if (safeAbbr.has(lowerTok)) continue;
+        const prevChar = match.index > 0 ? src[match.index - 1] : '';
+        if (prevChar === '@' && !lowerTok.startsWith('http')) {
+          // email address domain check still counts as external domain unless internal
+        }
+        if (!isWhitelistedChatUrlOrDomain(token)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function checkTextAgainstChatProtections(rawText, userObj = state.user) {
+    const text = String(rawText || '').trim();
+    if (!text) return { blocked: false };
+    if (isModerationBypassOwner(userObj)) {
+      return { blocked: false, bypassed: true };
+    }
+
+    const rawBanned = state.settings?.banned_words;
+    const bannedList = Array.isArray(rawBanned)
+      ? rawBanned
+      : (typeof rawBanned === 'string' ? rawBanned.split(/[\r\n,،]+/) : []);
+
+    const normalizedText = normalizeModerationPhrase(text);
+    if (normalizedText && bannedList.length > 0) {
+      for (const entry of bannedList) {
+        const normPhrase = normalizeModerationPhrase(entry);
+        if (!normPhrase) continue;
+        if (normalizedText.includes(normPhrase)) {
+          return {
+            blocked: true,
+            type: 'banned_word',
+            reason: '⚠️ عذراً، يحتوي النص على عبارة أو رابط محظور في الشات'
+          };
+        }
+      }
+    }
+
+    if (checkExternalLinksAgainstFilter(text, state.externalLinkFilter)) {
+      return {
+        blocked: true,
+        type: 'external_link',
+        reason: '⚠️ عذراً، يحتوي النص على عبارة أو رابط محظور في الشات'
+      };
+    }
+
+    return { blocked: false };
   }
 
   function isOwnerGalaxyVisualEnabled() {
@@ -7773,6 +8000,12 @@
     const text = String(rawText || '').trim();
     if (!text || !state.token || !state.currentRoom) return false;
 
+    const protCheck = checkTextAgainstChatProtections(text, state.user);
+    if (protCheck.blocked) {
+      showToast(protCheck.reason, true);
+      return false;
+    }
+
     const input = $('messageInput');
     const u = state.user;
     const clientMsgId = `cm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -9987,13 +10220,27 @@
         </div>
       `;
       setFooterSave('حفظ المعلومات', async () => {
+        const bioVal = $('subBioInput')?.value.trim() || '';
+        const bioCheck = checkTextAgainstChatProtections(bioVal, state.user);
+        if (bioCheck.blocked) {
+          showToast(bioCheck.reason, true);
+          return;
+        }
         const nextDyn = {};
-        bodyEl.querySelectorAll('.sub-dyn-field-inp').forEach((inp) => {
+        for (const inp of bodyEl.querySelectorAll('.sub-dyn-field-inp')) {
           const fid = String(inp.dataset.fieldId || '').trim();
-          if (fid) nextDyn[fid] = inp.value.trim();
-        });
+          const fVal = inp.value.trim();
+          if (fid) {
+            const dynCheck = checkTextAgainstChatProtections(fVal, state.user);
+            if (dynCheck.blocked) {
+              showToast(dynCheck.reason, true);
+              return;
+            }
+            nextDyn[fid] = fVal;
+          }
+        }
         await commitUserCustomizationPatch({
-          bio: $('subBioInput')?.value.trim() || '',
+          bio: bioVal,
           customFields: nextDyn
         });
         closeCustomizeSubModal();
@@ -12369,6 +12616,11 @@
           const inpEl = $('pmComposeInput');
           const val = inpEl?.value.trim();
           if (!val) return;
+          const pmCheck = checkTextAgainstChatProtections(val, state.user);
+          if (pmCheck.blocked) {
+            showToast(pmCheck.reason, true);
+            return;
+          }
           if (inpEl) inpEl.value = '';
           try {
             const res = await api('/api/pm/send', {
@@ -12943,6 +13195,8 @@
         resolveOrganizedEmojiCatalog,
         openAdminPanel,
         playNotificationChime,
+        getExternalLinksFilter: () => normalizeExternalLinkFilterPayload(state.externalLinkFilter),
+        saveExternalLinksFilter: (nextCfg) => saveExternalLinksFilterToFirebase(nextCfg),
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
@@ -13872,6 +14126,7 @@
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
+    attachExternalLinksFilterListener();
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -13944,6 +14199,7 @@
     state.lastOlderHistoryFetchAt = 0;
     state.oldestHistoryCursorKey = '';
     updateMutedStateUI(null);
+    detachExternalLinksFilterListener();
     teardownAdminUi();
     window.AsilRealtime?.stop({ keepServerPresence: false });
     state.realtimeActive = false;
@@ -14234,6 +14490,7 @@
     stopRadioStream();
     detachWallPostsFirestoreListener();
     detachRoomGoldenDiceListener();
+    detachExternalLinksFilterListener();
     clearAllDiceTimers();
     state._diceCoinsFloor = null;
     if (state.diceCooldownTimer) {
@@ -16979,6 +17236,9 @@
         state.firebaseWebConfig = pub.firebaseWebConfig;
         if (pub.firebaseWebConfig.apiKey) {
           window.AsilRealtime?.ensureFirebaseWebSdk?.(pub.firebaseWebConfig).catch(() => {});
+        }
+        if (state.token && state.user) {
+          attachExternalLinksFilterListener();
         }
       }
     } catch {

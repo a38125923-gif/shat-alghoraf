@@ -1377,9 +1377,22 @@
                 <div><label class="muted">مدة كتم التكرار (دقائق)</label><input type="number" id="ownerAntifloodMuteMins" min="1" max="1440" value="${Number(prot.antiflood_mute_mins) || 5}" /></div>
                 <div><label class="muted">مدة كتم الكلمات الممنوعة (دقائق)</label><input type="number" id="ownerBanWordMuteMins" min="1" max="1440" value="${Number(prot.banned_word_mute_mins) || 10}" /></div>
               </div>
-              <label class="muted">الكلمات الممنوعة (تُحجب بـ *** ويُكتم المرسل مع تسجيل المخالفة):</label>
-              <textarea id="ownerBannedWordsInput" rows="3">${escapeHtml((prot.banned_words || []).join('، '))}</textarea>
+              <label class="muted">الكلمات والعبارات المشبوهة والممنوعة (سطر لكل كلمة أو عبارة، أو افصلها بفاصلة «،» — لا تُفصل بالمسافات للحفاظ على العبارات الكاملة):</label>
+              <textarea id="ownerBannedWordsInput" rows="4" placeholder="مثال:&#10;كلمة ممنوعة&#10;عبارة مشبوهة كاملة">${escapeHtml((prot.banned_words || []).join('\n'))}</textarea>
               <button type="button" id="ownerSaveProtBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الحماية</button>
+            </div>
+            <div class="owner-suite-section" id="ownerExternalLinksSection">
+              <h4><i class="fa-solid fa-link-slash" style="color:#f59e0b;"></i> حظر الروابط الخارجية 🔗</h4>
+              <label class="switch-label">
+                <input type="checkbox" id="ownerBlockAllExternalLinksToggle" ${(typeof rawCtx.getExternalLinksFilter === 'function' ? rawCtx.getExternalLinksFilter()?.blockAllExternal : state.externalLinkFilter?.blockAllExternal) ? 'checked' : ''} />
+                <span>منع جميع الروابط الخارجية تلقائياً (مع استثناء روابط يوتيوب بصيغتي youtube.com و youtu.be، واستثناء روابط الصور والملفات المرفوعة من داخل الشات عبر firebasestorage.googleapis.com ومسارات /api/)</span>
+              </label>
+              <label class="muted" for="ownerBlockedDomainsInput">إضافة روابط أو نطاقات مخصصة للحظر (سطر لكل نطاق، مثل: bit.ly أو t.me أو .apk):</label>
+              <textarea id="ownerBlockedDomainsInput" rows="2" dir="ltr" placeholder="bit.ly&#10;t.me&#10;.apk"></textarea>
+              <div class="inline-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
+                <button type="button" id="ownerAddBlockedDomainsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-plus"></i> إضافة إلى القائمة وحفظ</button>
+              </div>
+              <div id="ownerBlockedDomainsList" class="owner-blocked-links-list"></div>
             </div>
             <div class="owner-suite-section">
               <h4><i class="fa-solid fa-users-viewfinder" style="color:#fbbf24;"></i> الرقم الإضافي (الوهمي) لعدّاد المتواجدين</h4>
@@ -1489,7 +1502,18 @@
         });
       });
       $('ownerSaveProtBtn')?.addEventListener('click', () => {
-        const words = String($('ownerBannedWordsInput').value || '').split(/[\n,،]+/).map((w) => w.trim()).filter(Boolean);
+        const rawWords = String($('ownerBannedWordsInput').value || '')
+          .split(/[\r\n,،]+/)
+          .map((w) => w.trim())
+          .filter(Boolean);
+        const wordsSeen = new Set();
+        const words = [];
+        for (const w of rawWords) {
+          if (!wordsSeen.has(w)) {
+            wordsSeen.add(w);
+            words.push(w);
+          }
+        }
         runOwnerCmdAction({
           action: 'update_protections',
           protections: {
@@ -1502,8 +1526,106 @@
             banned_word_mute_mins: Math.max(1, Number($('ownerBanWordMuteMins')?.value) || 10),
             banned_words: words
           }
-        }, 'تم حفظ إعدادات الحماية ومكافحة التكرار!', 'protection', 'rules');
+        }, 'تم حفظ إعدادات الحماية والكلمات المشبوهة!', 'protection', 'rules');
       });
+
+      const readExtLinkCfg = () => (typeof rawCtx.getExternalLinksFilter === 'function'
+        ? rawCtx.getExternalLinksFilter()
+        : (state.externalLinkFilter || { blockAllExternal: false, blockedDomains: [] }));
+
+      const persistExtLinkCfg = async (nextCfg, toastMsg) => {
+        if (typeof rawCtx.saveExternalLinksFilter !== 'function') {
+          showToast('تعذر الوصول إلى حفظ الروابط في Firebase.', true);
+          return false;
+        }
+        try {
+          await rawCtx.saveExternalLinksFilter(nextCfg);
+          renderBlockedDomainsList();
+          if (toastMsg) showToast(toastMsg);
+          return true;
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ إعدادات حظر الروابط.', true);
+          return false;
+        }
+      };
+
+      const renderBlockedDomainsList = () => {
+        const listEl = $('ownerBlockedDomainsList');
+        const toggleEl = $('ownerBlockAllExternalLinksToggle');
+        const cfg = readExtLinkCfg();
+        if (toggleEl) toggleEl.checked = Boolean(cfg.blockAllExternal);
+        if (!listEl) return;
+        const domains = Array.isArray(cfg.blockedDomains) ? cfg.blockedDomains : [];
+        if (!domains.length) {
+          listEl.innerHTML = '<div class="muted" style="font-size:12px;">لا توجد نطاقات مخصصة محظورة حالياً.</div>';
+          return;
+        }
+        listEl.innerHTML = domains.map((dom) => `
+          <div class="owner-blocked-link-row">
+            <span class="owner-blocked-link-text" dir="ltr">${escapeHtml(dom)}</span>
+            <button type="button" class="btn-danger btn-xs owner-del-blocked-domain-btn" data-domain="${escapeHtml(dom)}"><i class="fa-solid fa-trash-can"></i> حذف</button>
+          </div>
+        `).join('');
+        listEl.querySelectorAll('.owner-del-blocked-domain-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const targetDom = String(btn.dataset.domain || '').trim().toLowerCase();
+            if (!targetDom) return;
+            const cur = readExtLinkCfg();
+            const nextDomains = (cur.blockedDomains || []).filter((d) => String(d || '').trim().toLowerCase() !== targetDom);
+            btn.disabled = true;
+            await persistExtLinkCfg({
+              blockAllExternal: Boolean(cur.blockAllExternal),
+              blockedDomains: nextDomains
+            }, `تم حذف (${targetDom}) من قائمة الروابط المحظورة.`);
+          });
+        });
+      };
+
+      if (isOwner) {
+        renderBlockedDomainsList();
+        $('ownerBlockAllExternalLinksToggle')?.addEventListener('change', async (e) => {
+          const checked = Boolean(e.target?.checked);
+          const cur = readExtLinkCfg();
+          const ok = await persistExtLinkCfg({
+            blockAllExternal: checked,
+            blockedDomains: cur.blockedDomains || []
+          }, checked ? 'تم تفعيل حظر جميع الروابط الخارجية (مع استثناء يوتيوب والوسائط المرفوعة).' : 'تم إيقاف الحظر التلقائي لجميع الروابط الخارجية.');
+          if (!ok && e.target) e.target.checked = !checked;
+        });
+        $('ownerAddBlockedDomainsBtn')?.addEventListener('click', async () => {
+          const inp = $('ownerBlockedDomainsInput');
+          const entries = String(inp?.value || '')
+            .split(/[\r\n,،]+/)
+            .map((v) => v.trim().toLowerCase())
+            .filter(Boolean);
+          if (!entries.length) {
+            return showToast('أدخل رابطاً أو نطاقاً واحداً على الأقل.', true);
+          }
+          const cur = readExtLinkCfg();
+          const merged = [...(cur.blockedDomains || [])];
+          const seen = new Set(merged.map((d) => String(d).toLowerCase()));
+          let addedCount = 0;
+          for (const item of entries) {
+            if (!seen.has(item)) {
+              seen.add(item);
+              merged.push(item);
+              addedCount += 1;
+            }
+          }
+          if (!addedCount) {
+            if (inp) inp.value = '';
+            return showToast('الروابط المدخلة موجودة مسبقاً في قائمة الحظر.');
+          }
+          const btn = $('ownerAddBlockedDomainsBtn');
+          if (btn) btn.disabled = true;
+          const ok = await persistExtLinkCfg({
+            blockAllExternal: Boolean(cur.blockAllExternal),
+            blockedDomains: merged
+          }, `تمت إضافة (${addedCount}) إلى قائمة الروابط المحظورة وحفظها في Firebase.`);
+          if (btn) btn.disabled = false;
+          if (ok && inp) inp.value = '';
+        });
+      }
       $('ownerSaveOnlineBoostBtn')?.addEventListener('click', () => {
         const boostVal = Math.max(0, Math.min(5000, Math.floor(Number($('ownerProtOnlineBoost')?.value) || 0)));
         if ($('ownerProtOnlineBoost')) $('ownerProtOnlineBoost').value = String(boostVal);
