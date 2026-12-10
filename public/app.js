@@ -3826,7 +3826,7 @@
     if (overlay) return overlay;
     const host = document.createElement('div');
     host.innerHTML = `
-      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gbPopupTitle">
+      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle">
         <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card">
           <div class="classic-bc-header">
             <span class="classic-bc-hdr-icon" aria-hidden="true"><i class="fa-solid fa-users"></i></span>
@@ -3894,6 +3894,7 @@
     const byName = String(payload.byName || 'الإدارة العليا').trim();
     const avatarUrl = resolveBroadcastSenderAvatar(payload, byName);
 
+    overlay.className = 'broadcast-popup-overlay broadcast-corner-overlay';
     card.className = 'broadcast-popup-card classic-admin-bc-card';
     if (titleEl) titleEl.textContent = 'إعلان إداري للجميع';
     if (senderEl) senderEl.textContent = byName;
@@ -3921,9 +3922,6 @@
       hideGlobalBroadcastPopup();
     };
     if ($('gbPopupCloseBtn')) $('gbPopupCloseBtn').onclick = closePopup;
-    overlay.onclick = (e) => {
-      if (e.target === overlay) closePopup();
-    };
   }
 
   function renderUrgentBroadcastBanner(payload) {
@@ -4553,6 +4551,7 @@
 
     const isGuestUser = Boolean(u.isGuest);
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
+    $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
 
     const ranksReady = Array.isArray(state.ranks) && state.ranks.length > 0;
     if (isOwner || isGuestUser || ranksReady) {
@@ -6329,8 +6328,17 @@
     }, boundedDelay);
   }
 
+  function isGlobalBroadcastFeedMessage(m) {
+    if (!m) return false;
+    return Boolean(String(m.broadcast_style || '').trim() || String(m.broadcast_title || '').trim());
+  }
+
   function createMessageRowElement(msg) {
     const row = document.createElement('div');
+    if (isGlobalBroadcastFeedMessage(msg)) {
+      row.className = 'hidden';
+      return row;
+    }
     const isQuizBotMsg = msg.sender_key === 'system:quizbot';
     const isVirtualSender = String(msg.sender_key || '').startsWith('virtual:');
     const isJoinSystemMsg =
@@ -6438,28 +6446,9 @@
     const stageIsDark = isCurrentStageDark();
     const rowIsDarkSurface = Boolean(stageIsDark || useOwnerPortal || isQuizBotMsg || isWelcomeBotMsg);
 
-    const allowedBroadcastStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
-    const rawBcStyle = String(msg.broadcast_style || '').trim();
-    const broadcastStyleKey = allowedBroadcastStyles.has(rawBcStyle) ? rawBcStyle : '';
-
     let inlineTextHtml = '';
     let mediaBelowHtml = '';
     let hasMention = false;
-    if (broadcastStyleKey) {
-      const bcTitle = String(msg.broadcast_title || msg.sender_name || '📢 إعلان').trim();
-      const rawColor = /^#[0-9a-fA-F]{3,8}$/.test(String(msg.text_color || '')) ? escapeHtml(msg.text_color) : '#fef3c7';
-      const ff = `font-family:${resolveFontFamilyCss(msg.font_family || 'Cairo')};`;
-      row.className = `cody-msg-row ${tierMeta.tierClass} admin-notice-row`;
-      if (msg.client_msg_id) row.dataset.clientMsgId = msg.client_msg_id;
-      if (msg.id) row.dataset.msgId = String(msg.id);
-      row.innerHTML = `
-        <div class="msg-broadcast-card broadcast-style-${escapeHtml(broadcastStyleKey)}" style="color:${rawColor};${ff}">
-          <div class="msg-broadcast-title">${escapeHtml(bcTitle)} • <span style="opacity:0.75;font-size:11px;">${escapeHtml(timeStr)}</span></div>
-          <div class="msg-broadcast-body">${escapeHtml(rawContent)}</div>
-        </div>
-      `;
-      return row;
-    }
 
     if (msg.msg_type === 'youtube' && msg.video_meta?.videoId) {
       const vm = msg.video_meta;
@@ -6640,6 +6629,10 @@
     const diceWinnerNameCls = (typeof diceRenderPlan !== 'undefined' && diceRenderPlan?.revealed && diceRenderPlan.info?.isWin)
       ? ' dice-winner-name-gold'
       : '';
+    const headInlineHtml = isJoinSystemMsg ? inlineTextHtml : '';
+    const secondLineHtml = !isJoinSystemMsg && inlineTextHtml
+      ? `<div class="msg-second-line">${inlineTextHtml}</div>`
+      : '';
     row.innerHTML = `
       ${useOwnerPortal ? '<span class="owner-portal-edge-dots" aria-hidden="true"></span>' : ''}
       <div class="msg-avatar-trigger" style="cursor:pointer" title="عرض البطاقة">${formatAvatarHTML(msg, '')}</div>
@@ -6649,7 +6642,7 @@
           <div class="msg-inline-main">
             ${roleBadgeHTML(msg.sender_role, true)}
             <span class="msg-name-trigger${diceWinnerNameCls}" style="cursor:pointer" title="اضغط لنداء العضو">${formatNameHTML(displayMsgForIdentity, { surface: rowIsDarkSurface ? 'dark' : 'light' })}</span>
-            ${inlineTextHtml}
+            ${headInlineHtml}
           </div>
           <div class="msg-time-actions">
             <span class="msg-time">${escapeHtml(timeStr)}</span>
@@ -6677,6 +6670,7 @@
             </div>
           </div>
         </div>
+        ${secondLineHtml}
         ${mediaBelowHtml}
         ${reactionsBarHtml}
         ${clickBarHtml}
@@ -7076,7 +7070,7 @@
     const prevBottomOffset = preserveScroll ? Math.max(0, feed.scrollHeight - feed.scrollTop) : 0;
     state.activeChatYtCardEl = null;
     const maxDom = getMaxFeedDomCount();
-    const list = (state.messages || []).filter((m) => !isUserIgnored(m?.sender_key)).slice(-maxDom);
+    const list = (state.messages || []).filter((m) => !isUserIgnored(m?.sender_key) && !isGlobalBroadcastFeedMessage(m)).slice(-maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
       const ts = Number(m.created_at_ms) || 0;
@@ -7094,6 +7088,7 @@
   function appendOrReconcileMessage(msg) {
     const feed = $('chatFeed');
     if (!feed || !msg) return;
+    if (isGlobalBroadcastFeedMessage(msg)) return;
     const msgTs = Number(msg.created_at_ms) || 0;
     if (msg.id && msgTs > (state.lastRoomMsgTs || 0)) state.lastRoomMsgTs = msgTs;
     if (msg.client_msg_id) {
@@ -7794,7 +7789,7 @@
 
     const isSelfPreview = Boolean(opts?.isSelfPreview);
     const isMe = state.user && u.key === state.user.key;
-    if (isMe && !state.user?.isGuest && !isSelfPreview) {
+    if (isMe && !isSelfPreview) {
       openCustomizeModal('info');
       return;
     }
@@ -14007,6 +14002,9 @@
                   </div>
                 </div>
                 <div class="drop-white-list">
+                  <button type="button" id="dropGuestRegisterBtn" class="drop-item drop-guest-reg-btn hidden">
+                    <span class="drop-item-main"><i class="fa-solid fa-user-plus" style="color:#16a34a;"></i><span>تسجيل عضوية دائمة</span></span>
+                  </button>
                   <button type="button" id="dropLevelInfoBtn" class="drop-item">
                     <span class="drop-item-main"><i class="fa-solid fa-chart-line" style="color:#0284c7;"></i><span>معلومات المستوى</span></span>
                   </button>
@@ -14789,7 +14787,7 @@
             <h3><i class="fa-solid fa-user-plus" style="color:#16a34a;"></i> تسجيل عضوية دائمة</h3>
             <button type="button" class="modal-close rtl-back-btn" data-close-modal="guestPermanentRegModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
           </div>
-          <form id="guestPermanentRegForm" class="guest-perm-form" autocomplete="off">
+          <form id="guestPermanentRegForm" class="guest-perm-form" autocomplete="off" novalidate>
             <div class="guest-perm-field">
               <label for="guestRegUsername">اسم المستخدم</label>
               <input type="text" id="guestRegUsername" maxlength="24" required placeholder="اختر اسمك الدائم..." />
@@ -15140,6 +15138,7 @@
       toggleSimpleModePreference();
     });
 
+    $('dropGuestRegisterBtn')?.addEventListener('click', openGuestPermanentRegModal);
     $('custGuestRegisterBtn')?.addEventListener('click', openGuestPermanentRegModal);
     $('guestPermanentRegForm')?.addEventListener('submit', submitGuestPermanentReg);
 

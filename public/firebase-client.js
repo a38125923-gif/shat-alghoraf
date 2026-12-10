@@ -617,7 +617,7 @@
     }
     if (data.userState) handleUserStateSnapshot(data.userState);
     if (Array.isArray(data.rooms) && typeof cb.onRooms === 'function') cb.onRooms(data.rooms);
-    if (Array.isArray(data.roomUsers) && typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomUsers, data.roomKingKey || null);
+    if (Array.isArray(data.roomUsers) && typeof cb.onRoomUsers === 'function') cb.onRoomUsers(data.roomUsers);
     const gOnline = Array.isArray(data.globalOnlineUsers) ? data.globalOnlineUsers : (Array.isArray(data.onlineUsers) ? data.onlineUsers : null);
     if (gOnline && typeof cb.onGlobalOnlineUsers === 'function') cb.onGlobalOnlineUsers(gOnline);
     if (Array.isArray(data.persistentMembers) && typeof cb.onPersistentMembers === 'function') cb.onPersistentMembers(data.persistentMembers);
@@ -785,7 +785,7 @@
     sock.on('room_users', (data) => {
       if (!session.active || !data) return;
       if (data.roomId && data.roomId !== session.roomId) return;
-      session.callbacks?.onRoomUsers?.(data.users || [], data.roomKingKey);
+      session.callbacks?.onRoomUsers?.(data.users || []);
     });
 
     sock.on('online_users', (list) => {
