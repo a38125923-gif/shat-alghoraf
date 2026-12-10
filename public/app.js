@@ -741,6 +741,7 @@
     muteTimer: null,
     ownerModAlertTimer: null,
     guestRegisterReturnToChat: false,
+    returnToCustomizeFromGuestReg: false,
     replyTo: null,
     dismissedWelcomeBarKey: '',
     pendingResetMsgStyle: false,
@@ -1782,10 +1783,17 @@
     el.classList.toggle('hidden', !msg);
   }
 
-  function openGuestPermanentRegModal() {
+  function openGuestPermanentRegModal(opts = {}) {
     if (!state.token || !state.user || !state.user.isGuest) return;
     if (!ensureChatAppShellMounted()) return;
+    const wasProfileOpen = Boolean(
+      opts?.fromProfile ||
+      ($('customizeModal') && !$('customizeModal').classList.contains('hidden'))
+    );
+    state.returnToCustomizeFromGuestReg = wasProfileOpen;
     $('profileDropdown')?.classList.add('hidden');
+    closeModal('customizeModal');
+    closeModal('quickUserModal');
     const nameInp = $('guestRegUsername');
     const emailInp = $('guestRegEmail');
     const passInp = $('guestRegPassword');
@@ -1794,6 +1802,7 @@
     if (passInp) passInp.value = '';
     showGuestRegError('');
     openModal('guestPermanentRegModal');
+    requestAnimationFrame(() => $('guestRegUsername')?.focus());
   }
 
   async function submitGuestPermanentReg(e) {
@@ -1873,6 +1882,7 @@
         state.onlineUsers = (state.onlineUsers || []).filter((u) => u && u.key !== prevGuestKey);
       }
 
+      state.returnToCustomizeFromGuestReg = false;
       closeModal('guestPermanentRegModal');
       closeModal('customizeModal');
       enterApp(res.user, res.token, {
@@ -2334,7 +2344,7 @@
     // 5) Conditional Admin Quick Tab inside Profile Customizer (strictly mod/owner)
     const adminQuickTabBtn = $('custAdminQuickTabBtn');
     if (adminQuickTabBtn) {
-      adminQuickTabBtn.classList.toggle('hidden', !(isOwner || hasPerm('access_panel')));
+      adminQuickTabBtn.classList.toggle('hidden', !(isOwner || hasPerm('access_panel') || hasPerm('publish_news')));
     }
     if ($('subStealthToggle')) {
       $('subStealthToggle').checked = Boolean(u.isStealth || u.isHidden);
@@ -4634,6 +4644,7 @@
 
     const isGuestUser = Boolean(u.isGuest);
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
+    $('custAccountRegisteredList')?.classList.toggle('hidden', isGuestUser);
     $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
 
     if (isOwner || isGuestUser || ranksReady) {
@@ -7906,6 +7917,10 @@
       state.returnToCustomizeFromPreview = false;
       openModal('customizeModal');
     }
+    if (id === 'guestPermanentRegModal' && state.returnToCustomizeFromGuestReg) {
+      state.returnToCustomizeFromGuestReg = false;
+      openModal('customizeModal');
+    }
   }
 
   // Modal close handlers for dynamic chat modals are wired in bindChatShellEvents()
@@ -9400,10 +9415,16 @@
     }
 
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
+    $('custAccountRegisteredList')?.classList.toggle('hidden', isGuestUser);
 
     const isOwner = isExclusiveOwnerObj(u);
-    const canAdminTab = !isGuestUser && (isOwner || hasPerm('access_panel'));
+    const canPubNews = !isGuestUser && (isOwner || hasPerm('publish_news'));
+    const canSendAdminBroadcast = !isGuestUser && (isOwner || hasPerm('access_panel'));
+    const canAdminTab = canPubNews || canSendAdminBroadcast;
     $('custAdminQuickTabBtn')?.classList.toggle('hidden', !canAdminTab);
+    $('custAdminQuickNewsBtn')?.classList.toggle('hidden', !canPubNews);
+    $('custAdminQuickBroadcastBtn')?.classList.toggle('hidden', !canSendAdminBroadcast);
+    $('custAdminOwnerFullWrap')?.classList.toggle('hidden', !isOwner);
 
     const canAvatar = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_avatar', 'member'));
     const canCover = !isGuestUser && (isOwner || passesSettingRankThreshold('min_rank_cover', 'member'));
@@ -9466,6 +9487,7 @@
 
     let resolvedTab = normalizeCustomizeTabKey(initialTab);
     if (isGuestUser && resolvedTab !== 'account') resolvedTab = 'account';
+    if (resolvedTab === 'admin' && !canAdminTab) resolvedTab = 'account';
     switchCustomizeTab(resolvedTab);
     updateCustomizePreview();
     openModal('customizeModal');
@@ -9781,18 +9803,18 @@
   }
 
   function switchCustomizeTab(tab) {
-    const resolved = normalizeCustomizeTabKey(tab);
+    let resolved = normalizeCustomizeTabKey(tab);
+    const u = state.user;
+    const isGuestUser = !u || Boolean(u.isGuest || u.role === 'guest');
+    if (isGuestUser && resolved !== 'account') resolved = 'account';
     if (resolved === 'admin') {
-      const u = state.user;
-      if (u && !u.isGuest && (isExclusiveOwnerObj(u) || hasPerm('access_panel'))) {
-        closeModal('customizeModal');
-        openAdminPanel('ranks_matrix');
-      }
-      return;
+      const isOwner = isExclusiveOwnerObj(u);
+      const canAdminTab = !isGuestUser && (isOwner || hasPerm('access_panel') || hasPerm('publish_news'));
+      if (!canAdminTab) resolved = 'account';
     }
     state.activeCustomizeTab = resolved;
     document.querySelectorAll('.cust-tab').forEach((b) => b.classList.toggle('active', b.dataset.custTab === resolved));
-    ['account', 'gifts', 'options', 'addons'].forEach((t) => {
+    ['account', 'gifts', 'options', 'addons', 'admin'].forEach((t) => {
       $(`custPane_${t}`)?.classList.toggle('hidden', t !== resolved);
     });
   }
@@ -9862,6 +9884,9 @@
   function openCustomizeSubModal(kind) {
     const u = state.user;
     if (!u) return;
+    if (u.isGuest || u.role === 'guest') {
+      return openGuestPermanentRegModal({ fromProfile: true });
+    }
     if (kind === 'name_color') return openColorFontPickerModal('name');
     if (kind === 'msg_color') return openColorFontPickerModal('msg');
     if (!ensureChatAppShellMounted()) return;
@@ -11251,15 +11276,80 @@
     }
   }
 
+  function canManageFeedPost(item, actorUser = state.user) {
+    if (!item || !actorUser || actorUser.isGuest) {
+      return { canMenu: false, canPin: false, canDelete: false };
+    }
+    const isOwnerActor = isExclusiveOwnerObj(actorUser);
+    if (isOwnerActor) {
+      return { canMenu: true, canPin: true, canDelete: true };
+    }
+
+    const rawAuthorRole = String(item.author_role || item.authorRole || '').trim().toLowerCase();
+    const resolvedAuthor = resolveFeedAuthorObj(item);
+    const resolvedAuthorRole = String(resolvedAuthor?.role || '').trim().toLowerCase();
+    const isOwnerPost =
+      rawAuthorRole === 'site_owner' ||
+      rawAuthorRole === 'owner' ||
+      rawAuthorRole === 'supreme_owner' ||
+      resolvedAuthorRole === 'site_owner' ||
+      resolvedAuthorRole === 'owner' ||
+      resolvedAuthorRole === 'supreme_owner' ||
+      isExclusiveOwnerObj(resolvedAuthor);
+    if (isOwnerPost) {
+      return { canMenu: false, canPin: false, canDelete: false };
+    }
+
+    const postAuthorIds = [
+      item.authorId,
+      item.author_id,
+      item.uid,
+      item.author_uid,
+      item.senderId,
+      item.sender_id,
+      item.author_key
+    ]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+
+    const actorIds = [
+      actorUser.uid,
+      actorUser.firebaseUid,
+      actorUser.key,
+      actorUser.userId ? String(actorUser.userId) : '',
+      actorUser.userId ? `user:${actorUser.userId}` : '',
+      actorUser.id ? String(actorUser.id) : ''
+    ]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+
+    const isOwnPost = postAuthorIds.length > 0 && actorIds.some((aid) => postAuthorIds.includes(aid));
+    if (!isOwnPost) {
+      return { canMenu: false, canPin: false, canDelete: false };
+    }
+
+    const isStaff = Boolean(
+      hasPerm('publish_news') ||
+      hasPerm('access_panel') ||
+      hasPerm('delete_msg') ||
+      hasPerm('clear_room')
+    );
+    return { canMenu: true, canPin: isStaff, canDelete: true };
+  }
+
   async function toggleFeedItemPin(kind, itemId) {
-    const canPin = state.user?.role === 'site_owner' || state.user?.isSupremeOwner || hasPerm('publish_news') || hasPerm('access_panel') || hasPerm('delete_msg') || hasPerm('clear_room');
-    if (!canPin) {
+    const canPinRole = isExclusiveOwnerObj(state.user) || hasPerm('publish_news') || hasPerm('access_panel') || hasPerm('delete_msg') || hasPerm('clear_room');
+    if (!canPinRole) {
       showToast('التثبيت متاح للمشرفين والمالك فقط.', true);
       return;
     }
     const list = kind === 'news' ? (state.news || []) : (state.social?.wallPosts || []);
     const item = list.find((x) => Number(x.id) === Number(itemId));
     if (!item) return;
+    if (!canManageFeedPost(item, state.user).canPin) {
+      showToast('لا يمكنك تثبيت أو تعديل منشورات المالك أو الإداريين الآخرين.', true);
+      return;
+    }
     const docId = kind === 'news' ? `news_${item.id}` : String(item.id);
     const meta = getMergedFeedMeta(item, docId);
     const nextPinned = !meta.pinned;
@@ -11272,7 +11362,7 @@
     showToast(nextPinned ? '📌 تم تثبيت المنشور في الأعلى.' : 'تم إلغاء التثبيت.');
   }
 
-  async function openNewsModal() {
+  async function openNewsModal(opts = {}) {
     try {
       const res = await api('/api/news');
       state.news = res.news || [];
@@ -11280,18 +11370,21 @@
       // fallback
     }
     attachWallPostsFirestoreListener();
-    ensureNewsPublisherUiMounted();
+    const canCompose = ensureNewsPublisherUiMounted();
     renderNewsFeed();
     openModal('newsModal');
+    if (opts?.openComposer && canCompose) {
+      $('newsComposerForm')?.classList.remove('hidden');
+      requestAnimationFrame(() => $('newsContentInput')?.focus());
+    }
     markNewsSeenNow();
   }
 
   function renderNewsFeed() {
     const listEl = $('newsFeedList');
     if (!listEl) return;
-    const isModOrOwner = Boolean(
-      state.user?.role === 'site_owner' ||
-      state.user?.isSupremeOwner ||
+    const isStaffForNews = Boolean(
+      isExclusiveOwnerObj(state.user) ||
       hasPerm('publish_news') ||
       hasPerm('access_panel') ||
       hasPerm('delete_msg') ||
@@ -11311,6 +11404,8 @@
           const docId = `news_${n.id}`;
           const meta = getMergedFeedMeta(n, docId);
           const authorObj = resolveFeedAuthorObj(n);
+          const feedPerms = isStaffForNews ? canManageFeedPost(n, state.user) : { canMenu: false, canPin: false, canDelete: false };
+          const showNewsMenu = Boolean(feedPerms.canMenu && (feedPerms.canPin || feedPerms.canDelete));
           return `
             <article class="news-card feed-white-card${meta.pinned ? ' is-pinned' : ''}" data-news-card-id="${n.id}">
               <div class="feed-card-header">
@@ -11325,7 +11420,7 @@
                     <div class="feed-post-time">${escapeHtml(formatTimeAgo(n.created_at))}</div>
                   </div>
                 </div>
-                ${isModOrOwner ? `
+                ${showNewsMenu ? `
                   <div class="wall-post-menu-wrap feed-admin-menu-wrap">
                     <button type="button" class="msg-dots-btn feed-dots-btn" title="خيارات الإدارة" aria-label="خيارات الإدارة"><i class="fa-solid fa-ellipsis"></i></button>
                     <div class="msg-dots-menu hidden">
@@ -11333,8 +11428,8 @@
                         <span>خيارات الإدارة</span>
                         <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
                       </div>
-                      <button type="button" data-news-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت الخبر'}</button>
-                      <button type="button" class="danger" data-news-act="delete"><i class="fa-solid fa-trash"></i> حذف الخبر</button>
+                      ${feedPerms.canPin ? `<button type="button" data-news-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت الخبر'}</button>` : ''}
+                      ${feedPerms.canDelete ? '<button type="button" class="danger" data-news-act="delete"><i class="fa-solid fa-trash"></i> حذف الخبر</button>' : ''}
                     </div>
                   </div>
                 ` : ''}
@@ -11359,6 +11454,7 @@
 
     listEl.querySelectorAll('.news-card').forEach((card) => {
       const nid = Number(card.dataset.newsCardId);
+      const newsItem = (state.news || []).find((x) => Number(x.id) === nid);
       const dotsBtn = card.querySelector('.feed-dots-btn');
       const dotsMenu = card.querySelector('.msg-dots-menu');
       dotsBtn?.addEventListener('click', (e) => {
@@ -11378,6 +11474,9 @@
           if (act === 'pin') {
             await toggleFeedItemPin('news', nid);
           } else if (act === 'delete') {
+            if (!newsItem || !canManageFeedPost(newsItem, state.user).canDelete) {
+              return showToast('لا تملك صلاحية حذف هذا الخبر.', true);
+            }
             try {
               await api(`/api/news/${nid}`, { method: 'DELETE' });
               state.news = state.news.filter((x) => Number(x.id) !== nid);
@@ -12379,7 +12478,10 @@
         ${posts.map((p) => {
           const docId = String(p.id);
           const meta = getMergedFeedMeta(p, docId);
-          const canDel = (state.user && p.author_key === state.user.key) || isModOrOwner;
+          const feedPerms = canManageFeedPost(p, state.user);
+          const canPinPost = feedPerms.canPin;
+          const canDel = feedPerms.canDelete;
+          const showWallMenu = Boolean(feedPerms.canMenu && (canPinPost || canDel));
           const authorObj = resolveFeedAuthorObj(p);
           return `
             <div class="wall-post-card feed-white-card${meta.pinned ? ' is-pinned' : ''}" data-wall-post-id="${p.id}">
@@ -12395,16 +12497,16 @@
                     <div class="wall-post-time feed-post-time">${escapeHtml(formatTimeAgo(p.created_at))}</div>
                   </div>
                 </div>
-                ${(isModOrOwner || canDel) ? `
+                ${showWallMenu ? `
                   <div class="wall-post-menu-wrap feed-admin-menu-wrap">
                     <button type="button" class="msg-dots-btn wall-dots-btn feed-dots-btn" title="خيارات الإدارة" aria-label="خيارات الإدارة"><i class="fa-solid fa-ellipsis"></i></button>
                     <div class="msg-dots-menu hidden">
                       <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:800;font-size:12.5px;">
-                        <span>${isModOrOwner ? 'خيارات الإدارة' : 'خيارات المنشور'}</span>
+                        <span>${canPinPost ? 'خيارات الإدارة' : 'خيارات المنشور'}</span>
                         <button type="button" class="btn-secondary btn-xs msg-dots-close-btn" style="padding:2px 8px;min-height:24px;">✕</button>
                       </div>
                       <button type="button" data-wall-act="profile"><i class="fa-solid fa-id-card"></i> بطاقة العضو</button>
-                      ${isModOrOwner ? `<button type="button" data-wall-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت المنشور'}</button>` : ''}
+                      ${canPinPost ? `<button type="button" data-wall-act="pin"><i class="fa-solid fa-thumbtack"></i> ${meta.pinned ? 'إلغاء التثبيت' : 'تثبيت المنشور'}</button>` : ''}
                       <button type="button" data-wall-act="report"><i class="fa-solid fa-triangle-exclamation"></i> إبلاغ</button>
                       ${canDel ? '<button type="button" class="danger" data-wall-act="delete"><i class="fa-solid fa-trash"></i> حذف المنشور</button>' : ''}
                     </div>
@@ -12521,6 +12623,9 @@
           } else if (act === 'report') {
             openSocialModal('report');
           } else if (act === 'delete') {
+            if (!canManageFeedPost(p, state.user).canDelete) {
+              return showToast('لا تملك صلاحية حذف هذا المنشور.', true);
+            }
             try {
               await api(`/api/wall/${p.id}`, { method: 'DELETE' });
               state.social.wallPosts = (state.social.wallPosts || []).filter((x) => Number(x.id) !== Number(p.id));
@@ -13730,6 +13835,7 @@
     window.AsilRealtime?.stop({ keepServerPresence: true });
     state.realtimeActive = false;
     state.guestRegisterReturnToChat = false;
+    state.returnToCustomizeFromGuestReg = false;
     state.mentionedUserId = null;
     state.mentionedUserName = '';
     state.currentRoom = null;
@@ -13846,6 +13952,7 @@
     state.token = '';
     state.sessionId = '';
     state.guestRegisterReturnToChat = false;
+    state.returnToCustomizeFromGuestReg = false;
     $('authBackToChatBtn')?.classList.add('hidden');
     if (!opts?.keepBanOverlay) hideBanBlockedScreen();
     clearPersistedSession();
@@ -14673,7 +14780,7 @@
                   <button type="button" id="custGuestRegisterBtn" class="guest-perm-upgrade-btn"><i class="fa-solid fa-user-plus"></i> تسجيل عضوية دائمة</button>
                 </div>
 
-                <div class="classic-menu-list">
+                <div id="custAccountRegisteredList" class="classic-menu-list">
                   <button type="button" class="classic-menu-row" data-acct-action="edit_data">
                     <span class="cmr-icon ic-blue"><i class="fa-solid fa-id-card"></i></span>
                     <span class="cmr-text"><strong>تحرير البيانات</strong><small id="acctSub_edit_data">العمر، الجنس، الدولة، العائلة</small></span>
@@ -14855,6 +14962,32 @@
                   </button>
                 </div>
               </div>
+
+              <div id="custPane_admin" class="profile-tab-content hidden">
+                <div class="cust-admin-shortcuts-grid">
+                  <button type="button" id="custAdminQuickNewsBtn" class="cust-admin-shortcut-btn shortcut-news">
+                    <span class="cas-emoji">📰</span>
+                    <span class="cas-text">
+                      <strong>نشر خبر جديد</strong>
+                      <small>كتابة خبر فوري في المقدمة</small>
+                    </span>
+                  </button>
+                  <button type="button" id="custAdminQuickBroadcastBtn" class="cust-admin-shortcut-btn shortcut-broadcast">
+                    <span class="cas-emoji">📢</span>
+                    <span class="cas-text">
+                      <strong>إرسال إعلان إداري</strong>
+                      <small>إرسال إعلان إداري عام للجميع</small>
+                    </span>
+                  </button>
+                </div>
+                <div id="custAdminOwnerFullWrap" class="cust-admin-fullpanel-wrap hidden" style="margin-top:10px;">
+                  <button type="button" id="custOpenFullAdminPanelBtn" class="classic-menu-row" style="width:100%;border:1px solid #e5e7eb;border-radius:12px;">
+                    <span class="cmr-icon ic-amber"><i class="fa-solid fa-crown"></i></span>
+                    <span class="cmr-text"><strong>فتح لوحة تحكم المالك الكاملة</strong><small>الرتب، الغرف، البث، والأدوات المتقدمة</small></span>
+                    <i class="fa-solid fa-chevron-left cmr-arrow"></i>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -15033,6 +15166,25 @@
             <div id="guestRegError" class="form-error hidden"></div>
             <button type="submit" id="guestRegSubmitBtn" class="btn-primary guest-perm-submit-btn"><i class="fa-solid fa-check-circle"></i> تسجيل وتثبيت العضوية</button>
           </form>
+        </div>
+      </div>
+
+      <div id="quickAdminBroadcastModal" class="modal-backdrop modal-sheet hidden">
+        <div class="modal-card modal-card-sm">
+          <div class="modal-header">
+            <h3><i class="fa-solid fa-bullhorn" style="color:#f59e0b;"></i> إرسال إعلان إداري للجميع</h3>
+            <button type="button" class="modal-close rtl-back-btn" data-close-modal="quickAdminBroadcastModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
+          </div>
+          <div class="modal-body">
+            <form id="quickAdminBroadcastForm" class="quick-bc-form" novalidate>
+              <label for="quickBcTitleInput">عنوان الإعلان</label>
+              <input type="text" id="quickBcTitleInput" maxlength="80" value="📢 إعلان إداري عاجل" placeholder="عنوان الإعلان الإداري..." />
+              <label for="quickBcContentInput">نص الإعلان الإداري</label>
+              <textarea id="quickBcContentInput" rows="4" maxlength="500" required placeholder="اكتب نص الإعلان العام للجميع..."></textarea>
+              <div id="quickBcError" class="form-error hidden"></div>
+              <button type="submit" id="quickBcSubmitBtn" class="btn-primary"><i class="fa-solid fa-rocket"></i> بث الإعلان للجميع</button>
+            </form>
+          </div>
         </div>
       </div>
     `;
@@ -15368,8 +15520,8 @@
       toggleSimpleModePreference();
     });
 
-    $('dropGuestRegisterBtn')?.addEventListener('click', openGuestPermanentRegModal);
-    $('custGuestRegisterBtn')?.addEventListener('click', openGuestPermanentRegModal);
+    $('dropGuestRegisterBtn')?.addEventListener('click', () => openGuestPermanentRegModal());
+    $('custGuestRegisterBtn')?.addEventListener('click', () => openGuestPermanentRegModal({ fromProfile: true }));
     $('guestPermanentRegForm')?.addEventListener('submit', submitGuestPermanentReg);
 
     $('dropLeaveRoomBtn')?.addEventListener('click', () => {
@@ -16033,6 +16185,95 @@
     });
     document.querySelectorAll('#customizeModal [data-addon-card]').forEach((b) => {
       b.addEventListener('click', () => openCustomizeSubModal(b.dataset.addonCard));
+    });
+    $('custAdminQuickNewsBtn')?.addEventListener('click', async () => {
+      closeModal('customizeModal');
+      await openNewsModal({ openComposer: true });
+    });
+    $('custAdminQuickBroadcastBtn')?.addEventListener('click', () => {
+      const u = state.user;
+      if (!u || u.isGuest) return;
+      if (!isExclusiveOwnerObj(u) && !hasPerm('access_panel')) {
+        return showToast('ليست لديك صلاحية إرسال إعلان إداري.', true);
+      }
+      closeModal('customizeModal');
+      if ($('quickBcTitleInput')) $('quickBcTitleInput').value = '📢 إعلان إداري عاجل';
+      if ($('quickBcContentInput')) $('quickBcContentInput').value = '';
+      if ($('quickBcError')) {
+        $('quickBcError').textContent = '';
+        $('quickBcError').classList.add('hidden');
+      }
+      openModal('quickAdminBroadcastModal');
+      requestAnimationFrame(() => $('quickBcContentInput')?.focus());
+    });
+    $('custOpenFullAdminPanelBtn')?.addEventListener('click', () => {
+      closeModal('customizeModal');
+      openAdminPanel('ranks_matrix');
+    });
+    $('quickAdminBroadcastForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const u = state.user;
+      if (!u || u.isGuest) return;
+      const errEl = $('quickBcError');
+      const setErr = (msg) => {
+        if (!errEl) return;
+        errEl.textContent = msg || '';
+        errEl.classList.toggle('hidden', !msg);
+      };
+      setErr('');
+      const title = String($('quickBcTitleInput')?.value || '📢 إعلان إداري عاجل').trim().slice(0, 80);
+      const content = String($('quickBcContentInput')?.value || '').trim().slice(0, 500);
+      if (content.length < 2) {
+        return setErr('يرجى كتابة نص الإعلان الإداري أولاً.');
+      }
+      const btn = $('quickBcSubmitBtn');
+      const origHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري البث...';
+      }
+      try {
+        if (isExclusiveOwnerObj(u)) {
+          await api('/api/owner/action', {
+            method: 'POST',
+            body: {
+              action: 'global_broadcast',
+              title: title || '📢 إعلان إداري عاجل',
+              content,
+              textColor: '#fef3c7',
+              fontFamily: 'Cairo, sans-serif',
+              cardStyle: 'breaking_glow'
+            }
+          });
+          showToast('تم إرسال الإعلان الإداري العام لكل الغرف!');
+        } else {
+          if (!hasPerm('access_panel')) {
+            throw new Error('ليست لديك صلاحية إرسال إعلان إداري.');
+          }
+          const targetRoomId = state.currentRoom?.id || 'general';
+          const formatted = title ? `${title}: ${content}` : content;
+          const res = await api('/api/chat/messages', {
+            method: 'POST',
+            body: {
+              roomId: targetRoomId,
+              msgType: 'text',
+              isAdminNotice: true,
+              content: formatted
+            }
+          });
+          const savedMsg = res?.message || res?.msg;
+          if (savedMsg) appendOrReconcileMessage(savedMsg);
+          showToast('تم إرسال الإعلان الإداري في الغرفة!');
+        }
+        closeModal('quickAdminBroadcastModal');
+      } catch (err) {
+        setErr(err?.message || 'تعذر إرسال الإعلان.');
+      } finally {
+        if (btn && document.body.contains(btn)) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml || '<i class="fa-solid fa-rocket"></i> بث الإعلان للجميع';
+        }
+      }
     });
     $('custClaimLuckyBoxBtn')?.addEventListener('click', async () => {
       await claimDailyLuckyBox();
