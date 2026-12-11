@@ -3543,6 +3543,431 @@
     }
   }
 
+  const seenRubyGiftEventIds = new Set();
+  let rubyGiftBroadcastUnsub = null;
+  let _telemetryCapturedForKey = '';
+  let _telemetryInFlight = false;
+  let _ownerTelemetryCache = { ts: 0, telDocs: [], suiteData: null };
+
+  function detectDeviceAndBrowserSummary(rawUa = '') {
+    const ua = String(rawUa || (typeof navigator !== 'undefined' ? navigator.userAgent : '') || '');
+    let osLabel = 'كمبيوتر';
+    if (/iPhone/i.test(ua)) osLabel = 'آيفون (iPhone • iOS)';
+    else if (/iPad/i.test(ua)) osLabel = 'آيباد (iPadOS)';
+    else if (/Android/i.test(ua)) {
+      if (/Samsung|SM-/i.test(ua)) osLabel = 'أندرويد (Samsung)';
+      else if (/Redmi|Mi\s|POCO|Xiaomi/i.test(ua)) osLabel = 'أندرويد (Xiaomi)';
+      else if (/HUAWEI|Honor/i.test(ua)) osLabel = 'أندرويد (Huawei)';
+      else osLabel = 'هاتف أندرويد';
+    } else if (/Windows NT/i.test(ua)) osLabel = 'ويندوز (Windows)';
+    else if (/Macintosh|Mac OS X/i.test(ua)) osLabel = 'ماك (macOS)';
+    else if (/Linux/i.test(ua)) osLabel = 'لينكس (Linux)';
+
+    let browserLabel = 'متصفح ويب';
+    if (/EdgA?|EdgiOS/i.test(ua)) browserLabel = 'Edge';
+    else if (/SamsungBrowser/i.test(ua)) browserLabel = 'Samsung Internet';
+    else if (/OPR|Opera/i.test(ua)) browserLabel = 'Opera';
+    else if (/CriOS|Chrome/i.test(ua)) browserLabel = 'Chrome';
+    else if (/FxiOS|Firefox/i.test(ua)) browserLabel = 'Firefox';
+    else if (/Safari/i.test(ua)) browserLabel = 'Safari';
+
+    return `${osLabel} • ${browserLabel}`;
+  }
+
+  async function captureAndSyncDeviceTelemetryOnce(targetUser = state.user) {
+    const u = targetUser && typeof targetUser === 'object' ? targetUser : null;
+    if (!u || !u.key || _telemetryInFlight) return null;
+    const uKey = String(u.key);
+    if (_telemetryCapturedForKey === uKey) return null;
+    _telemetryCapturedForKey = uKey;
+    _telemetryInFlight = true;
+
+    try {
+      const deviceId = getOrCreateDeviceId();
+      const fingerprint = getClientFingerprint();
+      const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '').slice(0, 240) : '';
+      const deviceSummary = detectDeviceAndBrowserSummary(ua);
+
+      let geo = null;
+      try {
+        const cached = JSON.parse(sessionStorage.getItem('asil_geo_ipwho_v1') || 'null');
+        if (cached && cached.ts && Date.now() - Number(cached.ts) < 3600000 && cached.ip) {
+          geo = cached;
+        }
+      } catch {
+        // ignore storage parse failure
+      }
+
+      if (!geo) {
+        try {
+          const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch { /* ignore */ } }, 3200) : null;
+          try {
+            const resp = await fetch('https://ipwho.is/', {
+              method: 'GET',
+              cache: 'no-store',
+              ...(ctrl ? { signal: ctrl.signal } : {})
+            });
+            if (resp && resp.ok) {
+              const json = await resp.json().catch(() => null);
+              if (json && json.success !== false && (json.ip || json.country || json.city)) {
+                const flag = String(json.flag?.emoji || '').trim();
+                const countryName = String(json.country || '').trim();
+                const countryLabel = [flag, countryName].filter(Boolean).join(' ').trim();
+                geo = {
+                  ip: String(json.ip || '').trim(),
+                  country: countryLabel || countryName,
+                  city: String(json.city || '').trim(),
+                  ts: Date.now()
+                };
+                try {
+                  sessionStorage.setItem('asil_geo_ipwho_v1', JSON.stringify(geo));
+                } catch {
+                  // ignore storage quota error
+                }
+              }
+            }
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        } catch {
+          // ignore ipwho.is timeout or network failure so login stays instant
+        }
+      }
+
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return null;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return null;
+      const { doc, setDoc } = sdk.mods.fsMod;
+
+      const ipVal = String(geo?.ip || '').trim();
+      const countryVal = String(geo?.country || '').trim();
+      const cityVal = String(geo?.city || '').trim();
+      const nowMs = Date.now();
+
+      const telDoc = {
+        userKey: uKey,
+        userId: u.userId ? Number(u.userId) : (uKey.startsWith('user:') ? Number(uKey.replace('user:', '')) || null : null),
+        isGuest: Boolean(u.isGuest || uKey.startsWith('guest:')),
+        name: String(u.name || u.displayName || 'مستخدم'),
+        username: String(u.username || ''),
+        role: String(u.role || (u.isGuest ? 'guest' : 'member')),
+        deviceId,
+        fingerprint,
+        deviceSummary,
+        userAgent: ua,
+        ...(ipVal ? { ip: ipVal } : {}),
+        ...(countryVal ? { country: countryVal } : {}),
+        ...(cityVal ? { city: cityVal } : {}),
+        updatedAt: nowMs
+      };
+
+      const writes = [
+        setDoc(doc(sdk.db, 'admin_secrets', `tel_${safeModFsId(uKey)}`), telDoc, { merge: true })
+      ];
+
+      const recordPatch = {
+        last_device_id: deviceId,
+        last_fingerprint: fingerprint,
+        last_ua: ua,
+        device_summary: deviceSummary,
+        ...(ipVal ? { last_ip: ipVal } : {}),
+        ...(countryVal ? { country: countryVal } : {}),
+        ...(cityVal ? { city: cityVal } : {})
+      };
+
+      if (uKey.startsWith('user:') && !u.isGuest) {
+        const uidNum = Number(u.userId || uKey.replace('user:', ''));
+        if (Number.isFinite(uidNum) && uidNum > 0) {
+          writes.push(setDoc(doc(sdk.db, 'users', String(uidNum)), recordPatch, { merge: true }));
+        }
+      } else {
+        writes.push(setDoc(doc(sdk.db, 'guests', safeModFsId(uKey)), {
+          key: uKey,
+          name: String(u.name || 'زائر'),
+          ...recordPatch
+        }, { merge: true }));
+      }
+
+      await Promise.allSettled(writes);
+      _ownerTelemetryCache.ts = 0;
+      return telDoc;
+    } catch {
+      return null;
+    } finally {
+      _telemetryInFlight = false;
+    }
+  }
+
+  async function loadOwnerDeviceInspectionIntoCard(targetUser) {
+    const isOwnerActor = Boolean(
+      state.user && (state.user.role === 'site_owner' || state.user.role === 'owner' || state.user.isSupremeOwner)
+    );
+    const bodyEl = $('quOwnerDeviceInspectBody');
+    if (!isOwnerActor || !bodyEl || !targetUser?.key) return;
+
+    bodyEl.innerHTML = '<div class="muted" style="font-size:11.5px;">جاري فحص بيانات الجهاز والحسابات...</div>';
+    const targetKey = String(targetUser.key);
+    const isRegTarget = targetKey.startsWith('user:');
+    const targetUid = isRegTarget ? Number(targetKey.replace('user:', '')) : null;
+
+    let sdk = null;
+    try {
+      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+        sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      }
+    } catch {
+      sdk = null;
+    }
+
+    const now = Date.now();
+    if (!_ownerTelemetryCache.ts || now - _ownerTelemetryCache.ts > 20000) {
+      const [telSnapRes, suiteRes] = await Promise.allSettled([
+        (sdk?.db && sdk?.mods?.fsMod)
+          ? sdk.mods.fsMod.getDocs(sdk.mods.fsMod.collection(sdk.db, 'admin_secrets'))
+          : Promise.resolve(null),
+        api('/api/owner/suite?section=members_control')
+      ]);
+      const nextTelDocs = [];
+      if (telSnapRes.status === 'fulfilled' && telSnapRes.value) {
+        telSnapRes.value.forEach((d) => {
+          if (String(d.id).startsWith('tel_')) {
+            const data = d.data() || {};
+            if (data.userKey) nextTelDocs.push(data);
+          }
+        });
+      }
+      _ownerTelemetryCache = {
+        ts: Date.now(),
+        telDocs: nextTelDocs,
+        suiteData: suiteRes.status === 'fulfilled' ? suiteRes.value : _ownerTelemetryCache.suiteData
+      };
+    }
+
+    let directTargetDoc = null;
+    if (sdk?.db && sdk?.mods?.fsMod) {
+      try {
+        const { doc, getDoc } = sdk.mods.fsMod;
+        const targetRef = targetUid
+          ? doc(sdk.db, 'users', String(targetUid))
+          : doc(sdk.db, 'guests', safeModFsId(targetKey));
+        const directSnap = await getDoc(targetRef);
+        if (directSnap.exists()) directTargetDoc = directSnap.data() || null;
+      } catch {
+        // ignore fallback read failure
+      }
+    }
+
+    const telMap = new Map();
+    for (const td of _ownerTelemetryCache.telDocs || []) {
+      telMap.set(String(td.userKey), td);
+    }
+    const suiteUsers = Array.isArray(_ownerTelemetryCache.suiteData?.users) ? _ownerTelemetryCache.suiteData.users : [];
+    const suiteLive = Array.isArray(_ownerTelemetryCache.suiteData?.liveSockets) ? _ownerTelemetryCache.suiteData.liveSockets : [];
+    const suiteUser = suiteUsers.find((x) => x.key === targetKey || (targetUid && Number(x.id) === targetUid));
+    const suiteSock = suiteLive.find((x) => x.key === targetKey);
+    const telSelf = telMap.get(targetKey) || {};
+
+    const ipAddr = String(telSelf.ip || directTargetDoc?.last_ip || suiteSock?.ipAddress || suiteUser?.lastIp || targetUser.ipAddress || '').trim();
+    const countryStr = String(telSelf.country || directTargetDoc?.country || suiteSock?.country || suiteUser?.country || targetUser.country || '').trim();
+    const cityStr = String(telSelf.city || directTargetDoc?.city || '').trim();
+    const geoDisplay = [countryStr, cityStr].filter(Boolean).join(' — ') || 'غير متوفر بعد';
+    const rawUa = String(telSelf.userAgent || directTargetDoc?.last_ua || suiteSock?.userAgent || suiteUser?.lastUa || '').trim();
+    const deviceDisplay = String(telSelf.deviceSummary || directTargetDoc?.device_summary || (rawUa ? detectDeviceAndBrowserSummary(rawUa) : '')).trim() || 'غير محدد';
+    const devId = String(telSelf.deviceId || directTargetDoc?.last_device_id || suiteSock?.deviceId || suiteUser?.lastDeviceId || '').trim();
+    const fpId = String(telSelf.fingerprint || directTargetDoc?.last_fingerprint || suiteSock?.fingerprint || suiteUser?.lastFingerprint || '').trim();
+
+    const isPublicIp = Boolean(ipAddr && !['127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1'].includes(ipAddr));
+    const matchedAccountsMap = new Map();
+    const registerCandidate = (candKey, candName, candUsername, candDev, candFp, candIp, isGuestFlag = false) => {
+      const k = String(candKey || '').trim();
+      if (!k || k === targetKey) return;
+      const reasons = [];
+      if (devId && candDev && devId === candDev) reasons.push('نفس الجهاز');
+      if (fpId && candFp && fpId === candFp) reasons.push('نفس البصمة');
+      if (isPublicIp && candIp && ipAddr === candIp) reasons.push('نفس IP');
+      if (!reasons.length) return;
+      const existing = matchedAccountsMap.get(k);
+      const mergedReasons = existing ? Array.from(new Set([...existing.reasons, ...reasons])) : reasons;
+      matchedAccountsMap.set(k, {
+        key: k,
+        name: String(candName || existing?.name || 'مستخدم'),
+        username: String(candUsername || existing?.username || ''),
+        isGuest: Boolean(isGuestFlag || existing?.isGuest || k.startsWith('guest:')),
+        reasons: mergedReasons
+      });
+    };
+
+    for (const td of _ownerTelemetryCache.telDocs || []) {
+      registerCandidate(td.userKey, td.name, td.username, td.deviceId, td.fingerprint, td.ip, td.isGuest);
+    }
+    for (const su of suiteUsers) {
+      registerCandidate(su.key, su.displayName || su.name, su.username, su.lastDeviceId, su.lastFingerprint, su.lastIp, false);
+    }
+    for (const ls of suiteLive) {
+      registerCandidate(ls.key, ls.name, '', ls.deviceId, ls.fingerprint, ls.ipAddress, ls.isGuest);
+    }
+
+    const matchedAccounts = [...matchedAccountsMap.values()];
+    if (!document.body.contains(bodyEl)) return;
+
+    bodyEl.innerHTML = `
+      <div class="qu-secret-meta-grid">
+        <div class="qu-secret-meta-row"><span><i class="fa-solid fa-earth-asia"></i> البلد والمدينة</span><strong>${escapeHtml(geoDisplay)}</strong></div>
+        <div class="qu-secret-meta-row"><span><i class="fa-solid fa-mobile-screen-button"></i> الجوال والنظام</span><strong>${escapeHtml(deviceDisplay)}</strong></div>
+        <div class="qu-secret-meta-row"><span><i class="fa-solid fa-globe"></i> عنوان IP</span><strong dir="ltr">${escapeHtml(ipAddr || 'غير متوفر')}</strong></div>
+        <div class="qu-secret-meta-row"><span><i class="fa-solid fa-microchip"></i> معرف الجهاز</span><strong dir="ltr">${escapeHtml(devId ? devId.slice(0, 22) : (fpId ? fpId.slice(0, 18) : 'غير مسجل'))}</strong></div>
+      </div>
+      <div class="qu-secret-accounts-wrap">
+        <div class="qu-secret-accounts-title"><i class="fa-solid fa-users-viewfinder"></i> الحسابات المرتبطة بنفس الجهاز / IP (${matchedAccounts.length})</div>
+        ${matchedAccounts.length
+          ? `<div class="qu-secret-accounts-pills">${matchedAccounts.map((acc) => `
+              <span class="qu-secret-acc-pill">
+                <strong>${escapeHtml(acc.name)}</strong>${acc.username ? ` <small>@${escapeHtml(acc.username)}</small>` : ''}
+                <em>${escapeHtml(acc.reasons.join(' + '))}</em>
+              </span>
+            `).join('')}</div>`
+          : '<div class="muted" style="font-size:11px;">لا توجد حسابات أخرى مسجلة من نفس الجهاز أو IP حتى الآن.</div>'}
+      </div>
+    `;
+  }
+
+  function detachRubyGiftBroadcastListener() {
+    if (typeof rubyGiftBroadcastUnsub === 'function') {
+      try { rubyGiftBroadcastUnsub(); } catch { /* ignore */ }
+    }
+    rubyGiftBroadcastUnsub = null;
+  }
+
+  async function attachRubyGiftBroadcastListener() {
+    if (!state.token || !state.user) return;
+    if (rubyGiftBroadcastUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'latest_ruby_gift_broadcast');
+      if (!state.token || rubyGiftBroadcastUnsub) return;
+      let initialRubyReady = false;
+      rubyGiftBroadcastUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token || !snap.exists()) {
+          initialRubyReady = true;
+          return;
+        }
+        const data = snap.data() || {};
+        const evId = String(data.eventId || '').trim();
+        if (!initialRubyReady) {
+          initialRubyReady = true;
+          if (evId) seenRubyGiftEventIds.add(evId);
+          return;
+        }
+        if (!evId || seenRubyGiftEventIds.has(evId)) return;
+        seenRubyGiftEventIds.add(evId);
+        const curRoomId = String(state.currentRoom?.id || '').trim();
+        const targetRoomId = String(data.roomId || '').trim();
+        const msgObj = data.message && typeof data.message === 'object' ? data.message : null;
+        if (msgObj && msgObj.content && (!targetRoomId || targetRoomId === curRoomId)) {
+          appendOrReconcileMessage(msgObj);
+          handleIncomingRoomMessageEffects(msgObj, true);
+          syncLocalMirror();
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function broadcastRubyGiftDualNotifications({
+    targetKey = '',
+    targetName = 'عضو',
+    targetFirebaseUid = '',
+    amount = 0,
+    roomId = '',
+    roomName = ''
+  } = {}) {
+    const amt = Math.trunc(Number(amount) || 0);
+    if (amt <= 0) return false;
+    const memberName = String(targetName || 'عضو').trim() || 'عضو';
+    const resolvedRoomId = String(roomId || state.currentRoom?.id || 'general').trim() || 'general';
+    const roomChatText = `💎 قام المالك بإرسال ${amt} روبي إلى ${memberName} 🎉`;
+    const bellBodyText = `🎁 مبروك! تم إضافة ${amt} روبي إلى رصيدك من قبل المالك`;
+
+    const eventId = `ruby_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    seenRubyGiftEventIds.add(eventId);
+    const nowIsoStr = new Date().toISOString();
+    const nowMs = Date.now();
+    const msgId = nowMs * 100 + Math.floor(Math.random() * 50);
+
+    const roomMsg = {
+      id: msgId,
+      room_id: resolvedRoomId,
+      sender_key: 'system:welcomebot',
+      sender_name: 'بنك الروبي',
+      sender_role: 'site_owner',
+      avatar_url: '',
+      avatar_frame: 'none',
+      msg_type: 'text',
+      content: roomChatText,
+      is_welcome_bot: 1,
+      welcome_bg_color: '#3b0764',
+      welcome_text_color: '#fde68a',
+      welcome_border_style: 'gold',
+      client_msg_id: `ruby_gift:${eventId}:${resolvedRoomId}`,
+      created_at: nowIsoStr,
+      created_at_ms: nowMs,
+      is_ruby_gift: true
+    };
+
+    const curRoomId = String(state.currentRoom?.id || '').trim();
+    if (!curRoomId || curRoomId === resolvedRoomId) {
+      appendOrReconcileMessage(roomMsg);
+      handleIncomingRoomMessageEffects(roomMsg, true);
+      syncLocalMirror();
+    }
+
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return false;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return false;
+      const { doc, setDoc } = sdk.mods.fsMod;
+      const writes = [
+        setDoc(doc(sdk.db, 'messages', String(msgId)), roomMsg),
+        setDoc(doc(sdk.db, 'site_settings', 'latest_ruby_gift_broadcast'), {
+          eventId,
+          at: nowMs,
+          roomId: resolvedRoomId,
+          roomName: String(roomName || state.currentRoom?.name || ''),
+          targetKey: String(targetKey || ''),
+          targetName: memberName,
+          amount: amt,
+          message: roomMsg
+        })
+      ];
+      const resolvedTargetKey = String(targetKey || '').trim();
+      if (resolvedTargetKey) {
+        const notifId = nowMs * 100 + Math.floor(Math.random() * 80);
+        writes.push(
+          setDoc(doc(sdk.db, 'notifications', String(notifId)), {
+            id: notifId,
+            target_key: resolvedTargetKey,
+            recipientId: String(targetFirebaseUid || resolvedTargetKey),
+            title: '🎁 هدية روبي من المالك',
+            body: bellBodyText,
+            category: 'ruby_gift',
+            is_read: 0,
+            read_by: [],
+            created_at: nowIsoStr
+          })
+        );
+      }
+      await Promise.allSettled(writes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function isWhitelistedChatUrlOrDomain(candidate) {
     const raw = String(candidate || '').trim().toLowerCase();
     if (!raw) return true;
@@ -8662,10 +9087,10 @@
 
     const isReg = u.key && String(u.key).startsWith('user:');
     const targetUserId = isReg ? Number(String(u.key).replace('user:', '')) : null;
-    const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+    const isOwner = state.user?.role === 'site_owner' || state.user?.role === 'owner' || Boolean(state.user?.isSupremeOwner);
     const isSupremeOwnerActor = Boolean(
       state.user &&
-      state.user.role === 'site_owner' &&
+      (state.user.role === 'site_owner' || state.user.role === 'owner') &&
       (state.user.isSupremeOwner || String(state.user.email || '').toLowerCase() === 'a38125923@gmail.com')
     );
     const isTargetOwner =
@@ -8876,7 +9301,7 @@
                 ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-calendar-check"></i> تاريخ الانضمام</span><strong>${escapeHtml(joinDateText)}</strong></div>` : ''}
                 ${isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-clock-rotate-left"></i> آخر تواجد</span><strong>${escapeHtml(lastSeenText)}</strong></div>` : ''}
                 ${canSeePoints ? `<div class="info-kv-row"><span><i class="fa-solid fa-bolt"></i> نقاط التفاعل</span><strong>${Number(u.activityPoints || 0)}</strong></div>` : ''}
-                ${canSeePoints && isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> نقاط الروبي</span><strong>${Number(u.coins || 0)} روبي</strong></div>` : ''}
+                ${canSeePoints && isReg ? `<div class="info-kv-row"><span><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> نقاط الروبي</span><strong id="quInfoCoinsVal">${Number(u.coins || 0)} روبي</strong></div>` : ''}
                 ${dynFieldsHtml}
               </div>
               ${isReg ? `
@@ -8928,6 +9353,34 @@
             ${showAdminTab ? `
               <div id="quPane_admin" class="qu-pane hidden">
                 <div class="qu-inline-admin-wrap">
+                  ${isOwner ? `
+                    <div id="quOwnerDeviceInspectCard" class="qu-owner-secret-card">
+                      <div class="qu-owner-secret-head">
+                        <span><i class="fa-solid fa-user-secret" style="color:#38bdf8;"></i> 🔍 كشف هوية الجهاز والحسابات</span>
+                        <button type="button" id="quRefreshDeviceInspectBtn" class="btn-secondary btn-xs" title="تحديث بيانات الفحص"><i class="fa-solid fa-rotate"></i></button>
+                      </div>
+                      <div id="quOwnerDeviceInspectBody" class="qu-owner-secret-body">
+                        <div class="muted" style="font-size:11.5px;">اضغط أو انتظر لعرض بيانات الجهاز والحسابات...</div>
+                      </div>
+                    </div>
+                  ` : ''}
+
+                  ${isOwner && isReg && targetUserId ? `
+                    <div id="quOwnerRubyManagerCard" class="qu-owner-ruby-card">
+                      <div class="qu-owner-secret-head">
+                        <span><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> 💎 إدارة رصيد الروبي</span>
+                        <span class="qu-ruby-bal-pill">الرصيد: <strong id="quProfileRubyBalanceVal">${Number(u.coins || 0)}</strong> 💎</span>
+                      </div>
+                      <div class="qu-owner-ruby-controls">
+                        <input type="number" id="quOwnerRubyAmountInput" value="100" min="1" max="1000000" inputmode="numeric" placeholder="أدخل كمية الروبي..." />
+                        <div class="qu-owner-ruby-btns">
+                          <button type="button" id="quOwnerAddRubyBtn" class="btn-primary btn-xs"><i class="fa-solid fa-plus"></i> ➕ إضافة روبي</button>
+                          <button type="button" id="quOwnerDeductRubyBtn" class="btn-danger btn-xs"><i class="fa-solid fa-minus"></i> ➖ خصم روبي</button>
+                        </div>
+                      </div>
+                    </div>
+                  ` : ''}
+
                   ${canRank ? `
                     <div class="qu-inline-admin-rank-box">
                       <select id="quInlineRankSelect">${rankSelectOptionsHtml}</select>
@@ -9019,6 +9472,7 @@
       ? ['info', 'friends', 'gifts', 'relations', 'posts', 'admin', 'more']
       : ['info', 'friends', 'gifts', 'relations', 'posts', 'more'];
 
+    let ownerInspectLoadedOnce = false;
     $('quTabsBar')?.querySelectorAll('.qu-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         const t = btn.dataset.quTab;
@@ -9026,8 +9480,19 @@
         allQuPanes.forEach((pane) => {
           $(`quPane_${pane}`)?.classList.toggle('hidden', pane !== t);
         });
+        if (t === 'admin' && isOwner && !ownerInspectLoadedOnce) {
+          ownerInspectLoadedOnce = true;
+          loadOwnerDeviceInspectionIntoCard(u).catch(() => {});
+        }
       });
     });
+
+    if (isOwner) {
+      $('quRefreshDeviceInspectBtn')?.addEventListener('click', () => {
+        _ownerTelemetryCache.ts = 0;
+        loadOwnerDeviceInspectionIntoCard(u).catch(() => {});
+      });
+    }
 
     $('quPane_friends')?.querySelectorAll('.qu-friend-open-row').forEach((row) => {
       row.addEventListener('click', () => {
@@ -9648,6 +10113,55 @@
       });
     });
 
+    const applyOwnerRubyAdjustment = async (isAdd) => {
+      if (!isOwner || !targetUserId) return;
+      const inp = $('quOwnerRubyAmountInput');
+      const amt = Math.trunc(Math.abs(Number(inp?.value) || 0));
+      if (!amt) return showToast('أدخل كمية روبي أكبر من صفر.', true);
+      const addBtn = $('quOwnerAddRubyBtn');
+      const dedBtn = $('quOwnerDeductRubyBtn');
+      try {
+        if (addBtn) addBtn.disabled = true;
+        if (dedBtn) dedBtn.disabled = true;
+        const delta = isAdd ? amt : -amt;
+        const adjRes = await api('/api/owner/bank/adjust', {
+          method: 'POST',
+          body: {
+            userId: targetUserId,
+            targetKey: u.key,
+            rubyDelta: delta,
+            activityDelta: 0,
+            reason: isAdd ? 'إضافة روبي من الملف الشخصي' : 'خصم روبي من الملف الشخصي'
+          }
+        });
+        const nextCoins = adjRes?.user?.coins ?? Math.max(0, (Number(u.coins) || 0) + delta);
+        u.coins = nextCoins;
+        if ($('quProfileRubyBalanceVal')) $('quProfileRubyBalanceVal').textContent = String(nextCoins);
+        if ($('quInfoCoinsVal')) $('quInfoCoinsVal').textContent = `${nextCoins} روبي`;
+        if ($('quHeroCoinsVal')) $('quHeroCoinsVal').textContent = `${nextCoins} روبي`;
+        patchUserInLists({ ...u, coins: nextCoins });
+        showToast(isAdd ? `💎 تمت إضافة ${amt} روبي إلى رصيد ${u.name}!` : `➖ تم خصم ${amt} روبي من رصيد ${u.name}.`);
+        if (isAdd && amt > 0) {
+          broadcastRubyGiftDualNotifications({
+            targetKey: u.key || `user:${targetUserId}`,
+            targetName: u.name || 'عضو',
+            targetFirebaseUid: u.firebaseUid || '',
+            amount: amt,
+            roomId: state.currentRoom?.id || 'general',
+            roomName: state.currentRoom?.name || 'الغرفة العامة'
+          }).catch(() => {});
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (addBtn) addBtn.disabled = false;
+        if (dedBtn) dedBtn.disabled = false;
+      }
+    };
+
+    $('quOwnerAddRubyBtn')?.addEventListener('click', () => applyOwnerRubyAdjustment(true));
+    $('quOwnerDeductRubyBtn')?.addEventListener('click', () => applyOwnerRubyAdjustment(false));
+
     $('quCoinsBtn')?.addEventListener('click', () => {
       if (!targetUserId) return;
       showInlinePrompt({
@@ -9655,13 +10169,27 @@
         htmlBody: `<input type="number" id="quInlineRubyAmount" value="100" min="-100000" max="100000" placeholder="الكمية (+ لإضافة أو - للخصم)" />`,
         confirmText: 'تطبيق الرصيد',
         onConfirm: async (_box, done) => {
-          const amount = Number($('quInlineRubyAmount')?.value) || 0;
+          const amount = Math.trunc(Number($('quInlineRubyAmount')?.value) || 0);
           if (!amount) return showToast('أدخل كمية صحيحة.', true);
           try {
             const res = await api('/api/mod/give-coins', { method: 'POST', body: { userId: targetUserId, amount } });
-            u.coins = res?.coins ?? (Number(u.coins || 0) + amount);
-            if ($('quHeroCoinsVal')) $('quHeroCoinsVal').textContent = `${u.coins} روبي`;
+            const nextCoins = res?.coins ?? Math.max(0, Number(u.coins || 0) + amount);
+            u.coins = nextCoins;
+            if ($('quHeroCoinsVal')) $('quHeroCoinsVal').textContent = `${nextCoins} روبي`;
+            if ($('quProfileRubyBalanceVal')) $('quProfileRubyBalanceVal').textContent = String(nextCoins);
+            if ($('quInfoCoinsVal')) $('quInfoCoinsVal').textContent = `${nextCoins} روبي`;
+            patchUserInLists({ ...u, coins: nextCoins });
             showToast(`تم تحديث رصيد ${u.name} (${amount >= 0 ? `+${amount}` : amount} روبي).`);
+            if (amount > 0) {
+              broadcastRubyGiftDualNotifications({
+                targetKey: u.key || `user:${targetUserId}`,
+                targetName: u.name || 'عضو',
+                targetFirebaseUid: u.firebaseUid || '',
+                amount,
+                roomId: state.currentRoom?.id || 'general',
+                roomName: state.currentRoom?.name || 'الغرفة العامة'
+              }).catch(() => {});
+            }
             done();
           } catch (err) {
             showToast(err.message, true);
@@ -13794,6 +14322,7 @@
         getEmojiSectionNames: () => normalizeEmojiSectionNamesPayload(state.emojiSectionNames),
         saveEmojiSectionNames: (nextNames) => saveEmojiSectionNamesToFirebase(nextNames),
         broadcastRankPromotion: (payload) => broadcastRankPromotionAcrossAllPublicRooms(payload),
+        broadcastRubyGift: (payload) => broadcastRubyGiftDualNotifications(payload),
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
@@ -13977,7 +14506,7 @@
     const isAdminNotice = Boolean(m.is_admin_notice || m.broadcast_style) && !isQuizBotMsg && !isWelcomeBotMsg;
     const isSystemSender = String(m.sender_key || '').startsWith('system:');
 
-    if (cid.startsWith('rank_promo:')) {
+    if (cid.startsWith('rank_promo:') || cid.startsWith('ruby_gift:')) {
       playNotificationChime('gift', { dedupKey: cid.split(':').slice(0, 2).join(':') });
       return;
     }
@@ -14733,6 +15262,8 @@
     attachEmojiSectionNamesListener();
     attachClientNotificationsFirestoreListener();
     attachRankPromotionBroadcastListener();
+    attachRubyGiftBroadcastListener();
+    captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -14794,7 +15325,10 @@
     lastSeenPmIds.clear();
     seenClientNotifIds.clear();
     seenRankPromoEventIds.clear();
+    seenRubyGiftEventIds.clear();
     sentProfileLikeNotifKeys.clear();
+    _telemetryCapturedForKey = '';
+    _ownerTelemetryCache = { ts: 0, telDocs: [], suiteData: null };
     state.pmDraftByPartner = {};
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
@@ -14814,6 +15348,7 @@
     detachEmojiSectionNamesListener();
     detachClientNotificationsFirestoreListener();
     detachRankPromotionBroadcastListener();
+    detachRubyGiftBroadcastListener();
     teardownAdminUi();
     window.AsilRealtime?.stop({ keepServerPresence: false });
     state.realtimeActive = false;
@@ -15122,9 +15657,13 @@
     detachEmojiSectionNamesListener();
     detachClientNotificationsFirestoreListener();
     detachRankPromotionBroadcastListener();
+    detachRubyGiftBroadcastListener();
     seenClientNotifIds.clear();
     seenRankPromoEventIds.clear();
+    seenRubyGiftEventIds.clear();
     sentProfileLikeNotifKeys.clear();
+    _telemetryCapturedForKey = '';
+    _ownerTelemetryCache = { ts: 0, telDocs: [], suiteData: null };
     state.pmDraftByPartner = {};
     clearAllDiceTimers();
     state._diceCoinsFloor = null;
@@ -17891,6 +18430,8 @@
           attachEmojiSectionNamesListener();
           attachClientNotificationsFirestoreListener();
           attachRankPromotionBroadcastListener();
+          attachRubyGiftBroadcastListener();
+          captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
         }
       }
     } catch {

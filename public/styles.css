@@ -5684,6 +5684,196 @@ textarea:focus {
   border: 1.5px solid #fda4af;
 }
 
+/* OWNER SECRET DEVICE INSPECTOR & INLINE RUBY MANAGER */
+.qu-owner-secret-card,
+.qu-owner-ruby-card {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 12px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #f8fafc;
+}
+
+.qu-owner-secret-card {
+  background: linear-gradient(145deg, #0f172a 0%, #1e1b4b 100%);
+  border: 1.5px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.25);
+}
+
+.qu-owner-ruby-card {
+  background: linear-gradient(145deg, #1f0d1c 0%, #2d1022 100%);
+  border: 1.5px solid rgba(244, 63, 94, 0.45);
+  box-shadow: 0 6px 18px rgba(45, 16, 34, 0.25);
+}
+
+.qu-owner-secret-card .muted,
+.qu-owner-ruby-card .muted {
+  color: #cbd5e1;
+}
+
+.qu-owner-secret-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.qu-owner-secret-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qu-ruby-bal-pill {
+  background: rgba(244, 63, 94, 0.2);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: #ffe4e6;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.qu-owner-ruby-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+}
+
+.qu-owner-ruby-controls input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(251, 113, 133, 0.4);
+  background: rgba(15, 23, 42, 0.65);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  outline: none;
+}
+
+.qu-owner-ruby-controls input[type="number"]:focus {
+  border-color: #fb7185;
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.25);
+}
+
+.qu-owner-ruby-btns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  width: 100%;
+}
+
+.qu-owner-ruby-btns button {
+  min-height: 34px;
+  font-weight: 800;
+  justify-content: center;
+}
+
+.qu-secret-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.qu-secret-meta-row {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.qu-secret-meta-row span {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.qu-secret-meta-row strong {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qu-secret-accounts-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.28);
+}
+
+.qu-secret-accounts-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #bae6fd;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qu-secret-accounts-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.qu-secret-acc-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: #e0f2fe;
+}
+
+.qu-secret-acc-pill small {
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.qu-secret-acc-pill em {
+  font-style: normal;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+}
+
+@media (max-width: 480px) {
+  .qu-secret-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ========================================================
    EXCLUSIVE OWNER IDENTITY: ROYAL FOUNDER ECLIPSE
 ======================================================== */

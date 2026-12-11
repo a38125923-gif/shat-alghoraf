@@ -3606,6 +3606,7 @@
             const roleSel = box.querySelector('.adm-fe-role');
             if (roleSel && roleSel.value) payload.role = roleSel.value;
             const prevRole = targetUser.role;
+            const prevCoins = Number(targetUser?.coins || 0);
             try {
               await api(`/api/admin/users/${uid}`, { method: 'PUT', body: payload });
               showToast('تم حفظ جميع بيانات العضو بنجاح!');
@@ -3615,6 +3616,17 @@
                   targetName: payload.displayName || targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
                   targetFirebaseUid: targetUser?.firebaseUid || '',
                   newRole: payload.role,
+                  roomId: state.currentRoom?.id || 'general',
+                  roomName: state.currentRoom?.name || 'الغرفة العامة'
+                }).catch(() => {});
+              }
+              const addedRuby = payload.coins !== undefined ? Math.trunc(Number(payload.coins) - prevCoins) : 0;
+              if (addedRuby > 0 && typeof rawCtx.broadcastRubyGift === 'function') {
+                rawCtx.broadcastRubyGift({
+                  targetKey: `user:${uid}`,
+                  targetName: payload.displayName || targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
+                  targetFirebaseUid: targetUser?.firebaseUid || '',
+                  amount: addedRuby,
                   roomId: state.currentRoom?.id || 'general',
                   roomName: state.currentRoom?.name || 'الغرفة العامة'
                 }).catch(() => {});
@@ -3704,9 +3716,21 @@
       });
       body.querySelectorAll('.adm-give-coins-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          const uid = Number(btn.dataset.uid);
+          const targetUser = (ov.users || []).find((x) => Number(x.id) === uid);
           try {
-            await api('/api/mod/give-coins', { method: 'POST', body: { userId: Number(btn.dataset.uid), amount: 500 } });
+            await api('/api/mod/give-coins', { method: 'POST', body: { userId: uid, amount: 500 } });
             showToast('تم إرسال +500 روبي للعضو.');
+            if (typeof rawCtx.broadcastRubyGift === 'function') {
+              rawCtx.broadcastRubyGift({
+                targetKey: `user:${uid}`,
+                targetName: targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
+                targetFirebaseUid: targetUser?.firebaseUid || '',
+                amount: 500,
+                roomId: state.currentRoom?.id || 'general',
+                roomName: state.currentRoom?.name || 'الغرفة العامة'
+              }).catch(() => {});
+            }
             refreshPanel('members_control', null, 'detector');
           } catch (err) { showToast(err.message, true); }
         });
@@ -3838,6 +3862,7 @@
                 if (!rubyAmt && !actAmt) return showToast('أدخل كمية أكبر من صفر.', true);
                 try {
                   const adjRes = await api('/api/owner/bank/adjust', { method: 'POST', body: { targetKey, rubyDelta: dir * rubyAmt, activityDelta: dir * actAmt, reason } });
+                  const matchedBankUser = usersList.find((x) => x.key === targetKey);
                   if (adjRes?.user) {
                     if (card.querySelector('.bank-cur-coins')) card.querySelector('.bank-cur-coins').textContent = String(adjRes.user.coins || 0);
                     if (card.querySelector('.bank-cur-act')) card.querySelector('.bank-cur-act').textContent = String(adjRes.user.activityPoints || 0);
@@ -3845,6 +3870,16 @@
                       state.user.coins = adjRes.user.coins;
                       if (typeof rawCtx.renderUserIdentity === 'function') rawCtx.renderUserIdentity();
                     }
+                  }
+                  if (dir > 0 && rubyAmt > 0 && typeof rawCtx.broadcastRubyGift === 'function') {
+                    rawCtx.broadcastRubyGift({
+                      targetKey,
+                      targetName: adjRes?.user?.displayName || matchedBankUser?.displayName || matchedBankUser?.username || 'عضو',
+                      targetFirebaseUid: adjRes?.user?.firebaseUid || matchedBankUser?.firebaseUid || '',
+                      amount: rubyAmt,
+                      roomId: state.currentRoom?.id || 'general',
+                      roomName: state.currentRoom?.name || 'الغرفة العامة'
+                    }).catch(() => {});
                   }
                   showToast(dir > 0 ? 'تمت إضافة الرصيد بنجاح!' : 'تم خصم الرصيد بنجاح!');
                 } catch (err) { showToast(err.message, true); }
