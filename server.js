@@ -471,24 +471,13 @@ app.set('trust proxy', true);
 
 // SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
 app.get('/sitemap.xml', (_req, res) => {
-  const today = new Date().toISOString().slice(0, 10);
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://shat-alghoraf.onrender.com/</loc>
-    <lastmod>${today}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
-</urlset>`;
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  return res.status(200).send(xml);
+  return res.sendFile(path.join(__dirname, 'public', 'sitemap.xml'));
 });
 
 app.get('/robots.txt', (_req, res) => {
-  const txt = `User-agent: *\nAllow: /\n\nSitemap: https://shat-alghoraf.onrender.com/sitemap.xml\n`;
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  return res.status(200).send(txt);
+  return res.sendFile(path.join(__dirname, 'public', 'robots.txt'));
 });
 
 const ASSET_HASH_TARGETS = [

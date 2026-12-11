@@ -4683,7 +4683,7 @@
     const siteTitleName = String(s.site_name || '').trim();
     document.title = siteTitleName
       ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
-      : 'شات العرب الاصيل - دردشة كتابية وصوتية مجانية';
+      : 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مجانية';
     if ($('authSiteName')) $('authSiteName').textContent = s.site_name || 'شات الغرف المباشر';
     if ($('authSiteDesc')) {
       const rawSiteDesc = String(s.site_description || '').trim();
@@ -4701,7 +4701,7 @@
     const siteLogoBust = getSettingsMediaBustToken(s);
     const authLogoEl = $('authSiteLogo');
     if (authLogoEl) {
-      authLogoEl.alt = 'شعار شات العرب الأصيل';
+      authLogoEl.alt = 'شعار شات العرب الاصيل';
       authLogoEl.setAttribute('width', '150');
       authLogoEl.setAttribute('height', '150');
       if (s.site_logo) {
