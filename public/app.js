@@ -764,7 +764,8 @@
       arabic_stickers: '',
       animated: '',
       custom: ''
-    }
+    },
+    pmDraftByPartner: {}
   };
 
   const $ = (id) => document.getElementById(id);
@@ -3212,6 +3213,334 @@
         : `<i class="${def.iconClass}"></i>`;
       return `<button type="button" class="ep-tab${def.key === activeTab ? ' active' : ''}" data-ep-tab="${def.key}" title="${escapeHtml(titleText)}" aria-label="${escapeHtml(titleText)}">${inner}</button>`;
     }).join('');
+  }
+
+  function safeModFsId(raw) {
+    return String(raw || '').replace(/[^a-zA-Z0-9:_-]/g, '_');
+  }
+
+  const seenClientNotifIds = new Set();
+  const seenRankPromoEventIds = new Set();
+  const sentProfileLikeNotifKeys = new Set();
+  let clientNotifFirestoreUnsub = null;
+  let rankPromoBroadcastUnsub = null;
+
+  function deliverRealtimeNotificationToUi(notif, opts = {}) {
+    if (!notif || notif.category === 'news') return false;
+    const idStr = notif.id != null ? String(notif.id) : '';
+    if (idStr && seenClientNotifIds.has(idStr)) return false;
+    if (idStr) seenClientNotifIds.add(idStr);
+    playNotificationChime('notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
+    const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
+    if (!idStr || !cur.some((n) => String(n?.id || '') === idStr)) {
+      state.social.notifications = [notif, ...cur].slice(0, 50);
+    }
+    if (Number(notif.is_read) === 0 || notif.is_read === undefined || notif.is_read === false) {
+      lastSeenNotifCount = Math.max(0, Number(lastSeenNotifCount || 0) + 1);
+      updateNotificationBadge(lastSeenNotifCount);
+    }
+    if (opts.showToastAlert !== false) {
+      if (notif.body) showToast(notif.body);
+      else if (notif.title) showToast(notif.title);
+    }
+    return true;
+  }
+
+  function detachClientNotificationsFirestoreListener() {
+    if (typeof clientNotifFirestoreUnsub === 'function') {
+      try { clientNotifFirestoreUnsub(); } catch { /* ignore */ }
+    }
+    clientNotifFirestoreUnsub = null;
+  }
+
+  async function attachClientNotificationsFirestoreListener() {
+    if (!state.token || !state.user?.key) return;
+    if (clientNotifFirestoreUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token || !state.user?.key) return;
+      const { collection, query, where, onSnapshot } = sdk.mods.fsMod;
+      const myKey = String(state.user.key);
+      const q = query(collection(sdk.db, 'notifications'), where('target_key', '==', myKey));
+      if (!state.token || clientNotifFirestoreUnsub) return;
+      let initialSnapshotLoaded = false;
+      clientNotifFirestoreUnsub = onSnapshot(q, (snap) => {
+        if (!state.token || !state.user?.key) return;
+        const changes = snap.docChanges();
+        if (!initialSnapshotLoaded) {
+          initialSnapshotLoaded = true;
+          const bootList = [];
+          snap.forEach((d) => {
+            const data = d.data() || {};
+            const nid = String(data.id ?? d.id ?? '');
+            if (nid) seenClientNotifIds.add(nid);
+            if (data.category !== 'news' && data.category !== 'pm') {
+              bootList.push({ id: Number(nid) || nid, ...data });
+            }
+          });
+          if (bootList.length) {
+            const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
+            const knownIds = new Set(cur.map((x) => String(x?.id || '')));
+            const merged = [...cur];
+            for (const item of bootList) {
+              if (!knownIds.has(String(item.id))) merged.push(item);
+            }
+            merged.sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
+            state.social.notifications = merged.slice(0, 50);
+          }
+          return;
+        }
+        for (const ch of changes) {
+          if (ch.type !== 'added') continue;
+          const data = ch.doc.data() || {};
+          if (data.category === 'news' || data.category === 'pm') continue;
+          const nid = data.id != null ? data.id : (Number(ch.doc.id) || ch.doc.id);
+          const notifObj = { id: nid, ...data };
+          deliverRealtimeNotificationToUi(notifObj, { showToastAlert: true });
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  function detachRankPromotionBroadcastListener() {
+    if (typeof rankPromoBroadcastUnsub === 'function') {
+      try { rankPromoBroadcastUnsub(); } catch { /* ignore */ }
+    }
+    rankPromoBroadcastUnsub = null;
+  }
+
+  async function attachRankPromotionBroadcastListener() {
+    if (!state.token || !state.user) return;
+    if (rankPromoBroadcastUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'latest_rank_promotion');
+      if (!state.token || rankPromoBroadcastUnsub) return;
+      let initialPromoReady = false;
+      rankPromoBroadcastUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token || !snap.exists()) {
+          initialPromoReady = true;
+          return;
+        }
+        const data = snap.data() || {};
+        const evId = String(data.eventId || '').trim();
+        if (!initialPromoReady) {
+          initialPromoReady = true;
+          if (evId) seenRankPromoEventIds.add(evId);
+          return;
+        }
+        if (!evId || seenRankPromoEventIds.has(evId)) return;
+        seenRankPromoEventIds.add(evId);
+        const curRoomId = String(state.currentRoom?.id || '').trim();
+        const roomMessages = data.roomMessages && typeof data.roomMessages === 'object' ? data.roomMessages : {};
+        const msgForRoom = curRoomId ? roomMessages[curRoomId] : null;
+        if (msgForRoom && msgForRoom.content) {
+          appendOrReconcileMessage(msgForRoom);
+          handleIncomingRoomMessageEffects(msgForRoom, true);
+          syncLocalMirror();
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function broadcastRankPromotionAcrossAllPublicRooms({
+    targetKey = '',
+    targetName = 'عضو',
+    targetFirebaseUid = '',
+    newRole = '',
+    roomId = '',
+    roomName = ''
+  } = {}) {
+    if (!newRole) return false;
+    const rk = getRank(newRole);
+    const newRoleLabel = String(rk?.label || newRole || 'رتبة جديدة').trim();
+    const memberName = String(targetName || 'عضو').trim() || 'عضو';
+    const resolvedRoomId = String(roomId || state.currentRoom?.id || 'general').trim() || 'general';
+    const matchedRoom = (state.rooms || []).find((r) => String(r?.id) === resolvedRoomId);
+    const originRoomName = String(roomName || matchedRoom?.name || state.currentRoom?.name || 'الغرفة العامة').trim() || 'الغرفة العامة';
+
+    const promoRoomText = `👑 تهانينا! تم ترقية ${memberName} إلى رتبة ${newRoleLabel} في ${originRoomName} 🎉`;
+    const promoNotifBody = `🌟 مبروك! تم ترقية رتبتك إلى ${newRoleLabel}`;
+
+    const eventId = `promo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    seenRankPromoEventIds.add(eventId);
+    const nowIsoStr = new Date().toISOString();
+    const nowMs = Date.now();
+    const baseId = nowMs * 100 + Math.floor(Math.random() * 50);
+
+    let roomsList = [];
+    let sdk = null;
+    try {
+      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+        sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      }
+      if (sdk?.db && sdk?.mods?.fsMod) {
+        const { collection, getDocs } = sdk.mods.fsMod;
+        const roomsSnap = await getDocs(collection(sdk.db, 'rooms'));
+        roomsSnap.forEach((d) => {
+          const rData = d.data() || {};
+          roomsList.push({ id: String(rData.id || d.id), ...rData });
+        });
+      }
+    } catch {
+      // fallback to state.rooms below
+    }
+    if (!roomsList.length) {
+      roomsList = Array.isArray(state.rooms) ? [...state.rooms] : [];
+    }
+    const publicRooms = [];
+    const seenRoomIds = new Set();
+    for (const rm of roomsList) {
+      const rid = String(rm?.id || '').trim();
+      if (!rid || seenRoomIds.has(rid)) continue;
+      const isLocked = Boolean(rm.hasPassword || rm.password_hash || rm.password);
+      if (isLocked) continue;
+      seenRoomIds.add(rid);
+      publicRooms.push(rm);
+    }
+    if (!publicRooms.length && state.currentRoom && !state.currentRoom.hasPassword) {
+      publicRooms.push(state.currentRoom);
+    }
+
+    const roomMessages = {};
+    publicRooms.forEach((rm, idx) => {
+      const rid = String(rm.id);
+      const msgId = baseId + idx + 1;
+      roomMessages[rid] = {
+        id: msgId,
+        room_id: rid,
+        sender_key: 'system:welcomebot',
+        sender_name: 'تهنئة الترقية',
+        sender_role: 'site_owner',
+        avatar_url: '',
+        avatar_frame: 'none',
+        msg_type: 'text',
+        content: promoRoomText,
+        is_welcome_bot: 1,
+        welcome_bg_color: '#1e1b4b',
+        welcome_text_color: '#fef08a',
+        welcome_border_style: 'gold',
+        client_msg_id: `rank_promo:${eventId}:${rid}`,
+        created_at: nowIsoStr,
+        created_at_ms: nowMs,
+        is_rank_promo: true
+      };
+    });
+
+    const curRoomId = String(state.currentRoom?.id || '').trim();
+    if (curRoomId && roomMessages[curRoomId]) {
+      appendOrReconcileMessage(roomMessages[curRoomId]);
+      handleIncomingRoomMessageEffects(roomMessages[curRoomId], true);
+      syncLocalMirror();
+    }
+
+    if (!sdk?.db || !sdk?.mods?.fsMod) return false;
+    const { doc, setDoc } = sdk.mods.fsMod;
+
+    try {
+      const writes = Object.values(roomMessages).map((msgObj) =>
+        setDoc(doc(sdk.db, 'messages', String(msgObj.id)), msgObj)
+      );
+      writes.push(
+        setDoc(doc(sdk.db, 'site_settings', 'latest_rank_promotion'), {
+          eventId,
+          at: nowMs,
+          targetKey: String(targetKey || ''),
+          targetName: memberName,
+          newRole: String(newRole),
+          newRoleLabel,
+          originRoomName,
+          roomMessages
+        })
+      );
+      const resolvedTargetKey = String(targetKey || '').trim();
+      if (resolvedTargetKey) {
+        const notifId = nowMs * 100 + Math.floor(Math.random() * 80);
+        const notifDoc = {
+          id: notifId,
+          target_key: resolvedTargetKey,
+          recipientId: String(targetFirebaseUid || resolvedTargetKey),
+          title: '🌟 ترقية رتبة جديدة',
+          body: promoNotifBody,
+          category: 'rank_promotion',
+          is_read: 0,
+          read_by: [],
+          created_at: nowIsoStr
+        };
+        writes.push(setDoc(doc(sdk.db, 'notifications', String(notifId)), notifDoc));
+      }
+      await Promise.allSettled(writes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function sendProfileLikeNotificationIfFirstTime(targetUser, actorUser) {
+    const actorKey = String(actorUser?.key || '').trim();
+    const targetKey = String(targetUser?.key || '').trim();
+    if (!actorKey || !targetKey || actorKey === targetKey) return false;
+    const lockId = `plike_${safeModFsId(actorKey)}__${safeModFsId(targetKey)}`;
+    if (sentProfileLikeNotifKeys.has(lockId)) return false;
+
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return false;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return false;
+      const { doc, getDoc, setDoc, runTransaction } = sdk.mods.fsMod;
+      const lockRef = doc(sdk.db, 'site_settings', lockId);
+      const actorName = String(actorUser?.name || actorUser?.displayName || 'عضو').trim() || 'عضو';
+      const nowIsoStr = new Date().toISOString();
+      const nowMs = Date.now();
+      const notifId = nowMs * 100 + Math.floor(Math.random() * 80);
+      const notifRef = doc(sdk.db, 'notifications', String(notifId));
+      const notifDoc = {
+        id: notifId,
+        target_key: targetKey,
+        recipientId: String(targetUser?.firebaseUid || targetKey),
+        title: '👍 إعجاب بالملف الشخصي',
+        body: `👍 قام ${actorName} بالإعجاب بملفك الشخصي`,
+        category: 'profile_like',
+        is_read: 0,
+        read_by: [],
+        created_at: nowIsoStr
+      };
+
+      let sent = false;
+      if (typeof runTransaction === 'function') {
+        sent = await runTransaction(sdk.db, async (tx) => {
+          const existing = await tx.get(lockRef);
+          if (existing.exists()) return false;
+          tx.set(lockRef, {
+            actorKey,
+            targetKey,
+            notifId,
+            createdAt: nowMs
+          });
+          tx.set(notifRef, notifDoc);
+          return true;
+        });
+      } else {
+        const existing = await getDoc(lockRef);
+        if (!existing.exists()) {
+          await setDoc(lockRef, { actorKey, targetKey, notifId, createdAt: nowMs });
+          await setDoc(notifRef, notifDoc);
+          sent = true;
+        }
+      }
+      sentProfileLikeNotifKeys.add(lockId);
+      return sent;
+    } catch {
+      return false;
+    }
   }
 
   function isWhitelistedChatUrlOrDomain(candidate) {
@@ -8489,7 +8818,7 @@
           <div class="profile-cover-stats-bar qu-profile-stats-row">
             <span class="hero-stat-pill" title="عدد زوار الملف"><i class="fa-solid fa-eye" style="color:#38bdf8;"></i> <strong id="quVisitorsCountVal">${Number(u.visitorsCount || 0)}</strong> <small>الزوار</small></span>
             ${allowProfRating && isReg ? `<span class="hero-stat-pill" title="النجوم والتقييم"><i class="fa-solid fa-star" style="color:#fbbf24;"></i> <strong id="quRatingAvg">${avgRating}</strong> <small>التقييم</small></span>` : ''}
-            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn${isLikedByMe ? ' is-liked' : ''}" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-heart"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
+            ${allowProfLikes && isReg ? `<button type="button" class="hero-stat-pill qu-thumbs-like-btn${isLikedByMe ? ' is-liked' : ''}" id="quLikeBtn" title="إعجاب بالملف"><i class="fa-solid fa-thumbs-up"></i> <strong id="quLikesCount">${Number(u.likesCount || 0)}</strong> <small>إعجاب</small></button>` : ''}
           </div>
           ${hasMusic ? `
             <div class="profile-mini-music-bar">
@@ -8754,7 +9083,10 @@
           });
         }
         $('quLikeBtn')?.classList.toggle('is-liked', nowLiked);
-        showToast(nowLiked ? '❤️ تم تسجيل إعجابك بالملف!' : 'تم إلغاء الإعجاب بالملف.');
+        showToast(nowLiked ? '👍 تم تسجيل إعجابك بالملف!' : 'تم إلغاء الإعجاب بالملف.');
+        if (nowLiked) {
+          sendProfileLikeNotificationIfFirstTime(u, state.user).catch(() => {});
+        }
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -8865,6 +9197,7 @@
 
     const executeRankUpgrade = async (newRole) => {
       if (!targetUserId || !newRole) return;
+      const prevRole = u.role;
       try {
         await api('/api/mod/set-role', { method: 'POST', body: { userId: targetUserId, newRole, roomId: state.currentRoom?.id } });
         u.role = newRole;
@@ -8878,6 +9211,16 @@
         }
         renderRoomUsers();
         showToast(`تم حفظ رتبة "${u.name}" إلى ${rk.label}`);
+        if (prevRole !== newRole) {
+          broadcastRankPromotionAcrossAllPublicRooms({
+            targetKey: u.key || `user:${targetUserId}`,
+            targetName: u.name || 'عضو',
+            targetFirebaseUid: u.firebaseUid || '',
+            newRole,
+            roomId: state.currentRoom?.id || 'general',
+            roomName: state.currentRoom?.name || 'الغرفة العامة'
+          }).catch(() => {});
+        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -12453,10 +12796,22 @@
     body.querySelectorAll('.rank-picker-item').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const newRole = btn.dataset.pickRole;
+        const prevRole = targetUser.role;
         try {
           await api('/api/mod/set-role', { method: 'POST', body: { userId: targetUserId, newRole, roomId: state.currentRoom?.id } });
+          targetUser.role = newRole;
           showToast(`تم تحديث رتبة "${targetUser.name}" إلى ${getRank(newRole).label}`);
           closeModal('rankPickerModal');
+          if (prevRole !== newRole) {
+            broadcastRankPromotionAcrossAllPublicRooms({
+              targetKey: targetUser.key || `user:${targetUserId}`,
+              targetName: targetUser.name || 'عضو',
+              targetFirebaseUid: targetUser.firebaseUid || '',
+              newRole,
+              roomId: state.currentRoom?.id || 'general',
+              roomName: state.currentRoom?.name || 'الغرفة العامة'
+            }).catch(() => {});
+          }
         } catch (err) {
           showToast(err.message, true);
         }
@@ -12482,6 +12837,10 @@
     if (mode === 'notifications') {
       $('socialModalTitle').textContent = '🔔 الإشعارات';
       await api('/api/notifications/read', { method: 'POST' }).catch(() => {});
+      lastSeenNotifCount = 0;
+      (state.social.notifications || []).forEach((n) => {
+        if (n) n.is_read = 1;
+      });
       updateNotificationBadge(0);
       const list = (state.social.notifications || []).filter((n) => n && n.category !== 'news');
       $('socialModalBody').innerHTML = list.length
@@ -12575,18 +12934,232 @@
   // ==========================================
   // SLIDE-OVER DRAWER: WALL (REACTIONS, COMMENTS, GOLD INVITES), ROOMS & PM
   // ==========================================
+  let _pmFetchSeq = 0;
+
+  function positionPmPopupViewport() {
+    const drawer = $('slideSheetDrawer');
+    if (!drawer) return;
+    if (!drawer.classList.contains('is-pm-popup') || !drawer.classList.contains('open')) {
+      drawer.style.bottom = '';
+      drawer.style.maxHeight = '';
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) {
+      drawer.style.bottom = '';
+      drawer.style.maxHeight = '';
+      return;
+    }
+    const keyboardInset = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+    if (keyboardInset > 40) {
+      drawer.style.bottom = `${Math.round(keyboardInset + 8)}px`;
+      drawer.style.maxHeight = `${Math.max(220, Math.floor(vv.height * 0.84))}px`;
+    } else {
+      drawer.style.bottom = '';
+      drawer.style.maxHeight = '';
+    }
+  }
+
   function closeSlideSheetDrawer() {
-    $('slideSheetDrawer')?.classList.remove('open', 'is-pm-popup');
+    const drawer = $('slideSheetDrawer');
+    drawer?.classList.remove('open', 'is-pm-popup');
+    if (drawer) {
+      drawer.style.bottom = '';
+      drawer.style.maxHeight = '';
+    }
     state.activeSlideDrawer = null;
   }
 
-  async function openSlideSheetDrawer(mode, targetArg = null) {
-    const prevPmTargetKey = state.activeSlidePmTarget?.key || null;
-    const prevPmDraft = (mode === 'pm' && targetArg && prevPmTargetKey === targetArg.key)
-      ? ($('pmComposeInput')?.value || '')
-      : '';
-    const wasPmFocused = mode === 'pm' && document.activeElement?.id === 'pmComposeInput';
+  function syncPmThreadLockBanner(shellEl) {
+    const lockEl = shellEl?.querySelector('#pmLockNoticeBox') || $('pmLockNoticeBox');
+    if (lockEl) lockEl.classList.toggle('hidden', !isPmLockedForMe());
+  }
 
+  function renderPmThreadMessagesOnly(partner) {
+    if (!partner?.key) return;
+    const box = $('pmThreadMessagesBox');
+    if (!box) return;
+    const pms = state.social?.privateMessages || [];
+    const myKey = state.user?.key || '';
+    const thread = pms
+      .filter((m) => (m.from_key === partner.key && m.to_key === myKey) || (m.to_key === partner.key && m.from_key === myKey))
+      .reverse();
+    const sig = `${partner.key}|${thread.map((m) => `${m.id || ''}:${m.is_read || 0}:${m.content || ''}`).join('~')}`;
+    if (box.dataset.sig === sig) {
+      syncPmThreadLockBanner();
+      return;
+    }
+    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 60;
+    const firstPaint = !box.dataset.sig;
+    box.dataset.sig = sig;
+    box.innerHTML = thread.length
+      ? thread.map((m) => `
+          <div class="admin-list-card pm-msg-bubble" style="background:${m.from_key === myKey ? 'rgba(245,158,11,0.16)' : 'rgba(30,41,59,0.85)'};border-color:${m.from_key === myKey ? 'rgba(245,158,11,0.38)' : 'rgba(148,163,184,0.2)'};color:#f8fafc;">
+            <div><strong>${escapeHtml(m.from_name)}:</strong> ${escapeHtml(m.content)}</div>
+          </div>
+        `).join('')
+      : '<div class="muted" style="color:#94a3b8;text-align:center;padding:12px;">ابدأ المحادثة الخاصة الآن...</div>';
+    if (firstPaint || wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+    syncPmThreadLockBanner();
+  }
+
+  function ensurePmThreadShell(bodyEl, partner) {
+    if (!bodyEl || !partner?.key) return;
+    const partnerKey = String(partner.key);
+    const partnerName = String(partner.name || 'عضو');
+    const titleEl = $('slideSheetTitle');
+    if (titleEl) {
+      titleEl.innerHTML = `<i class="fa-solid fa-envelope"></i> محادثة مع ${escapeHtml(partnerName)}`;
+    }
+    let shell = bodyEl.querySelector('#pmChatShell');
+    if (shell && shell.dataset.partnerKey === partnerKey) {
+      renderPmThreadMessagesOnly(partner);
+      syncPmThreadLockBanner(shell);
+      syncChatComposerLockState();
+      return;
+    }
+    const savedDraft = (state.pmDraftByPartner && state.pmDraftByPartner[partnerKey]) || '';
+    bodyEl.innerHTML = `
+      <div id="pmChatShell" class="pm-chat-shell" data-partner-key="${escapeHtml(partnerKey)}">
+        <div class="pm-chat-topbar">
+          <button type="button" id="backToPmListBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-arrow-right"></i> جميع المحادثات</button>
+        </div>
+        <div id="pmThreadMessagesBox" class="pm-thread-messages-box"></div>
+        <div id="pmLockNoticeBox" class="admin-list-card ${isPmLockedForMe() ? '' : 'hidden'}" style="background:rgba(153,27,27,0.3);border-color:rgba(248,113,113,0.5);color:#fecaca;font-size:12px;flex-shrink:0;">
+          <i class="fa-solid fa-lock"></i> الرسائل الخاصة مقفلة مؤقتاً للجميع بأمر المالك (متاحة للإدارة فقط).
+        </div>
+        <div class="wall-comment-composer pm-compose-bar">
+          <input type="text" id="pmComposeInput" autocomplete="off" placeholder="اكتب رسالتك الخاصة..." />
+          <button type="button" id="pmComposeSendBtn" class="btn-primary btn-xs">إرسال</button>
+        </div>
+      </div>
+    `;
+    shell = bodyEl.querySelector('#pmChatShell');
+    const pmInp = shell?.querySelector('#pmComposeInput');
+    if (pmInp) {
+      pmInp.value = savedDraft;
+      pmInp.addEventListener('input', () => {
+        if (!state.pmDraftByPartner || typeof state.pmDraftByPartner !== 'object') {
+          state.pmDraftByPartner = {};
+        }
+        state.pmDraftByPartner[partnerKey] = pmInp.value;
+      });
+    }
+    shell?.querySelector('#backToPmListBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm', null));
+    const submitPm = async () => {
+      if (isPmLockedForMe()) {
+        showToast('الرسائل الخاصة مقفلة مؤقتاً للجميع من قبل المالك.', true);
+        return;
+      }
+      const curTarget = state.activeSlidePmTarget || partner;
+      const curKey = String(curTarget.key || partnerKey);
+      const inpEl = $('pmComposeInput');
+      const val = inpEl?.value.trim();
+      if (!val) return;
+      const pmCheck = checkTextAgainstChatProtections(val, state.user);
+      if (pmCheck.blocked) {
+        showToast(pmCheck.reason, true);
+        return;
+      }
+      if (inpEl) inpEl.value = '';
+      if (state.pmDraftByPartner) state.pmDraftByPartner[curKey] = '';
+      try {
+        const res = await api('/api/pm/send', {
+          method: 'POST',
+          body: { toKey: curKey, toName: curTarget.name || partnerName, content: val }
+        });
+        if (res?.pm) {
+          const curList = Array.isArray(state.social.privateMessages) ? state.social.privateMessages : [];
+          if (!res.pm.id || !curList.some((x) => x.id === res.pm.id)) {
+            state.social.privateMessages = [res.pm, ...curList];
+          }
+        }
+        renderPmThreadMessagesOnly(curTarget);
+      } catch (err) {
+        if (inpEl && !inpEl.value) {
+          inpEl.value = val;
+          if (state.pmDraftByPartner) state.pmDraftByPartner[curKey] = val;
+        }
+        if (err?.autoMuted || String(err?.message || '').includes('تم كتمك تلقائياً')) {
+          playNotificationChime('sanction', { dedupKey: `sanction_automute:${Math.floor(Date.now() / 2000)}` });
+        }
+        showToast(err.message, true);
+      }
+    };
+    shell?.querySelector('#pmComposeSendBtn')?.addEventListener('click', submitPm);
+    pmInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPm();
+      }
+    });
+    renderPmThreadMessagesOnly(partner);
+    syncChatComposerLockState();
+    positionPmPopupViewport();
+  }
+
+  function renderPmConversationListOnly(bodyEl) {
+    if (!bodyEl) return;
+    const titleEl = $('slideSheetTitle');
+    if (titleEl) {
+      titleEl.innerHTML = '<i class="fa-solid fa-envelope"></i> الرسائل الخاصة';
+    }
+    const pms = state.social?.privateMessages || [];
+    const myKey = state.user?.key || '';
+    const partners = new Map();
+    for (const m of pms) {
+      const pKey = m.from_key === myKey ? m.to_key : m.from_key;
+      const pName = m.from_key === myKey ? m.to_name : m.from_name;
+      if (!partners.has(pKey)) partners.set(pKey, { key: pKey, name: pName, last: m.content });
+    }
+    const listArr = [...partners.values()];
+    const sig = listArr.map((p) => `${p.key}:${p.name}:${p.last}`).join('|');
+    const existingList = bodyEl.querySelector('#pmConvListContainer');
+    if (existingList && existingList.dataset.sig === sig) return;
+
+    bodyEl.innerHTML = `
+      <div id="pmConvListContainer" class="pm-conv-list-scroll" data-sig="${escapeHtml(sig)}">
+        ${listArr.length
+          ? listArr.map((p) => `
+              <div class="admin-list-card pm-conv-card" role="button" tabindex="0" data-pk="${escapeHtml(p.key)}" data-pn="${escapeHtml(p.name)}">
+                <div style="min-width:0;flex:1;">
+                  <strong>${escapeHtml(p.name)}</strong>
+                  <div class="muted" style="word-break:break-word;">${escapeHtml(p.last)}</div>
+                </div>
+                <i class="fa-solid fa-chevron-left muted" style="font-size:12px;"></i>
+              </div>
+            `).join('')
+          : '<div class="muted" style="color:#94a3b8;text-align:center;padding:12px;">لا توجد رسائل خاصة بعد. اضغط على صورة أي عضو لمراسلته.</div>'}
+      </div>
+    `;
+    bodyEl.querySelectorAll('.pm-conv-card').forEach((card) => {
+      const openCard = () => openSlideSheetDrawer('pm', { key: card.dataset.pk, name: card.dataset.pn });
+      card.addEventListener('click', openCard);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openCard();
+        }
+      });
+    });
+  }
+
+  function refreshOpenPmDrawerView() {
+    if (state.activeSlideDrawer !== 'pm') return;
+    const drawer = $('slideSheetDrawer');
+    const bodyEl = $('slideSheetBody');
+    if (!drawer || !bodyEl || !drawer.classList.contains('open')) return;
+    const target = state.activeSlidePmTarget;
+    if (target && target.key) {
+      ensurePmThreadShell(bodyEl, target);
+    } else {
+      renderPmConversationListOnly(bodyEl);
+    }
+  }
+
+  async function openSlideSheetDrawer(mode, targetArg = null) {
     state.activeSlideDrawer = mode;
     state.activeSlidePmTarget = mode === 'pm' ? targetArg : null;
     closeUsersSidePanel();
@@ -12597,6 +13170,7 @@
 
     drawer.classList.toggle('is-pm-popup', mode === 'pm');
     drawer.classList.add('open');
+    positionPmPopupViewport();
 
     if (mode === 'rooms') {
       titleEl.innerHTML = '<i class="fa-solid fa-door-open"></i> قائمة الغرف';
@@ -12661,19 +13235,10 @@
       return;
     }
 
-    bodyEl.innerHTML = '<div class="muted">جاري التحميل...</div>';
-    try {
-      const res = await api('/api/social/state');
-      state.social = { ...state.social, ...res };
-      updateFriendAndPmBadges();
-    } catch {
-      // ignore
-    }
-
     if (mode === 'pm') {
-      const pms = state.social.privateMessages || [];
-      if (targetArg) {
-        titleEl.innerHTML = `<i class="fa-solid fa-envelope"></i> محادثة مع ${escapeHtml(targetArg.name)}`;
+      const fetchSeq = ++_pmFetchSeq;
+      if (targetArg && targetArg.key) {
+        ensurePmThreadShell(bodyEl, targetArg);
         api('/api/pm/read', { method: 'POST', body: { partnerKey: targetArg.key } })
           .then(() => {
             (state.social.privateMessages || []).forEach((m) => {
@@ -12682,101 +13247,28 @@
             updateFriendAndPmBadges();
           })
           .catch(() => {});
-        const thread = pms
-          .filter((m) => (m.from_key === targetArg.key && m.to_key === state.user.key) || (m.to_key === targetArg.key && m.from_key === state.user.key))
-          .reverse();
-        bodyEl.innerHTML = `
-          <button type="button" id="backToPmListBtn" class="btn-secondary btn-xs" style="align-self:flex-start;"><i class="fa-solid fa-arrow-right"></i> جميع المحادثات</button>
-          <div id="pmThreadMessagesBox" style="display:flex;flex-direction:column;gap:6px;flex:1;overflow-y:auto;">
-            ${thread.map((m) => `
-              <div class="admin-list-card" style="background:${m.from_key === state.user.key ? 'rgba(245,158,11,0.16)' : 'rgba(30,41,59,0.85)'};border-color:${m.from_key === state.user.key ? 'rgba(245,158,11,0.38)' : 'rgba(148,163,184,0.2)'};color:#f8fafc;">
-                <div><strong>${escapeHtml(m.from_name)}:</strong> ${escapeHtml(m.content)}</div>
-              </div>
-            `).join('') || '<div class="muted">ابدأ المحادثة الخاصة الآن...</div>'}
-          </div>
-          ${isPmLockedForMe() ? '<div class="admin-list-card" style="background:rgba(153,27,27,0.3);border-color:rgba(248,113,113,0.5);color:#fecaca;font-size:12px;"><i class="fa-solid fa-lock"></i> الرسائل الخاصة مقفلة مؤقتاً للجميع بأمر المالك (متاحة للإدارة فقط).</div>' : ''}
-          <div class="wall-comment-composer">
-            <input type="text" id="pmComposeInput" placeholder="اكتب رسالتك الخاصة..." />
-            <button type="button" id="pmComposeSendBtn" class="btn-primary btn-xs">إرسال</button>
-          </div>
-        `;
-        const pmThreadBox = $('pmThreadMessagesBox');
-        if (pmThreadBox) pmThreadBox.scrollTop = pmThreadBox.scrollHeight;
-        const pmInp = $('pmComposeInput');
-        if (pmInp && prevPmDraft) {
-          pmInp.value = prevPmDraft;
-        }
-        if (pmInp && wasPmFocused) {
-          pmInp.focus();
-        }
-        $('backToPmListBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm', null));
-        const submitPm = async () => {
-          if (isPmLockedForMe()) {
-            showToast('الرسائل الخاصة مقفلة مؤقتاً للجميع من قبل المالك.', true);
-            return;
-          }
-          const inpEl = $('pmComposeInput');
-          const val = inpEl?.value.trim();
-          if (!val) return;
-          const pmCheck = checkTextAgainstChatProtections(val, state.user);
-          if (pmCheck.blocked) {
-            showToast(pmCheck.reason, true);
-            return;
-          }
-          if (inpEl) inpEl.value = '';
-          try {
-            const res = await api('/api/pm/send', {
-              method: 'POST',
-              body: { toKey: targetArg.key, toName: targetArg.name, content: val }
-            });
-            if (res?.pm) {
-              state.social.privateMessages = [res.pm, ...(state.social.privateMessages || [])];
-            }
-            openSlideSheetDrawer('pm', targetArg);
-          } catch (err) {
-            if (inpEl && !inpEl.value) inpEl.value = val;
-            if (err?.autoMuted || String(err?.message || '').includes('تم كتمك تلقائياً')) {
-              playNotificationChime('sanction', { dedupKey: `sanction_automute:${Math.floor(Date.now() / 2000)}` });
-            }
-            showToast(err.message, true);
-          }
-        };
-        $('pmComposeSendBtn')?.addEventListener('click', submitPm);
-        $('pmComposeInput')?.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') { e.preventDefault(); submitPm(); }
-        });
-        syncChatComposerLockState();
       } else {
-        titleEl.innerHTML = '<i class="fa-solid fa-envelope"></i> الرسائل الخاصة';
-        const partners = new Map();
-        for (const m of pms) {
-          const pKey = m.from_key === state.user.key ? m.to_key : m.from_key;
-          const pName = m.from_key === state.user.key ? m.to_name : m.from_name;
-          if (!partners.has(pKey)) partners.set(pKey, { key: pKey, name: pName, last: m.content });
-        }
-        bodyEl.innerHTML = [...partners.values()].length
-          ? [...partners.values()].map((p) => `
-              <div class="admin-list-card pm-conv-card" role="button" tabindex="0" data-pk="${escapeHtml(p.key)}" data-pn="${escapeHtml(p.name)}">
-                <div style="min-width:0;flex:1;">
-                  <strong>${escapeHtml(p.name)}</strong>
-                  <div class="muted" style="word-break:break-word;">${escapeHtml(p.last)}</div>
-                </div>
-                <i class="fa-solid fa-chevron-left muted" style="font-size:12px;"></i>
-              </div>
-            `).join('')
-          : '<div class="muted">لا توجد رسائل خاصة بعد. اضغط على صورة أي عضو لمراسلته.</div>';
-        bodyEl.querySelectorAll('.pm-conv-card').forEach((card) => {
-          const openCard = () => openSlideSheetDrawer('pm', { key: card.dataset.pk, name: card.dataset.pn });
-          card.addEventListener('click', openCard);
-          card.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              openCard();
-            }
-          });
-        });
+        renderPmConversationListOnly(bodyEl);
+      }
+      try {
+        const res = await api('/api/social/state');
+        if (fetchSeq !== _pmFetchSeq) return;
+        state.social = { ...state.social, ...res };
+        updateFriendAndPmBadges();
+        refreshOpenPmDrawerView();
+      } catch {
+        // ignore background sync error while preserving typed input
       }
       return;
+    }
+
+    bodyEl.innerHTML = '<div class="muted">جاري التحميل...</div>';
+    try {
+      const res = await api('/api/social/state');
+      state.social = { ...state.social, ...res };
+      updateFriendAndPmBadges();
+    } catch {
+      // ignore
     }
 
     if (mode === 'wall') {
@@ -13301,6 +13793,7 @@
         saveExternalLinksFilter: (nextCfg) => saveExternalLinksFilterToFirebase(nextCfg),
         getEmojiSectionNames: () => normalizeEmojiSectionNamesPayload(state.emojiSectionNames),
         saveEmojiSectionNames: (nextNames) => saveEmojiSectionNamesToFirebase(nextNames),
+        broadcastRankPromotion: (payload) => broadcastRankPromotionAcrossAllPublicRooms(payload),
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
@@ -13484,6 +13977,10 @@
     const isAdminNotice = Boolean(m.is_admin_notice || m.broadcast_style) && !isQuizBotMsg && !isWelcomeBotMsg;
     const isSystemSender = String(m.sender_key || '').startsWith('system:');
 
+    if (cid.startsWith('rank_promo:')) {
+      playNotificationChime('gift', { dedupKey: cid.split(':').slice(0, 2).join(':') });
+      return;
+    }
     if (cid.startsWith('royal_join:')) {
       triggerOwnerFireEdgeGlow({
         roomId: m.room_id || state.currentRoom?.id,
@@ -13966,20 +14463,11 @@
             dispatchWebPush(`✉️ رسالة خاصة من ${pm.from_name}`, pm.content || '');
           }
           if (state.activeSlideDrawer === 'pm' && $('slideSheetDrawer')?.classList.contains('open')) {
-            openSlideSheetDrawer('pm', state.activeSlidePmTarget);
+            refreshOpenPmDrawerView();
           }
         },
         onNotification(notif) {
-          if (!notif || notif.category === 'news') return;
-          playNotificationChime('notif', { dedupKey: notif.id ? `notif:${notif.id}` : undefined });
-          const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
-          if (!cur.some((n) => n.id && n.id === notif.id)) {
-            state.social.notifications = [notif, ...cur];
-          }
-          lastSeenNotifCount += 1;
-          updateNotificationBadge(lastSeenNotifCount);
-          if (notif.body) showToast(notif.body);
-          else if (notif.title) showToast(notif.title);
+          deliverRealtimeNotificationToUi(notif, { showToastAlert: true });
         },
         onSocialState(res) {
           if (!res) return;
@@ -13997,9 +14485,19 @@
               }
             }
           }
+          for (const n of notifs) {
+            if (n && n.id != null) seenClientNotifIds.add(String(n.id));
+          }
+          const srvNotifIds = new Set(notifs.map((n) => String(n?.id || '')));
+          const extraRecentNotifs = (state.social.notifications || []).filter((n) => {
+            if (!n || n.id == null || srvNotifIds.has(String(n.id))) return false;
+            const createdMs = typeof n.created_at === 'number' ? n.created_at : Date.parse(String(n.created_at || ''));
+            return Number.isFinite(createdMs) && Date.now() - createdMs < 30000;
+          });
+          const mergedNotifs = [...extraRecentNotifs, ...notifs].slice(0, 50);
           state.social.friends = friends;
           state.social.privateMessages = pms;
-          state.social.notifications = notifs;
+          state.social.notifications = mergedNotifs;
           if (Array.isArray(wallPosts)) {
             const maxWallId = Math.max(0, ...wallPosts.map((w) => Number(w?.id) || 0));
             if (lastSeenWallPostId > 0 && maxWallId > lastSeenWallPostId) {
@@ -14012,14 +14510,15 @@
             state.social.wallPosts = wallPosts;
           }
           updateFriendAndPmBadges();
-          const unreadNotif = Number(res.unreadNotifCount || 0);
+          const extraUnreadCount = extraRecentNotifs.filter((n) => Number(n.is_read) === 0 || n.is_read === undefined || n.is_read === false).length;
+          const unreadNotif = Number(res.unreadNotifCount || 0) + extraUnreadCount;
           if (unreadNotif > lastSeenNotifCount) {
             playNotificationChime('notif');
           }
           lastSeenNotifCount = unreadNotif;
           updateNotificationBadge(unreadNotif);
           if (state.activeSlideDrawer === 'pm' && $('slideSheetDrawer')?.classList.contains('open')) {
-            openSlideSheetDrawer('pm', state.activeSlidePmTarget);
+            refreshOpenPmDrawerView();
           } else if (state.activeSlideDrawer === 'wall' && $('slideSheetDrawer')?.classList.contains('open')) {
             renderWallFeedInto($('slideSheetBody'));
             markWallSeenNow();
@@ -14232,6 +14731,8 @@
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
     attachExternalLinksFilterListener();
     attachEmojiSectionNamesListener();
+    attachClientNotificationsFirestoreListener();
+    attachRankPromotionBroadcastListener();
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -14291,6 +14792,10 @@
     state.typingUsers.clear();
     roomUsersDataByKey.clear();
     lastSeenPmIds.clear();
+    seenClientNotifIds.clear();
+    seenRankPromoEventIds.clear();
+    sentProfileLikeNotifKeys.clear();
+    state.pmDraftByPartner = {};
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
     _lastEmojiTabsSig = '';
@@ -14307,6 +14812,8 @@
     updateMutedStateUI(null);
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
+    detachClientNotificationsFirestoreListener();
+    detachRankPromotionBroadcastListener();
     teardownAdminUi();
     window.AsilRealtime?.stop({ keepServerPresence: false });
     state.realtimeActive = false;
@@ -14613,6 +15120,12 @@
     detachRoomGoldenDiceListener();
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
+    detachClientNotificationsFirestoreListener();
+    detachRankPromotionBroadcastListener();
+    seenClientNotifIds.clear();
+    seenRankPromoEventIds.clear();
+    sentProfileLikeNotifKeys.clear();
+    state.pmDraftByPartner = {};
     clearAllDiceTimers();
     state._diceCoinsFloor = null;
     if (state.diceCooldownTimer) {
@@ -17091,8 +17604,13 @@
       _resizeRaf = requestAnimationFrame(() => {
         _resizeRaf = 0;
         if ($('emojiPopover') && !$('emojiPopover').classList.contains('hidden')) positionEmojiPopover();
+        if (state.activeSlideDrawer === 'pm') positionPmPopupViewport();
       });
     }, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', positionPmPopupViewport, { passive: true });
+      window.visualViewport.addEventListener('scroll', positionPmPopupViewport, { passive: true });
+    }
 
     // Dismiss popovers on outside click
     document.addEventListener('click', (e) => {
@@ -17371,6 +17889,8 @@
         if (state.token && state.user) {
           attachExternalLinksFilterListener();
           attachEmojiSectionNamesListener();
+          attachClientNotificationsFirestoreListener();
+          attachRankPromotionBroadcastListener();
         }
       }
     } catch {

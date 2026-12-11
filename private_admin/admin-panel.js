@@ -3522,9 +3522,22 @@
         btn.addEventListener('click', async () => {
           const uid = Number(btn.dataset.uid);
           const sel = body.querySelector(`.adm-user-role-sel[data-uid="${uid}"]`);
+          const targetUser = (ov.users || []).find((x) => Number(x.id) === uid);
+          const prevRole = targetUser?.role;
+          const nextRole = sel?.value;
           try {
-            await api(`/api/admin/users/${uid}`, { method: 'PUT', body: { role: sel.value } });
+            await api(`/api/admin/users/${uid}`, { method: 'PUT', body: { role: nextRole } });
             showToast('تم تحديث الرتبة!');
+            if (nextRole && prevRole !== nextRole && typeof rawCtx.broadcastRankPromotion === 'function') {
+              rawCtx.broadcastRankPromotion({
+                targetKey: `user:${uid}`,
+                targetName: targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
+                targetFirebaseUid: targetUser?.firebaseUid || '',
+                newRole: nextRole,
+                roomId: state.currentRoom?.id || 'general',
+                roomName: state.currentRoom?.name || 'الغرفة العامة'
+              }).catch(() => {});
+            }
             refreshPanel('members_control', null, 'detector');
           } catch (err) { showToast(err.message, true); }
         });
@@ -3592,9 +3605,20 @@
             if (coinsInp) payload.coins = Math.max(0, Number(coinsInp.value) || 0);
             const roleSel = box.querySelector('.adm-fe-role');
             if (roleSel && roleSel.value) payload.role = roleSel.value;
+            const prevRole = targetUser.role;
             try {
               await api(`/api/admin/users/${uid}`, { method: 'PUT', body: payload });
               showToast('تم حفظ جميع بيانات العضو بنجاح!');
+              if (payload.role && prevRole !== payload.role && typeof rawCtx.broadcastRankPromotion === 'function') {
+                rawCtx.broadcastRankPromotion({
+                  targetKey: `user:${uid}`,
+                  targetName: payload.displayName || targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
+                  targetFirebaseUid: targetUser?.firebaseUid || '',
+                  newRole: payload.role,
+                  roomId: state.currentRoom?.id || 'general',
+                  roomName: state.currentRoom?.name || 'الغرفة العامة'
+                }).catch(() => {});
+              }
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
           });

@@ -2051,12 +2051,14 @@ textarea:focus {
   right: auto;
   width: min(360px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  height: min(410px, 54dvh);
-  max-height: 54dvh;
+  height: min(440px, 85dvh);
+  max-height: 85dvh;
   border-radius: 16px;
   border: 1px solid rgba(245, 158, 11, 0.45);
   background: rgba(15, 23, 42, 0.98);
   color: #f8fafc;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   box-shadow: 0 18px 46px rgba(2, 6, 23, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
   transform: translate(-50%, 18px) scale(0.96);
@@ -2075,14 +2077,59 @@ textarea:focus {
 .slide-sheet-drawer.is-pm-popup .slide-sheet-head {
   padding: 8px 12px;
   font-size: 12.5px;
+  flex-shrink: 0;
   background: linear-gradient(135deg, #0f172a, #1e293b);
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
 }
 
 .slide-sheet-drawer.is-pm-popup .slide-sheet-body {
-  padding: 8px 10px;
-  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  display: flex;
+  flex-direction: column;
   background: transparent;
+}
+
+.pm-chat-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.pm-chat-topbar {
+  padding: 8px 10px 4px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.pm-thread-messages-box {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px 8px;
+}
+
+.pm-conv-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
 }
 
 .slide-sheet-drawer.is-pm-popup .pm-conv-card {
@@ -2096,9 +2143,32 @@ textarea:focus {
   color: #cbd5e1;
 }
 
-.slide-sheet-drawer.is-pm-popup .wall-comment-composer {
-  margin-top: auto;
-  padding-top: 4px;
+.slide-sheet-drawer.is-pm-popup .wall-comment-composer,
+.slide-sheet-drawer.is-pm-popup .pm-compose-bar {
+  flex-shrink: 0;
+  margin-top: 0;
+  padding: 8px 10px;
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 10;
+}
+
+.slide-sheet-drawer.is-pm-popup .pm-compose-bar input {
+  flex: 1;
+  min-width: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.slide-sheet-drawer.is-pm-popup .pm-compose-bar input::placeholder {
+  color: #64748b;
 }
 
 .slide-sheet-head,
@@ -7781,8 +7851,8 @@ textarea:focus {
   .slide-sheet-drawer.is-pm-popup {
     width: min(344px, calc(100vw - 18px));
     max-width: calc(100vw - 18px);
-    height: min(370px, 50dvh);
-    max-height: 50dvh;
+    height: min(410px, 85dvh);
+    max-height: 85dvh;
     bottom: 58px;
   }
 
