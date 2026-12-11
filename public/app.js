@@ -757,6 +757,13 @@
     externalLinkFilter: {
       blockAllExternal: false,
       blockedDomains: []
+    },
+    emojiSectionNames: {
+      faces: '',
+      hearts: '',
+      arabic_stickers: '',
+      animated: '',
+      custom: ''
     }
   };
 
@@ -3110,6 +3117,101 @@
     await setDoc(ref, payload, { merge: true });
     state.externalLinkFilter = clean;
     return clean;
+  }
+
+  const EMOJI_POP_TAB_DEFS = [
+    { key: 'faces', defaultTitle: 'وجوه', iconClass: 'fa-regular fa-face-smile' },
+    { key: 'hearts', defaultTitle: 'قلوب وحب', iconClass: 'fa-solid fa-heart' },
+    { key: 'arabic_stickers', defaultTitle: 'ملصقات عربية', iconClass: 'fa-solid fa-star' },
+    { key: 'animated', defaultTitle: 'متحركة', iconClass: 'fa-solid fa-wand-magic-sparkles' },
+    { key: 'custom', defaultTitle: 'سمايلات الموقع', iconClass: 'fa-solid fa-crown' }
+  ];
+
+  function normalizeEmojiSectionNamesPayload(raw) {
+    const src = raw && typeof raw === 'object' ? (raw.names && typeof raw.names === 'object' ? raw.names : raw) : {};
+    const out = {};
+    for (const def of EMOJI_POP_TAB_DEFS) {
+      out[def.key] = String(src[def.key] || '').trim().slice(0, 32);
+    }
+    return out;
+  }
+
+  let emojiSectionNamesUnsub = null;
+  let _lastEmojiTabsSig = '';
+
+  function detachEmojiSectionNamesListener() {
+    if (typeof emojiSectionNamesUnsub === 'function') {
+      try { emojiSectionNamesUnsub(); } catch { /* ignore */ }
+    }
+    emojiSectionNamesUnsub = null;
+  }
+
+  async function attachEmojiSectionNamesListener() {
+    if (!state.token || !state.user) return;
+    if (emojiSectionNamesUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'emoji_section_names');
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          state.emojiSectionNames = normalizeEmojiSectionNamesPayload(snap.data());
+          renderEmojiPopoverTabs();
+        }
+      } catch {
+        // ignore initial read error
+      }
+      if (!state.token || emojiSectionNamesUnsub) return;
+      emojiSectionNamesUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token) return;
+        state.emojiSectionNames = normalizeEmojiSectionNamesPayload(snap.exists() ? snap.data() : {});
+        renderEmojiPopoverTabs();
+      }, () => {});
+    } catch {
+      // ignore listener errors
+    }
+  }
+
+  async function saveEmojiSectionNamesToFirebase(nextNames) {
+    const clean = normalizeEmojiSectionNamesPayload(nextNames);
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const ref = doc(sdk.db, 'site_settings', 'emoji_section_names');
+    await setDoc(ref, {
+      names: clean,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner')
+    }, { merge: true });
+    state.emojiSectionNames = clean;
+    renderEmojiPopoverTabs();
+    return clean;
+  }
+
+  function renderEmojiPopoverTabs() {
+    const tabsBar = $('emojiPopoverTabs');
+    if (!tabsBar) return;
+    const activeTab = VALID_EMOJI_SECTIONS.includes(state.activeEmojiTab) ? state.activeEmojiTab : 'faces';
+    const names = normalizeEmojiSectionNamesPayload(state.emojiSectionNames);
+    const sig = `${activeTab}|${JSON.stringify(names)}`;
+    if (sig === _lastEmojiTabsSig && tabsBar.childElementCount === EMOJI_POP_TAB_DEFS.length) return;
+    _lastEmojiTabsSig = sig;
+    tabsBar.innerHTML = EMOJI_POP_TAB_DEFS.map((def) => {
+      const customLabel = names[def.key];
+      const titleText = customLabel || def.defaultTitle;
+      const inner = customLabel
+        ? `<span class="ep-tab-name">${escapeHtml(customLabel)}</span>`
+        : `<i class="${def.iconClass}"></i>`;
+      return `<button type="button" class="ep-tab${def.key === activeTab ? ' active' : ''}" data-ep-tab="${def.key}" title="${escapeHtml(titleText)}" aria-label="${escapeHtml(titleText)}">${inner}</button>`;
+    }).join('');
   }
 
   function isWhitelistedChatUrlOrDomain(candidate) {
@@ -13197,6 +13299,8 @@
         playNotificationChime,
         getExternalLinksFilter: () => normalizeExternalLinkFilterPayload(state.externalLinkFilter),
         saveExternalLinksFilter: (nextCfg) => saveExternalLinksFilterToFirebase(nextCfg),
+        getEmojiSectionNames: () => normalizeEmojiSectionNamesPayload(state.emojiSectionNames),
+        saveEmojiSectionNames: (nextNames) => saveEmojiSectionNamesToFirebase(nextNames),
         onFramesCatalog: (catalog) => {
           if (!Array.isArray(catalog)) return;
           state.shopItems.frames = catalog;
@@ -14127,6 +14231,7 @@
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
     attachExternalLinksFilterListener();
+    attachEmojiSectionNamesListener();
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -14188,6 +14293,7 @@
     lastSeenPmIds.clear();
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
+    _lastEmojiTabsSig = '';
     _lastIdentityRenderSig = '';
     _lastRoomBannerSig = '';
     _lastAppliedSettingsSig = '';
@@ -14200,6 +14306,7 @@
     state.oldestHistoryCursorKey = '';
     updateMutedStateUI(null);
     detachExternalLinksFilterListener();
+    detachEmojiSectionNamesListener();
     teardownAdminUi();
     window.AsilRealtime?.stop({ keepServerPresence: false });
     state.realtimeActive = false;
@@ -14377,12 +14484,20 @@
     const grid = $('emojiPopoverGrid');
     if (!grid) return;
     ensureEmojiGridDelegatedClick(grid);
+    renderEmojiPopoverTabs();
     positionEmojiPopover();
     const tab = VALID_EMOJI_SECTIONS.includes(state.activeEmojiTab) ? state.activeEmojiTab : 'faces';
+    const tabChanged = grid.dataset.lastTab !== tab;
     const emojisSig = (Array.isArray(state.emojis) ? state.emojis : []).map((e) => `${e?.id}:${e?.code}:${e?.category}`).join(',');
     const layoutSig = JSON.stringify(state.settings?.emoji_catalog_layout || '');
     const nextGridSig = `${tab}|${emojisSig}|${layoutSig}`;
-    if (nextGridSig === _lastEmojiGridSig && grid.childElementCount > 0) return;
+    if (nextGridSig === _lastEmojiGridSig && grid.childElementCount > 0) {
+      if (tabChanged) {
+        grid.scrollTop = 0;
+        grid.dataset.lastTab = tab;
+      }
+      return;
+    }
     _lastEmojiGridSig = nextGridSig;
 
     const catalog = resolveOrganizedEmojiCatalog();
@@ -14390,6 +14505,8 @@
 
     if (!items.length) {
       grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;">${tab === 'custom' ? 'لا توجد ملصقات مخصصة.' : 'لا توجد عناصر في هذا القسم.'}</div>`;
+      grid.scrollTop = 0;
+      grid.dataset.lastTab = tab;
       return;
     }
 
@@ -14416,6 +14533,10 @@
       }
       return `<button type="button" class="emoji-pick-btn" data-ins="${escapeHtml(item.value)}">${escapeHtml(item.value)}</button>`;
     }).join('');
+    if (tabChanged) {
+      grid.scrollTop = 0;
+      grid.dataset.lastTab = tab;
+    }
   }
 
   // ==========================================
@@ -14491,6 +14612,7 @@
     detachWallPostsFirestoreListener();
     detachRoomGoldenDiceListener();
     detachExternalLinksFilterListener();
+    detachEmojiSectionNamesListener();
     clearAllDiceTimers();
     state._diceCoinsFloor = null;
     if (state.diceCooldownTimer) {
@@ -14531,6 +14653,7 @@
     }
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
+    _lastEmojiTabsSig = '';
     _lastIdentityRenderSig = '';
     _lastRoomBannerSig = '';
     _lastAppliedSettingsSig = '';
@@ -14900,7 +15023,7 @@
       </div>
 
       <div id="emojiPopover" class="emoji-popover hidden">
-        <div class="emoji-pop-tabs">
+        <div id="emojiPopoverTabs" class="emoji-pop-tabs">
           <button type="button" class="ep-tab active" data-ep-tab="faces" title="وجوه"><i class="fa-regular fa-face-smile"></i></button>
           <button type="button" class="ep-tab" data-ep-tab="hearts" title="قلوب وحب"><i class="fa-solid fa-heart"></i></button>
           <button type="button" class="ep-tab" data-ep-tab="arabic_stickers" title="ملصقات عربية"><i class="fa-solid fa-star"></i></button>
@@ -16376,16 +16499,24 @@
       const willOpen = pop.classList.contains('hidden');
       pop.classList.toggle('hidden', !willOpen);
       if (willOpen) {
+        renderEmojiPopoverTabs();
         positionEmojiPopover();
         renderEmojiPopoverGrid();
       }
     });
-    document.querySelectorAll('.ep-tab').forEach((b) => {
-      b.addEventListener('click', () => {
-        state.activeEmojiTab = b.dataset.epTab;
-        document.querySelectorAll('.ep-tab').forEach((x) => x.classList.toggle('active', x === b));
-        renderEmojiPopoverGrid();
-      });
+    $('emojiPopoverTabs')?.addEventListener('click', (e) => {
+      const b = e.target.closest('.ep-tab');
+      if (!b) return;
+      const nextTab = b.dataset.epTab;
+      if (!nextTab) return;
+      state.activeEmojiTab = nextTab;
+      renderEmojiPopoverTabs();
+      renderEmojiPopoverGrid();
+      const grid = $('emojiPopoverGrid');
+      if (grid) {
+        grid.scrollTop = 0;
+        grid.dataset.lastTab = nextTab;
+      }
     });
 
     // Voice note recorder
@@ -17239,6 +17370,7 @@
         }
         if (state.token && state.user) {
           attachExternalLinksFilterListener();
+          attachEmojiSectionNamesListener();
         }
       }
     } catch {

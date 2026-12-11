@@ -2717,27 +2717,45 @@ textarea:focus {
   right: 10px;
   width: 328px;
   max-width: 94vw;
-  max-height: 310px;
+  max-height: 45vh;
   background: #ffffff;
   border-radius: 14px;
   box-shadow: 0 12px 35px rgba(15, 23, 42, 0.3);
   border: 1px solid #cbd5e1;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   z-index: 70;
 }
 
 .emoji-pop-tabs {
   display: flex;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 10;
+  background: #ffffff;
   overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   border-bottom: 1px solid #e2e8f0;
 }
 
+.emoji-pop-tabs::-webkit-scrollbar {
+  display: none;
+}
+
 .ep-tab {
-  flex: 1;
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
   border: none;
   background: #f8fafc;
-  padding: 8px 6px;
+  padding: 8px 10px;
   font-family: inherit;
   font-weight: 700;
   font-size: 11.5px;
@@ -2746,17 +2764,26 @@ textarea:focus {
   color: #334155;
 }
 
+.ep-tab .ep-tab-name {
+  display: inline-block;
+  line-height: 1.25;
+}
+
 .ep-tab.active {
   background: #1a45e5;
   color: #ffffff;
 }
 
 .emoji-pop-grid {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 8px;
   display: grid;
   grid-template-columns: repeat(6, 1fr);
+  align-content: start;
   gap: 6px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .emoji-pick-btn {
@@ -7512,11 +7539,13 @@ textarea:focus {
 
 .emoji-popover .emoji-pop-tabs {
   border-bottom-color: #e2e8f0 !important;
-  background: #f8fafc;
+  background: #ffffff !important;
+  flex-shrink: 0;
+  z-index: 10;
 }
 
 .emoji-popover .ep-tab {
-  background: #f8fafc !important;
+  background: #ffffff !important;
   color: #334155 !important;
 }
 
@@ -15219,4 +15248,48 @@ body.page-visibility-hidden *::after {
   word-break: break-all;
   min-width: 0;
   flex: 1;
+}
+
+.owner-emoji-sec-names-box {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-emoji-sec-names-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.owner-emoji-sec-names-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.owner-emoji-sec-name-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.owner-emoji-sec-name-item input {
+  width: 100%;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 8px;
 }

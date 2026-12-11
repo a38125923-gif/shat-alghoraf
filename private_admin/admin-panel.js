@@ -3367,6 +3367,27 @@
                   <span id="admEmojiFilesLbl" class="muted" style="font-size:11px;"></span>
                   <button type="button" id="admAddEmojiBtn" class="btn-primary btn-sm">إضافة / رفع</button>
                 </div>
+                ${isOwner ? (() => {
+                  const secNames = typeof rawCtx.getEmojiSectionNames === 'function'
+                    ? (rawCtx.getEmojiSectionNames() || {})
+                    : (state.emojiSectionNames || {});
+                  return `
+                    <div id="admEmojiSectionNamesBox" class="owner-emoji-sec-names-box">
+                      <div class="owner-emoji-sec-names-head">
+                        <span><i class="fa-solid fa-pen-to-square" style="color:#fbbf24;"></i> تغيير أسماء أقسام الإيموجي (اترك الحقل فارغاً للإبقاء على الأيقونة الافتراضية)</span>
+                        <button type="button" id="admSaveEmojiSecNamesBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> حفظ الأسماء</button>
+                      </div>
+                      <div class="owner-emoji-sec-names-grid">
+                        ${orgSectionsMeta.map((sec) => `
+                          <label class="owner-emoji-sec-name-item">
+                            <span><i class="${sec.icon}"></i> ${escapeHtml(sec.label)}</span>
+                            <input type="text" class="adm-emoji-sec-name-inp" data-sec-key="${sec.key}" maxlength="32" value="${escapeHtml(secNames[sec.key] || '')}" placeholder="افتراضي: أيقونة ${escapeHtml(sec.label)}" />
+                          </label>
+                        `).join('')}
+                      </div>
+                    </div>
+                  `;
+                })() : ''}
                 <div id="admEmojiOrgTabs" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
                 <div id="admEmojiOrgList" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:360px;overflow-y:auto;padding-left:2px;"></div>
               </div>
@@ -4083,6 +4104,14 @@
         if (successMsg) showToast(successMsg);
       };
 
+      const getSecDisplayLabel = (secMeta) => {
+        const curNames = typeof rawCtx.getEmojiSectionNames === 'function'
+          ? (rawCtx.getEmojiSectionNames() || {})
+          : (state.emojiSectionNames || {});
+        const custom = String(curNames[secMeta.key] || '').trim();
+        return custom || secMeta.label;
+      };
+
       const renderEmojiOrgView = () => {
         const tabsEl = $('admEmojiOrgTabs');
         const listEl = $('admEmojiOrgList');
@@ -4098,7 +4127,7 @@
           const isAct = sec.key === activeSec;
           return `
             <button type="button" class="btn-xs ${isAct ? 'btn-primary' : 'btn-secondary'} adm-em-org-tab-btn" data-em-sec="${sec.key}">
-              <i class="${sec.icon}"></i> ${escapeHtml(sec.label)} (${cnt})
+              <i class="${sec.icon}"></i> ${escapeHtml(getSecDisplayLabel(sec))} (${cnt})
             </button>
           `;
         }).join('');
@@ -4150,7 +4179,7 @@
                 <button type="button" class="btn-secondary btn-xs adm-em-up-btn" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="تحريك للأعلى"><i class="fa-solid fa-arrow-up"></i></button>
                 <button type="button" class="btn-secondary btn-xs adm-em-down-btn" data-idx="${idx}" ${idx === curList.length - 1 ? 'disabled' : ''} title="تحريك للأسفل"><i class="fa-solid fa-arrow-down"></i></button>
                 <select class="adm-em-move-sel" data-idx="${idx}" title="نقل إلى قسم آخر" style="font-size:11.5px;padding:3px 6px;border-radius:7px;">
-                  ${EMOJI_ORG_SECS.map((sec) => `<option value="${sec.key}" ${sec.key === activeSec ? 'selected' : ''}>${sec.key === activeSec ? `القسم: ${escapeHtml(sec.label)}` : `نقل إلى: ${escapeHtml(sec.label)}`}</option>`).join('')}
+                  ${EMOJI_ORG_SECS.map((sec) => `<option value="${sec.key}" ${sec.key === activeSec ? 'selected' : ''}>${sec.key === activeSec ? `القسم: ${escapeHtml(getSecDisplayLabel(sec))}` : `نقل إلى: ${escapeHtml(getSecDisplayLabel(sec))}`}</option>`).join('')}
                 </select>
                 ${item.type === 'custom' ? `<button type="button" class="btn-danger btn-xs del-em-btn" data-eid="${item.emoji.id}">حذف</button>` : ''}
               </div>
@@ -4234,6 +4263,44 @@
       };
 
       renderEmojiOrgView();
+
+      if (isOwner) {
+        $('admSaveEmojiSecNamesBtn')?.addEventListener('click', async () => {
+          const btn = $('admSaveEmojiSecNamesBtn');
+          const prevHtml = btn ? btn.innerHTML : '';
+          if (typeof rawCtx.saveEmojiSectionNames !== 'function') {
+            return showToast('تعذر الوصول إلى حفظ أسماء الأقسام في Firebase.', true);
+          }
+          const nextNames = {};
+          body.querySelectorAll('.adm-emoji-sec-name-inp').forEach((inp) => {
+            const k = String(inp.dataset.secKey || '').trim();
+            if (k) nextNames[k] = String(inp.value || '').trim().slice(0, 32);
+          });
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+          }
+          try {
+            await rawCtx.saveEmojiSectionNames(nextNames);
+            const uploadCatSel = $('admEmojiUploadCat');
+            if (uploadCatSel) {
+              uploadCatSel.querySelectorAll('option').forEach((opt) => {
+                const secMeta = EMOJI_ORG_SECS.find((x) => x.key === opt.value);
+                if (secMeta) opt.textContent = `قسم: ${getSecDisplayLabel(secMeta)}`;
+              });
+            }
+            renderEmojiOrgView();
+            showToast('تم حفظ أسماء أقسام الإيموجي في Firebase وتحديث الشات فوراً!');
+          } catch (err) {
+            showToast(err?.message || 'تعذر حفظ أسماء الأقسام.', true);
+          } finally {
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ الأسماء';
+            }
+          }
+        });
+      }
 
       $('admResetEmojiLayoutBtn')?.addEventListener('click', async () => {
         try {
