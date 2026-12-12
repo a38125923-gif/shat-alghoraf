@@ -828,7 +828,10 @@
       try {
         const [ov, suite] = await Promise.all([
           api(`/api/admin/overview${secQuery}`),
-          needSuite ? api(`/api/owner/suite${secQuery}`).catch(() => null) : Promise.resolve(null)
+          needSuite ? api(`/api/owner/suite${secQuery}`).catch(() => null) : Promise.resolve(null),
+          normTab === 'ranks_matrix' && typeof rawCtx.loadRolePermissionsFromFirebase === 'function'
+            ? rawCtx.loadRolePermissionsFromFirebase().catch(() => null)
+            : Promise.resolve(null)
         ]);
         if (reqId !== activePanelReqId) return;
 
@@ -986,7 +989,28 @@
         { key: 'manage_bot', label: 'إدارة البوت' }
       ];
       const prot = suite.protections || ov.settings || {};
-      const allRanksSorted = [...(suite.ranks || ov.ranks || state.ranks || [])].sort((a, b) => (Number(a.power) || 0) - (Number(b.power) || 0));
+      const savedMatrix = typeof rawCtx.getRolePermissionsMatrix === 'function'
+        ? (rawCtx.getRolePermissionsMatrix() || {})
+        : { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+      const savedRolePerms = savedMatrix.rolePermissions || {};
+      const savedRoleCeils = savedMatrix.roleCeilings || {};
+      const mergeMatrixIntoRank = (rk) => {
+        if (!rk || !rk.key) return rk;
+        const mp = savedRolePerms[rk.key];
+        const mc = savedRoleCeils[rk.key];
+        if (!mp && mc === undefined) return rk;
+        return {
+          ...rk,
+          max_assignable_rank: mc !== undefined ? Math.max(0, Number(mc) || 0) : rk.max_assignable_rank,
+          permissions: {
+            ...(rk.permissions && typeof rk.permissions === 'object' ? rk.permissions : {}),
+            ...(mp && typeof mp === 'object' ? mp : {})
+          }
+        };
+      };
+      const allRanksSorted = [...(suite.ranks || ov.ranks || state.ranks || [])]
+        .map(mergeMatrixIntoRank)
+        .sort((a, b) => (Number(a.power) || 0) - (Number(b.power) || 0));
       const minRankSelect = (id, curVal, includeGuest = true) => {
         const list = includeGuest ? allRanksSorted : allRanksSorted.filter((r) => r.key !== 'guest');
         const opts = list.map((r) => `<option value="${escapeHtml(r.key)}" ${r.key === curVal ? 'selected' : ''}>${escapeHtml(r.icon || '⭐')} ${escapeHtml(r.label)} (مستوى ${Number(r.power) || 1})</option>`).join('');
@@ -996,6 +1020,7 @@
         return `<select id="${id}" class="master-rank-select">${opts}${disabledOpt}</select>`;
       };
       const staffRoles = [...(suite.ranks || ov.ranks || state.ranks || [])]
+        .map(mergeMatrixIntoRank)
         .filter((r) => Number(r.power) >= 2 && Number(r.power) <= 14 && r.key !== 'site_owner' && r.key !== 'guest')
         .sort((a, b) => (Number(b.power) || 0) - (Number(a.power) || 0));
       const permCols = [
@@ -1192,6 +1217,15 @@
       body.querySelectorAll('.cmd-subpill').forEach((b) => {
         b.addEventListener('click', () => {
           state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), ranks_matrix: b.dataset.sub };
+          if (b.dataset.sub === 'matrix' && typeof rawCtx.loadRolePermissionsFromFirebase === 'function') {
+            rawCtx.loadRolePermissionsFromFirebase()
+              .then(() => {
+                if (state.activeAdminTab === 'ranks_matrix' && state.activeAdminSubTab?.ranks_matrix === 'matrix') {
+                  renderRanksMatrixTab(body, ov, suite, isOwner);
+                }
+              })
+              .catch(() => {});
+          }
           renderRanksMatrixTab(body, ov, suite, isOwner);
         });
       });
@@ -1289,7 +1323,9 @@
           } catch (err) { showToast(err.message, true); }
         });
       });
-      $('ownerSaveMasterMatrixBtn')?.addEventListener('click', () => {
+      $('ownerSaveMasterMatrixBtn')?.addEventListener('click', async () => {
+        const saveBtn = $('ownerSaveMasterMatrixBtn');
+        const prevBtnHtml = saveBtn ? saveBtn.innerHTML : '';
         const frameOverrides = {};
         body.querySelectorAll('.mm-frame-price-input').forEach((inp) => {
           frameOverrides[inp.dataset.frameId] = Math.max(0, Number(inp.value) || 0);
@@ -1335,7 +1371,44 @@
             roleCeilings[rKey] = Math.max(0, Math.min(maxAllowed, Number(ceilInp.value) || 0));
           }
         });
-        runOwnerCmdAction({ action: 'update_master_matrix', protections, rolePermissions, roleCeilings }, 'تم حفظ مصفوفة الصلاحيات الشاملة وتطبيقها فوراً!', 'ranks_matrix', 'matrix');
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ في قاعدة البيانات...';
+        }
+        try {
+          if (typeof rawCtx.saveRolePermissionsMatrix === 'function') {
+            await rawCtx.saveRolePermissionsMatrix(rolePermissions, roleCeilings);
+          }
+          const res = await api('/api/owner/action', {
+            method: 'POST',
+            body: { action: 'update_master_matrix', protections, rolePermissions, roleCeilings }
+          });
+          if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+          if (Array.isArray(res?.ranks)) {
+            state.ranks = res.ranks.map((r) => ({
+              ...r,
+              max_assignable_rank: roleCeilings[r.key] !== undefined ? roleCeilings[r.key] : r.max_assignable_rank,
+              permissions: rolePermissions[r.key] ? { ...(r.permissions || {}), ...rolePermissions[r.key] } : r.permissions
+            }));
+            if (state.adminOverview) state.adminOverview.ranks = state.ranks;
+            if (state.ownerSuite) state.ownerSuite.ranks = state.ranks;
+          }
+          if (state.ownerSuite) {
+            state.ownerSuite.protections = { ...(state.ownerSuite.protections || {}), ...protections };
+          }
+          if (typeof rawCtx.syncLocalMirror === 'function') rawCtx.syncLocalMirror();
+          if (typeof rawCtx.renderUserIdentity === 'function') rawCtx.renderUserIdentity();
+          invalidateSectionCache();
+          showToast('تم حفظ مصفوفة الصلاحيات الشاملة في قاعدة البيانات وتطبيقها فوراً!');
+          await refreshPanel('ranks_matrix', null, 'matrix', false, true);
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ مصفوفة الصلاحيات في قاعدة البيانات.', true);
+        } finally {
+          if (saveBtn && document.body.contains(saveBtn)) {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = prevBtnHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ مصفوفة الصلاحيات الشاملة وتطبيقها فوراً';
+          }
+        }
       });
     }
 
@@ -1441,6 +1514,29 @@
                 <label class="switch-label"><input type="checkbox" id="admRoomMicsEnabled" ${!editRm || editRm.mics_enabled !== 0 ? 'checked' : ''} /><span>🎙️ المايكات</span></label>
                 ${isEditingRm && editRm?.hasPassword ? '<label class="switch-label"><input type="checkbox" id="admRoomClearPass" /><span>🔓 إلغاء كلمة المرور الحالية</span></label>' : ''}
               </div>
+              ${isOwner ? (() => {
+                const curEditIcon = editRm
+                  ? (typeof rawCtx.getEffectiveRoomIconUrl === 'function' ? rawCtx.getEffectiveRoomIconUrl(editRm) : String(editRm.iconUrl || editRm.image_url || '').trim())
+                  : '';
+                return `
+                  <div class="rm-icon-upload-row" style="margin-top:6px;">
+                    <div class="rm-icon-preview-circle">
+                      <img id="admRoomIconImgPreview" src="${escapeHtml(curEditIcon || 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E')}" class="${curEditIcon ? '' : 'hidden'}" alt="أيقونة الغرفة" />
+                      <i id="admRoomIconFallbackIco" class="fa-solid fa-door-open ${curEditIcon ? 'hidden' : ''}"></i>
+                    </div>
+                    <div class="rm-icon-upload-meta">
+                      <strong>🖼️ صورة / أيقونة الغرفة (تُرفع من جهازك فقط)</strong>
+                      <span class="muted">يتم ضغط الصورة تلقائياً (128×128) وتظهر بشكل دائري في الشريط العلوي وقائمة الغرف.</span>
+                      <div class="inline-row" style="gap:6px;flex-wrap:wrap;">
+                        <input type="file" id="admRoomIconFile" accept="image/*" class="hidden" />
+                        <button type="button" id="admRoomIconPickBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-image"></i> اختيار صورة من الجهاز</button>
+                        <button type="button" id="admRoomIconClearBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash-can"></i> إزالة</button>
+                      </div>
+                    </div>
+                    <input type="hidden" id="admRoomIconUrlVal" value="${escapeHtml(curEditIcon)}" />
+                  </div>
+                `;
+              })() : ''}
               <div style="margin-top:6px;">
                 <label class="muted">صلاحيات مالك الغرفة المعيّن:</label>
                 <div class="perms-check-grid" style="margin-top:4px;">
@@ -1478,18 +1574,26 @@
               ` : ''}
             </div>
             <div class="news-feed-list" style="margin-top:10px;">
-              ${(ov.rooms || []).map((r) => `
+              ${(ov.rooms || []).map((r) => {
+                const effIcon = typeof rawCtx.getEffectiveRoomIconUrl === 'function'
+                  ? rawCtx.getEffectiveRoomIconUrl(r)
+                  : String(r.iconUrl || r.image_url || '').trim();
+                return `
                 <div class="admin-list-card">
-                  <div>
-                    <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
-                    <div class="muted">👥 ${r.onlineCount || 0} • 🔥 ${r.activity_points || 0} تفاعل ${r.owner_name ? `• 🗝️ ${escapeHtml(r.owner_name)}` : ''}</div>
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                    ${effIcon ? `<img src="${escapeHtml(effIcon)}" class="room-list-custom-icon" style="width:28px;height:28px;" alt="" />` : ''}
+                    <div style="min-width:0;">
+                      <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
+                      <div class="muted">👥 ${r.onlineCount || 0} • 🔥 ${r.activity_points || 0} تفاعل ${r.owner_name ? `• 🗝️ ${escapeHtml(r.owner_name)}` : ''}</div>
+                    </div>
                   </div>
                   <div class="inline-row">
                     <button type="button" class="btn-secondary btn-xs edit-room-btn" data-rid="${escapeHtml(r.id)}">✏️ تعديل</button>
                     ${r.id !== 'general' ? `<button type="button" class="btn-danger btn-xs del-room-btn" data-rid="${escapeHtml(r.id)}">حذف</button>` : ''}
                   </div>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           </div>
         ` : ''}
@@ -1642,6 +1746,45 @@
         state.editingRoomId = null;
         renderProtectionTab(body, ov, suite, isOwner);
       });
+      const syncAdmRoomIconPreview = (url) => {
+        const clean = String(url || '').trim();
+        if ($('admRoomIconUrlVal')) $('admRoomIconUrlVal').value = clean;
+        const img = $('admRoomIconImgPreview');
+        const ico = $('admRoomIconFallbackIco');
+        if (img) {
+          img.src = clean || 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E';
+          img.classList.toggle('hidden', !clean);
+        }
+        if (ico) ico.classList.toggle('hidden', Boolean(clean));
+      };
+      $('admRoomIconPickBtn')?.addEventListener('click', () => $('admRoomIconFile')?.click());
+      $('admRoomIconClearBtn')?.addEventListener('click', () => syncAdmRoomIconPreview(''));
+      $('admRoomIconFile')?.addEventListener('change', async (e) => {
+        const rawFile = e.target.files?.[0];
+        if (!rawFile || !isOwner) return;
+        const pickBtn = $('admRoomIconPickBtn');
+        const prevPickHtml = pickBtn ? pickBtn.innerHTML : '';
+        try {
+          if (pickBtn) {
+            pickBtn.disabled = true;
+            pickBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الضغط والرفع...';
+          }
+          if (typeof rawCtx.uploadAndCompressRoomIcon !== 'function') {
+            throw new Error('ميزة ضغط ورفع أيقونة الغرفة غير متاحة هنا.');
+          }
+          const url = await rawCtx.uploadAndCompressRoomIcon(rawFile, editRm?.id || '');
+          syncAdmRoomIconPreview(url);
+          showToast('تم ضغط أيقونة الغرفة ورفعها! اضغط «حفظ تعديلات الغرفة» لتطبيقها.');
+        } catch (err) {
+          showToast(err?.message || 'تعذر رفع أيقونة الغرفة.', true);
+        } finally {
+          if (pickBtn) {
+            pickBtn.disabled = false;
+            pickBtn.innerHTML = prevPickHtml || '<i class="fa-solid fa-image"></i> اختيار صورة من الجهاز';
+          }
+          e.target.value = '';
+        }
+      });
       $('admSaveRoomBtn')?.addEventListener('click', async () => {
         const saveRoomBtn = $('admSaveRoomBtn');
         const prevRoomBtnHtml = saveRoomBtn ? saveRoomBtn.innerHTML : '';
@@ -1662,6 +1805,7 @@
             const up = await api('/api/upload/wallpaper', { method: 'POST', body: fd });
             wallpaperUrl = up.url;
           }
+          const iconUrl = isOwner ? ($('admRoomIconUrlVal')?.value?.trim() || '') : '';
           const ownerPerms = {
             style_bg: Boolean($('admRoomOwnerPermStyle')?.checked),
             kick: Boolean($('admRoomOwnerPermKick')?.checked),
@@ -1683,18 +1827,27 @@
             ownerAllowedRoles,
             micsEnabled: $('admRoomMicsEnabled').checked
           };
+          if (isOwner) {
+            payload.imageUrl = iconUrl;
+            payload.iconUrl = iconUrl;
+          }
           const passVal = $('admRoomPass').value;
           const clearPass = Boolean(isEditingRm && $('admRoomClearPass')?.checked);
           if (clearPass) payload.roomPassword = '';
           else if (!isEditingRm || passVal.length > 0) payload.roomPassword = passVal;
+          let savedRoomId = '';
           if (isEditingRm && editRm) {
-            await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', body: payload });
+            const putRes = await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', body: payload });
+            savedRoomId = putRes?.room?.id || editRm.id;
             state.editingRoomId = null;
-            showToast('تم حفظ تعديلات الغرفة!');
           } else {
-            await api('/api/admin/rooms', { method: 'POST', body: payload });
-            showToast('تمت إضافة الغرفة!');
+            const postRes = await api('/api/admin/rooms', { method: 'POST', body: payload });
+            savedRoomId = postRes?.room?.id || '';
           }
+          if (isOwner && savedRoomId && typeof rawCtx.saveRoomIconToFirebase === 'function') {
+            await rawCtx.saveRoomIconToFirebase(savedRoomId, iconUrl);
+          }
+          showToast(isEditingRm ? 'تم حفظ تعديلات الغرفة!' : 'تمت إضافة الغرفة!');
           if ($('admRoomWallpaperFile')) $('admRoomWallpaperFile').value = '';
           refreshPanel('protection', null, 'rooms');
         } catch (err) {

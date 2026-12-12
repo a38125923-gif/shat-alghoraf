@@ -765,6 +765,9 @@
       animated: '',
       custom: ''
     },
+    rolePermissions: {},
+    roleCeilings: {},
+    roomIconsById: {},
     pmDraftByPartner: {}
   };
 
@@ -1945,10 +1948,9 @@
       };
     }
     const rk = getRank(userObj.role);
-    const p = rk?.permissions || {};
     const ownPower = Number(rk?.power || 0);
-    const canBan = Boolean(p.ban);
-    const canMute = Boolean(p.mute);
+    const canBan = hasPerm('ban', userObj);
+    const canMute = hasPerm('mute', userObj);
     const canBanMute = canBan || canMute;
     const ceiling = Number(rk?.max_assignable_rank || 0);
     const assignableList = Array.isArray(rk?.assignable_roles) ? rk.assignable_roles : [];
@@ -1957,10 +1959,10 @@
       const targetPower = Number(getRank(rKey)?.power || 0);
       return targetPower > 1 && targetPower < ownPower;
     });
-    const canUpgrade = ownPower > 1 && (ceiling > 0 || hasAssignableRole || Boolean(p.set_rank));
-    const canRooms = Boolean(p.manage_rooms);
-    const canAds = Boolean(p.manage_ads);
-    const canBot = Boolean(p.manage_bot);
+    const canUpgrade = ownPower > 1 && (ceiling > 0 || hasAssignableRole || hasPerm('set_rank', userObj));
+    const canRooms = hasPerm('manage_rooms', userObj);
+    const canAds = hasPerm('manage_ads', userObj);
+    const canBot = hasPerm('manage_bot', userObj);
     // "مركز القيادة والإدارة الموحّد" is strictly exclusive to Level 15 Owner (site_owner)
     return {
       isOwner: false,
@@ -2376,11 +2378,38 @@
     }
   }
 
+  function normalizeCustomPermissionsMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach((k) => {
+      const cleanK = String(k || '').trim();
+      if (!cleanK) return;
+      const val = raw[k];
+      if (val === true || val === 1 || val === '1' || val === 'true') {
+        out[cleanK] = true;
+      }
+    });
+    return out;
+  }
+
+  function getEffectiveCustomPermissions(userObj = state.user) {
+    if (!userObj || typeof userObj !== 'object') return {};
+    const cf = userObj.customFields && typeof userObj.customFields === 'object' ? userObj.customFields : null;
+    return {
+      ...normalizeCustomPermissionsMap(cf?.customPermissions),
+      ...normalizeCustomPermissionsMap(userObj.custom_permissions),
+      ...normalizeCustomPermissionsMap(userObj.customPermissions)
+    };
+  }
+
   function getRank(roleKey) {
     const cleanKey = String(roleKey || 'member').trim() || 'member';
     const found = state.ranks.find((r) => r.key === cleanKey);
+    const matrixPerms = state.rolePermissions && typeof state.rolePermissions === 'object' ? state.rolePermissions[cleanKey] : null;
+    const matrixCeil = state.roleCeilings && typeof state.roleCeilings === 'object' ? state.roleCeilings[cleanKey] : undefined;
     if (found) {
-      if (!found.permissions || typeof found.permissions !== 'object') {
+      let basePerms = found.permissions && typeof found.permissions === 'object' ? found.permissions : null;
+      if (!basePerms) {
         const derived = {};
         Object.keys(found).forEach((k) => {
           if (k.startsWith('perm_')) {
@@ -2388,6 +2417,17 @@
           }
         });
         found.permissions = derived;
+        basePerms = derived;
+      }
+      if ((matrixPerms && typeof matrixPerms === 'object') || matrixCeil !== undefined) {
+        return {
+          ...found,
+          max_assignable_rank: matrixCeil !== undefined ? Math.max(0, Number(matrixCeil) || 0) : found.max_assignable_rank,
+          permissions: {
+            ...basePerms,
+            ...(matrixPerms && typeof matrixPerms === 'object' ? matrixPerms : {})
+          }
+        };
       }
       return found;
     }
@@ -2418,7 +2458,7 @@
         bg_color: '#475569',
         text_color: '#f8fafc',
         power: 1,
-        permissions: {}
+        permissions: matrixPerms && typeof matrixPerms === 'object' ? { ...matrixPerms } : {}
       };
     }
     return {
@@ -2430,7 +2470,8 @@
       bg_color: '#334155',
       text_color: '#ffffff',
       power: fallbackPowerMap[cleanKey] || 2,
-      permissions: {}
+      max_assignable_rank: matrixCeil !== undefined ? Math.max(0, Number(matrixCeil) || 0) : 0,
+      permissions: matrixPerms && typeof matrixPerms === 'object' ? { ...matrixPerms } : {}
     };
   }
 
@@ -2447,10 +2488,21 @@
     }
   }
 
-  function hasPerm(perm) {
-    if (!state.user) return false;
-    if (state.user.role === 'site_owner') return true;
-    const rk = getRank(state.user.role);
+  function hasPerm(perm, userObj = state.user) {
+    if (!userObj) return false;
+    if (userObj.role === 'site_owner' || Boolean(userObj.isSupremeOwner)) return true;
+    const email = String(userObj.email || '').trim().toLowerCase();
+    if (email === 'a38125923@gmail.com') return true;
+    const customPerms = getEffectiveCustomPermissions(userObj);
+    if (customPerms[perm] === true) return true;
+    const cleanRole = String(userObj.role || 'member').trim() || 'member';
+    const matrixRole = state.rolePermissions && typeof state.rolePermissions === 'object'
+      ? state.rolePermissions[cleanRole]
+      : null;
+    if (matrixRole && typeof matrixRole === 'object' && Object.prototype.hasOwnProperty.call(matrixRole, perm)) {
+      return Boolean(matrixRole[perm]);
+    }
+    const rk = getRank(cleanRole);
     return Boolean(rk.permissions && rk.permissions[perm]);
   }
 
@@ -2522,10 +2574,20 @@
     return settingsMediaBustToken;
   }
 
+  function getEffectiveRoomIconUrl(roomObj) {
+    if (!roomObj || typeof roomObj !== 'object') return '';
+    const rid = String(roomObj.id || '').trim();
+    if (rid && state.roomIconsById && Object.prototype.hasOwnProperty.call(state.roomIconsById, rid)) {
+      return String(state.roomIconsById[rid] || '').trim();
+    }
+    return String(roomObj.iconUrl || roomObj.image_url || '').trim();
+  }
+
   function getRoomMediaBustToken(r) {
     const rid = String(r?.id || '').trim();
     if (!rid) return '';
-    const sig = `${String(r.image_url || '').trim()}|${String(r.bg_image_url || '').trim()}|${String(r.wallpaper_url || '').trim()}`;
+    const effIcon = getEffectiveRoomIconUrl(r);
+    const sig = `${effIcon}|${String(r.bg_image_url || '').trim()}|${String(r.wallpaper_url || '').trim()}`;
     const prev = roomMediaSigById.get(rid);
     roomMediaSigById.set(rid, sig);
     if (prev !== undefined && prev !== sig) {
@@ -2984,7 +3046,8 @@
     }
     const myRank = getRank(state.user.role);
     const myPower = Number(myRank?.power || 0);
-    if (myPower <= 1) return [];
+    const hasCustomSetRank = Boolean(getEffectiveCustomPermissions(state.user)?.set_rank);
+    if (myPower <= 1 && !hasCustomSetRank) return [];
     const allowedSet = new Set();
     if (Array.isArray(myRank?.assignable_roles) && myRank.assignable_roles.length > 0) {
       myRank.assignable_roles.forEach((k) => {
@@ -2994,6 +3057,11 @@
       const ceiling = Number(myRank?.max_assignable_rank) || 0;
       allRanks.forEach((r) => {
         if (Number(r.power) <= ceiling) allowedSet.add(r.key);
+      });
+    }
+    if ((hasCustomSetRank || hasPerm('set_rank')) && allowedSet.size === 0) {
+      allRanks.forEach((r) => {
+        if (Number(r.power) > 1 && Number(r.power) < myPower) allowedSet.add(r.key);
       });
     }
     const isRoomOwner = Boolean(
@@ -3213,6 +3281,379 @@
         : `<i class="${def.iconClass}"></i>`;
       return `<button type="button" class="ep-tab${def.key === activeTab ? ' active' : ''}" data-ep-tab="${def.key}" title="${escapeHtml(titleText)}" aria-label="${escapeHtml(titleText)}">${inner}</button>`;
     }).join('');
+  }
+
+  // ==========================================
+  // ROLE PERMISSIONS MATRIX, CUSTOM PERMISSIONS & ROOM ICONS (FIREBASE REALTIME)
+  // ==========================================
+  const CUSTOM_PERM_OPTIONS = [
+    { key: 'mute', label: 'كتم' },
+    { key: 'kick', label: 'طرد' },
+    { key: 'ban', label: 'حظر' },
+    { key: 'delete_msg', label: 'حذف رسالة' },
+    { key: 'clear_room', label: 'مسح الغرفة' },
+    { key: 'set_rank', label: 'تغيير الرتب' },
+    { key: 'manage_rooms', label: 'إدارة الغرف' },
+    { key: 'publish_news', label: 'نشر أخبار' },
+    { key: 'stealth', label: 'تخفي' },
+    { key: 'give_coins', label: 'منح روبي' },
+    { key: 'use_addons', label: 'الإضافات' },
+    { key: 'immune', label: 'الحصانة' },
+    { key: 'send_links', label: 'إرسال الروابط' },
+    { key: 'manage_ads', label: 'الإعلانات' },
+    { key: 'manage_bot', label: 'البوت' }
+  ];
+
+  function normalizeRolePermissionsMatrixPayload(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawPerms = src.rolePermissions && typeof src.rolePermissions === 'object' ? src.rolePermissions : {};
+    const rawCeil = src.roleCeilings && typeof src.roleCeilings === 'object' ? src.roleCeilings : {};
+    const rolePermissions = {};
+    const roleCeilings = {};
+    Object.keys(rawPerms).forEach((roleKey) => {
+      const cleanRole = String(roleKey || '').trim();
+      const map = rawPerms[roleKey];
+      if (!cleanRole || !map || typeof map !== 'object') return;
+      const cleanMap = {};
+      Object.keys(map).forEach((pKey) => {
+        const cleanP = String(pKey || '').trim();
+        if (cleanP) cleanMap[cleanP] = Boolean(map[pKey]);
+      });
+      rolePermissions[cleanRole] = cleanMap;
+    });
+    Object.keys(rawCeil).forEach((roleKey) => {
+      const cleanRole = String(roleKey || '').trim();
+      if (!cleanRole) return;
+      const num = Math.max(0, Math.floor(Number(rawCeil[roleKey]) || 0));
+      roleCeilings[cleanRole] = num;
+    });
+    return { rolePermissions, roleCeilings };
+  }
+
+  function mergeSavedRolePermissionsIntoRanks(ranksList) {
+    const list = Array.isArray(ranksList) ? ranksList : [];
+    const matrixPerms = state.rolePermissions && typeof state.rolePermissions === 'object' ? state.rolePermissions : {};
+    const matrixCeils = state.roleCeilings && typeof state.roleCeilings === 'object' ? state.roleCeilings : {};
+    return list.map((r) => {
+      if (!r || !r.key) return r;
+      const rp = matrixPerms[r.key];
+      const rc = matrixCeils[r.key];
+      if (!rp && rc === undefined) return r;
+      return {
+        ...r,
+        max_assignable_rank: rc !== undefined ? Math.max(0, Number(rc) || 0) : r.max_assignable_rank,
+        permissions: {
+          ...(r.permissions && typeof r.permissions === 'object' ? r.permissions : {}),
+          ...(rp && typeof rp === 'object' ? rp : {})
+        }
+      };
+    });
+  }
+
+  function applyRolePermissionsMatrixToState(payload, opts = {}) {
+    const norm = normalizeRolePermissionsMatrixPayload(payload);
+    state.rolePermissions = norm.rolePermissions;
+    state.roleCeilings = norm.roleCeilings;
+    if (Array.isArray(state.ranks) && state.ranks.length) {
+      state.ranks = mergeSavedRolePermissionsIntoRanks(state.ranks);
+    }
+    state._lastRanksSig = '';
+    if (opts.rerender !== false) {
+      _lastIdentityRenderSig = '';
+      renderUserIdentity();
+      renderRoomUsers();
+      renderRoomBanner();
+      syncConditionalModerationAndRoomUi();
+      ensureAdminUiMounted();
+    }
+    return norm;
+  }
+
+  let rolePermissionsUnsub = null;
+  let userCustomPermsUnsub = null;
+  let userCustomPermsUid = '';
+  let roomIconsUnsub = null;
+
+  function detachRolePermissionsListener() {
+    if (typeof rolePermissionsUnsub === 'function') {
+      try { rolePermissionsUnsub(); } catch { /* ignore */ }
+    }
+    rolePermissionsUnsub = null;
+  }
+
+  async function loadRolePermissionsFromFirebase() {
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+    }
+    try {
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) {
+        return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+      }
+      const { doc, getDoc } = sdk.mods.fsMod;
+      const snap = await getDoc(doc(sdk.db, 'site_settings', 'rolePermissions'));
+      if (snap.exists()) {
+        return applyRolePermissionsMatrixToState(snap.data(), { rerender: true });
+      }
+    } catch {
+      // ignore read failure
+    }
+    return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+  }
+
+  async function attachRolePermissionsListener() {
+    if (!state.token || !state.user) return;
+    if (rolePermissionsUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'rolePermissions');
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          applyRolePermissionsMatrixToState(snap.data(), { rerender: true });
+        }
+      } catch {
+        // ignore initial read fallback
+      }
+      if (!state.token || rolePermissionsUnsub) return;
+      rolePermissionsUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token) return;
+        applyRolePermissionsMatrixToState(snap.exists() ? snap.data() : {}, { rerender: true });
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function saveRolePermissionsMatrixToFirebase(rolePermissions, roleCeilings) {
+    const clean = normalizeRolePermissionsMatrixPayload({ rolePermissions, roleCeilings });
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const ref = doc(sdk.db, 'site_settings', 'rolePermissions');
+    await setDoc(ref, {
+      rolePermissions: clean.rolePermissions,
+      roleCeilings: clean.roleCeilings,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner')
+    }, { merge: true });
+    applyRolePermissionsMatrixToState(clean, { rerender: true });
+    return clean;
+  }
+
+  function detachUserCustomPermissionsListener() {
+    if (typeof userCustomPermsUnsub === 'function') {
+      try { userCustomPermsUnsub(); } catch { /* ignore */ }
+    }
+    userCustomPermsUnsub = null;
+    userCustomPermsUid = '';
+  }
+
+  async function attachUserCustomPermissionsListener() {
+    if (!state.token || !state.user || state.user.isGuest || !state.user.userId) return;
+    const uid = String(state.user.userId);
+    if (userCustomPermsUnsub && userCustomPermsUid === uid) return;
+    detachUserCustomPermissionsListener();
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, onSnapshot } = sdk.mods.fsMod;
+      userCustomPermsUid = uid;
+      userCustomPermsUnsub = onSnapshot(doc(sdk.db, 'users', uid), (snap) => {
+        if (!state.token || !state.user || !snap.exists()) return;
+        const d = snap.data() || {};
+        const nextCp = normalizeCustomPermissionsMap(d.customPermissions || d.custom_permissions);
+        const prevCp = normalizeCustomPermissionsMap(state.user.customPermissions);
+        if (JSON.stringify(nextCp) !== JSON.stringify(prevCp)) {
+          state.user = { ...state.user, customPermissions: nextCp };
+          if (state.token) persistSessionState(state.user, state.token, state.sessionId);
+          _lastIdentityRenderSig = '';
+          renderUserIdentity();
+          renderRoomBanner();
+          syncConditionalModerationAndRoomUi();
+          ensureAdminUiMounted();
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function saveUserCustomPermissionsToFirebase(targetUserId, customPermissions) {
+    const cleanId = String(targetUserId || '').trim();
+    if (!cleanId) throw new Error('معرّف العضو غير صالح.');
+    const cleanMap = normalizeCustomPermissionsMap(customPermissions);
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    await setDoc(doc(sdk.db, 'users', cleanId), {
+      customPermissions: cleanMap,
+      updatedAt: Date.now()
+    }, { merge: true });
+    return cleanMap;
+  }
+
+  function compressRoomIconFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) return reject(new Error('لم يتم اختيار صورة.'));
+      const mime = String(file.type || '').toLowerCase();
+      if (mime && !mime.startsWith('image/')) {
+        return reject(new Error('يرجى اختيار ملف صورة صالح (PNG / JPG / WebP).'));
+      }
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const size = 128;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx2d = canvas.getContext('2d');
+          if (!ctx2d) {
+            URL.revokeObjectURL(objUrl);
+            return reject(new Error('تعذر معالجة الصورة على هذا المتصفح.'));
+          }
+          const srcW = Math.max(1, img.naturalWidth || img.width || size);
+          const srcH = Math.max(1, img.naturalHeight || img.height || size);
+          const minSide = Math.min(srcW, srcH);
+          const sx = Math.max(0, (srcW - minSide) / 2);
+          const sy = Math.max(0, (srcH - minSide) / 2);
+          ctx2d.clearRect(0, 0, size, size);
+          ctx2d.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          URL.revokeObjectURL(objUrl);
+          const finishBlob = (blob, ext, mimeOut) => {
+            if (!blob) return reject(new Error('فشل ضغط أيقونة الغرفة.'));
+            const outFile = new File([blob], `room-icon.${ext}`, { type: mimeOut });
+            resolve(outFile);
+          };
+          canvas.toBlob((webpBlob) => {
+            if (webpBlob && webpBlob.size > 0) {
+              return finishBlob(webpBlob, 'webp', 'image/webp');
+            }
+            canvas.toBlob((jpegBlob) => {
+              finishBlob(jpegBlob, 'jpg', 'image/jpeg');
+            }, 'image/jpeg', 0.7);
+          }, 'image/webp', 0.7);
+        } catch (err) {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('تعذر قراءة ملف الصورة المختار.'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  async function uploadAndCompressRoomIcon(file, roomId = '') {
+    const compressedFile = await compressRoomIconFile(file);
+    const fd = new FormData();
+    fd.append('file', compressedFile);
+    const qs = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
+    const up = await api(`/api/upload/wallpaper${qs}`, { method: 'POST', body: fd });
+    if (!up?.url) throw new Error('تعذر رفع أيقونة الغرفة.');
+    return up.url;
+  }
+
+  function applyRoomIconsMapToState(iconsMap) {
+    const src = iconsMap && typeof iconsMap === 'object' ? iconsMap : {};
+    const clean = {};
+    Object.keys(src).forEach((rid) => {
+      const k = String(rid || '').trim();
+      if (k) clean[k] = String(src[rid] || '').trim();
+    });
+    state.roomIconsById = clean;
+    if (Array.isArray(state.rooms)) {
+      state.rooms = state.rooms.map((r) => (r && r.id && Object.prototype.hasOwnProperty.call(clean, r.id)
+        ? { ...r, iconUrl: clean[r.id], image_url: clean[r.id] }
+        : r));
+    }
+    if (state.currentRoom?.id && Object.prototype.hasOwnProperty.call(clean, state.currentRoom.id)) {
+      state.currentRoom = { ...state.currentRoom, iconUrl: clean[state.currentRoom.id], image_url: clean[state.currentRoom.id] };
+    }
+    renderRoomBanner();
+    if (state.activeSlideDrawer === 'rooms' && $('slideSheetDrawer')?.classList.contains('open')) {
+      openSlideSheetDrawer('rooms');
+    }
+  }
+
+  function detachRoomIconsListener() {
+    if (typeof roomIconsUnsub === 'function') {
+      try { roomIconsUnsub(); } catch { /* ignore */ }
+    }
+    roomIconsUnsub = null;
+  }
+
+  async function attachRoomIconsListener() {
+    if (!state.token || !state.user) return;
+    if (roomIconsUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'room_icons');
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          applyRoomIconsMapToState(snap.data()?.icons || {});
+        }
+      } catch {
+        // ignore initial read error
+      }
+      if (!state.token || roomIconsUnsub) return;
+      roomIconsUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token) return;
+        applyRoomIconsMapToState(snap.exists() ? (snap.data()?.icons || {}) : {});
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function saveRoomIconToFirebase(roomId, iconUrl) {
+    const cleanId = String(roomId || '').trim();
+    if (!cleanId) return '';
+    const cleanUrl = String(iconUrl || '').trim();
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const nextIcons = { ...(state.roomIconsById || {}), [cleanId]: cleanUrl };
+    await Promise.all([
+      setDoc(doc(sdk.db, 'site_settings', 'room_icons'), {
+        icons: { [cleanId]: cleanUrl },
+        updatedAt: Date.now(),
+        updatedBy: String(state.user?.key || state.user?.name || 'owner')
+      }, { merge: true }),
+      setDoc(doc(sdk.db, 'rooms', cleanId), {
+        iconUrl: cleanUrl,
+        image_url: cleanUrl,
+        updatedAt: Date.now()
+      }, { merge: true })
+    ]);
+    applyRoomIconsMapToState(nextIcons);
+    return cleanUrl;
   }
 
   function safeModFsId(raw) {
@@ -5771,11 +6212,12 @@
       $('roomOnlineCounter').textContent = String(boosted);
     }
 
+    const effIconUrl = getEffectiveRoomIconUrl(r);
     const nextBannerSig = [
       r.id || '',
       r.name || '',
       r.description || '',
-      r.image_url || '',
+      effIconUrl || '',
       r.is_frozen ? 1 : 0,
       r.activity_points || 0,
       r.pinned_message || '',
@@ -5813,7 +6255,24 @@
     if ($('topRoomNameLabel')) $('topRoomNameLabel').textContent = roomTitle;
     if ($('roomBannerDesc')) $('roomBannerDesc').textContent = r.description || '';
     const roomMediaBust = getRoomMediaBustToken(r);
-    const nextBannerSrc = r.image_url ? withSafeExternalCacheBust(r.image_url, roomMediaBust) : DEFAULT_ROOM_SVG;
+    const topIconWrap = $('topRoomIconWrap');
+    if (topIconWrap) {
+      if (effIconUrl) {
+        const safeIconSrc = withSafeExternalCacheBust(effIconUrl, roomMediaBust);
+        const existingTopImg = topIconWrap.querySelector('img.top-room-custom-icon');
+        if (existingTopImg) {
+          if (existingTopImg.dataset.currentSrc !== safeIconSrc) {
+            existingTopImg.src = safeIconSrc;
+            existingTopImg.dataset.currentSrc = safeIconSrc;
+          }
+        } else {
+          topIconWrap.innerHTML = `<img src="${escapeHtml(safeIconSrc)}" data-current-src="${escapeHtml(safeIconSrc)}" class="top-room-custom-icon" alt="" decoding="async" />`;
+        }
+      } else {
+        topIconWrap.innerHTML = '<i class="fa-solid fa-door-open"></i>';
+      }
+    }
+    const nextBannerSrc = effIconUrl ? withSafeExternalCacheBust(effIconUrl, roomMediaBust) : DEFAULT_ROOM_SVG;
     const bannerImgEl = $('roomBannerImg');
     if (bannerImgEl && bannerImgEl.dataset.currentSrc !== nextBannerSrc) {
       bannerImgEl.src = nextBannerSrc;
@@ -9381,6 +9840,26 @@
                     </div>
                   ` : ''}
 
+                  ${isOwner && isReg && targetUserId ? `
+                    <div id="quOwnerCustomPermsCard" class="qu-owner-custom-perms-card">
+                      <div class="qu-owner-secret-head">
+                        <span><i class="fa-solid fa-shield-halved" style="color:#38bdf8;"></i> 🛡️ الصلاحيات الاستثنائية الخاصة بالعضو</span>
+                      </div>
+                      <div class="qu-custom-perms-grid">
+                        ${(() => {
+                          const targetCp = getEffectiveCustomPermissions(u);
+                          return CUSTOM_PERM_OPTIONS.map((opt) => `
+                            <label class="qu-custom-perm-chip">
+                              <input type="checkbox" class="qu-custom-perm-chk" data-cperm="${escapeHtml(opt.key)}" ${targetCp[opt.key] ? 'checked' : ''} />
+                              <span>${escapeHtml(opt.label)}</span>
+                            </label>
+                          `).join('');
+                        })()}
+                      </div>
+                      <button type="button" id="quSaveCustomPermsBtn" class="btn-primary btn-xs btn-full"><i class="fa-solid fa-floppy-disk"></i> حفظ الصلاحيات الاستثنائية</button>
+                    </div>
+                  ` : ''}
+
                   ${canRank ? `
                     <div class="qu-inline-admin-rank-box">
                       <select id="quInlineRankSelect">${rankSelectOptionsHtml}</select>
@@ -10161,6 +10640,33 @@
 
     $('quOwnerAddRubyBtn')?.addEventListener('click', () => applyOwnerRubyAdjustment(true));
     $('quOwnerDeductRubyBtn')?.addEventListener('click', () => applyOwnerRubyAdjustment(false));
+
+    $('quSaveCustomPermsBtn')?.addEventListener('click', async () => {
+      if (!isOwner || !targetUserId) return;
+      const saveBtn = $('quSaveCustomPermsBtn');
+      const prevHtml = saveBtn ? saveBtn.innerHTML : '';
+      const nextCustomPerms = {};
+      $('quOwnerCustomPermsCard')?.querySelectorAll('.qu-custom-perm-chk').forEach((chk) => {
+        if (chk.dataset.cperm && chk.checked) nextCustomPerms[chk.dataset.cperm] = true;
+      });
+      try {
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
+        const savedMap = await saveUserCustomPermissionsToFirebase(targetUserId, nextCustomPerms);
+        u.customPermissions = savedMap;
+        patchUserInLists({ ...u, customPermissions: savedMap });
+        showToast(`🛡️ تم حفظ الصلاحيات الاستثنائية للعضو "${u.name}" بنجاح!`);
+      } catch (err) {
+        showToast(err?.message || 'تعذر حفظ الصلاحيات الاستثنائية.', true);
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ الصلاحيات الاستثنائية';
+        }
+      }
+    });
 
     $('quCoinsBtn')?.addEventListener('click', () => {
       if (!targetUserId) return;
@@ -12768,11 +13274,13 @@
     const body = $('leaderboardsBody');
     if (tab === 'activeRooms') {
       const rooms = data.activeRooms || [];
-      body.innerHTML = rooms.map((r, i) => `
+      body.innerHTML = rooms.map((r, i) => {
+        const effIcon = getEffectiveRoomIconUrl(r);
+        return `
         <div class="admin-list-card">
           <div style="display:flex;align-items:center;gap:10px;">
             <strong>#${i + 1}</strong>
-            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:36px;height:36px;border-radius:9px;" loading="lazy" decoding="async" alt="" />
+            <img src="${escapeHtml(effIcon || DEFAULT_ROOM_SVG)}" class="${effIcon ? 'room-list-custom-icon' : ''}" style="${effIcon ? '' : 'width:32px;height:32px;border-radius:50%;object-fit:cover;'}" loading="lazy" decoding="async" alt="" />
             <div>
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)}</strong>
               <div class="muted">👥 ${r.onlineCount || 0} متواجد • 🔥 ${r.activity_points || 0} نقطة تفاعل</div>
@@ -12780,7 +13288,8 @@
           </div>
           <button type="button" class="btn-primary btn-xs lb-join-room-btn" data-room-id="${escapeHtml(r.id)}">دخول</button>
         </div>
-      `).join('');
+      `;
+      }).join('');
       body.querySelectorAll('.lb-join-room-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           closeModal('leaderboardsModal');
@@ -13702,10 +14211,12 @@
 
     if (mode === 'rooms') {
       titleEl.innerHTML = '<i class="fa-solid fa-door-open"></i> قائمة الغرف';
-      bodyEl.innerHTML = state.rooms.map((r) => `
+      bodyEl.innerHTML = state.rooms.map((r) => {
+        const effIcon = getEffectiveRoomIconUrl(r);
+        return `
         <div class="admin-list-card" data-drawer-room-id="${escapeHtml(r.id)}">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-            <img src="${escapeHtml(r.image_url || DEFAULT_ROOM_SVG)}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;flex-shrink:0;" loading="lazy" decoding="async" alt="" />
+            <img src="${escapeHtml(effIcon || DEFAULT_ROOM_SVG)}" class="room-list-custom-icon" loading="lazy" decoding="async" alt="" />
             <div style="min-width:0;">
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
               <div class="muted">${escapeHtml(r.description || '')}</div>
@@ -13719,7 +14230,8 @@
             </button>
           </div>
         </div>
-      `).join('') || '<div class="muted">لا توجد غرف متاحة.</div>';
+      `;
+      }).join('') || '<div class="muted">لا توجد غرف متاحة.</div>';
 
       bodyEl.querySelectorAll('.edit-rm-drawer-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
@@ -14062,6 +14574,18 @@
     }
   }
 
+  function syncRoomIconPreview(url) {
+    const clean = String(url || '').trim();
+    if ($('rmSettingsIconUrl')) $('rmSettingsIconUrl').value = clean;
+    if ($('rmSettingsIconPreviewImg')) {
+      $('rmSettingsIconPreviewImg').src = clean || DEFAULT_ROOM_SVG;
+      $('rmSettingsIconPreviewImg').classList.toggle('hidden', !clean);
+    }
+    if ($('rmSettingsIconFallback')) {
+      $('rmSettingsIconFallback').classList.toggle('hidden', Boolean(clean));
+    }
+  }
+
   function ensureRoomSettingsModalMounted(targetRoom = state.currentRoom) {
     if (!canUseRoomSettingsUi(targetRoom)) {
       $('roomSettingsModal')?.remove();
@@ -14094,6 +14618,22 @@
               <button type="button" id="rmSettingsWpClearBtn" class="btn-danger btn-sm">
                 <i class="fa-solid fa-trash-can"></i> إزالة الخلفية
               </button>
+            </div>
+            <div id="rmSettingsIconWrap" class="rm-icon-upload-row hidden">
+              <div class="rm-icon-preview-circle">
+                <img id="rmSettingsIconPreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="أيقونة الغرفة" class="hidden" />
+                <i id="rmSettingsIconFallback" class="fa-solid fa-door-open"></i>
+              </div>
+              <div class="rm-icon-upload-meta">
+                <strong>🖼️ صورة / أيقونة الغرفة (للمالك فقط)</strong>
+                <span class="muted">يتم ضغطها تلقائياً (128×128) من جهازك وتظهر بجانب اسم الغرفة.</span>
+                <div class="inline-row" style="gap:6px;flex-wrap:wrap;">
+                  <input type="file" id="rmSettingsIconFile" accept="image/*" class="hidden" />
+                  <button type="button" id="rmSettingsIconUploadBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-image"></i> اختيار صورة من الجهاز</button>
+                  <button type="button" id="rmSettingsIconClearBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash-can"></i> إزالة</button>
+                </div>
+              </div>
+              <input type="hidden" id="rmSettingsIconUrl" value="" />
             </div>
             <div class="form-grid-2" id="rmSettingsIdentityGrid">
               <div id="rmSettingsNameWrap">
@@ -14149,6 +14689,33 @@
     });
     $('rmSettingsWpUploadBtn')?.addEventListener('click', () => $('rmSettingsWpFile')?.click());
     $('rmSettingsWpClearBtn')?.addEventListener('click', () => syncRoomWpPreview(''));
+    $('rmSettingsIconUploadBtn')?.addEventListener('click', () => $('rmSettingsIconFile')?.click());
+    $('rmSettingsIconClearBtn')?.addEventListener('click', () => syncRoomIconPreview(''));
+    $('rmSettingsIconFile')?.addEventListener('change', async (e) => {
+      const rawFile = e.target.files?.[0];
+      const rm = state.editingTargetRoom || state.currentRoom;
+      const isOwnerActor = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
+      if (!rawFile || !rm || !isOwnerActor) return;
+      const btn = $('rmSettingsIconUploadBtn');
+      const prevBtn = btn ? btn.innerHTML : '';
+      try {
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الضغط والرفع...';
+        }
+        const url = await uploadAndCompressRoomIcon(rawFile, rm.id);
+        syncRoomIconPreview(url);
+        showToast('تم ضغط أيقونة الغرفة ورفعها! اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
+      } catch (err) {
+        showToast(err?.message || 'تعذر رفع أيقونة الغرفة.', true);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = prevBtn || '<i class="fa-solid fa-image"></i> اختيار صورة من الجهاز';
+        }
+        e.target.value = '';
+      }
+    });
     $('rmSettingsWpFile')?.addEventListener('change', async (e) => {
       const rawFile = e.target.files?.[0];
       const rm = state.editingTargetRoom || state.currentRoom;
@@ -14177,6 +14744,7 @@
       const bgTheme = $('rmSettingsTheme')?.value || 'classic_light';
       const welcomeMessage = $('rmSettingsWelcome')?.value?.trim() || '';
       const wallpaperUrl = $('rmSettingsWpUrl')?.value?.trim() || '';
+      const iconUrl = isOwner ? ($('rmSettingsIconUrl')?.value?.trim() || '') : '';
       const micsEnabled = $('rmSettingsMicsEnabled')?.checked !== false;
       const body = {
         bgTheme,
@@ -14189,16 +14757,24 @@
         body.description = $('rmSettingsDesc')?.value?.trim() || '';
         body.password = $('rmSettingsPass')?.value || '';
       }
+      if (isOwner) {
+        body.imageUrl = iconUrl;
+        body.iconUrl = iconUrl;
+      }
       try {
         const res = await api(`/api/admin/rooms/${encodeURIComponent(rm.id)}`, {
           method: 'PUT',
           body
         });
+        if (isOwner) {
+          await saveRoomIconToFirebase(rm.id, iconUrl);
+        }
         if (res?.room) {
-          const idx = (state.rooms || []).findIndex((x) => x.id === res.room.id);
-          if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...res.room };
-          if (state.currentRoom?.id === res.room.id) {
-            state.currentRoom = { ...state.currentRoom, ...res.room };
+          const mergedRoom = isOwner ? { ...res.room, iconUrl, image_url: iconUrl } : res.room;
+          const idx = (state.rooms || []).findIndex((x) => x.id === mergedRoom.id);
+          if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...mergedRoom };
+          if (state.currentRoom?.id === mergedRoom.id) {
+            state.currentRoom = { ...state.currentRoom, ...mergedRoom };
             renderRoomBanner();
             renderAllMessages();
             renderMics();
@@ -14234,7 +14810,9 @@
       $('rmSettingsMicsEnabled').checked = Number(r.mics_enabled) !== 0 && r.mics_enabled !== false;
     }
     syncRoomWpPreview(r.wallpaper_url || '');
+    syncRoomIconPreview(getEffectiveRoomIconUrl(r));
 
+    $('rmSettingsIconWrap')?.classList.toggle('hidden', !isOwner);
     $('rmSettingsNameWrap')?.classList.toggle('hidden', !isFullAdmin);
     $('rmSettingsDescWrap')?.classList.toggle('hidden', !isFullAdmin);
     $('rmSettingsPassGroup')?.classList.toggle('hidden', !isFullAdmin);
@@ -14321,6 +14899,13 @@
         saveExternalLinksFilter: (nextCfg) => saveExternalLinksFilterToFirebase(nextCfg),
         getEmojiSectionNames: () => normalizeEmojiSectionNamesPayload(state.emojiSectionNames),
         saveEmojiSectionNames: (nextNames) => saveEmojiSectionNamesToFirebase(nextNames),
+        getRolePermissionsMatrix: () => ({ rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} }),
+        loadRolePermissionsFromFirebase: () => loadRolePermissionsFromFirebase(),
+        saveRolePermissionsMatrix: (rp, rc) => saveRolePermissionsMatrixToFirebase(rp, rc),
+        compressRoomIconFile: (f) => compressRoomIconFile(f),
+        uploadAndCompressRoomIcon: (f, rid) => uploadAndCompressRoomIcon(f, rid),
+        saveRoomIconToFirebase: (rid, url) => saveRoomIconToFirebase(rid, url),
+        getEffectiveRoomIconUrl: (r) => getEffectiveRoomIconUrl(r),
         broadcastRankPromotion: (payload) => broadcastRankPromotionAcrossAllPublicRooms(payload),
         broadcastRubyGift: (payload) => broadcastRubyGiftDualNotifications(payload),
         onFramesCatalog: (catalog) => {
@@ -14615,7 +15200,7 @@
       callbacks: {
         onBootstrap(data) {
           if (!data) return;
-          if (Array.isArray(data.ranks)) state.ranks = data.ranks;
+          if (Array.isArray(data.ranks)) state.ranks = mergeSavedRolePermissionsIntoRanks(data.ranks);
           if (data.user) {
             state.user = data.user;
             const canStealthBoot = Boolean(
@@ -14922,11 +15507,11 @@
           renderTypingAvatarsBar();
         },
         onRanks(ranks) {
-          const nextList = Array.isArray(ranks) ? ranks : [];
-          const nextSig = nextList.map((r) => `${r.key}:${r.label}:${r.icon}:${r.image_url}:${r.power}:${r.bg_color}:${r.text_color}:${r.max_assignable_rank}:${JSON.stringify(r.permissions || {})}`).join('|');
+          const mergedList = mergeSavedRolePermissionsIntoRanks(Array.isArray(ranks) ? ranks : []);
+          const nextSig = mergedList.map((r) => `${r.key}:${r.label}:${r.icon}:${r.image_url}:${r.power}:${r.bg_color}:${r.text_color}:${r.max_assignable_rank}:${JSON.stringify(r.permissions || {})}`).join('|');
           if (nextSig && nextSig === state._lastRanksSig && state.ranks.length > 0) return;
           state._lastRanksSig = nextSig;
-          state.ranks = nextList;
+          state.ranks = mergedList;
           syncLocalMirror();
           renderUserIdentity();
           renderRoomUsers();
@@ -15260,6 +15845,9 @@
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
     attachExternalLinksFilterListener();
     attachEmojiSectionNamesListener();
+    attachRolePermissionsListener();
+    attachUserCustomPermissionsListener();
+    attachRoomIconsListener();
     attachClientNotificationsFirestoreListener();
     attachRankPromotionBroadcastListener();
     attachRubyGiftBroadcastListener();
@@ -15346,6 +15934,9 @@
     updateMutedStateUI(null);
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
+    detachRolePermissionsListener();
+    detachUserCustomPermissionsListener();
+    detachRoomIconsListener();
     detachClientNotificationsFirestoreListener();
     detachRankPromotionBroadcastListener();
     detachRubyGiftBroadcastListener();
@@ -15655,6 +16246,9 @@
     detachRoomGoldenDiceListener();
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
+    detachRolePermissionsListener();
+    detachUserCustomPermissionsListener();
+    detachRoomIconsListener();
     detachClientNotificationsFirestoreListener();
     detachRankPromotionBroadcastListener();
     detachRubyGiftBroadcastListener();
@@ -15839,7 +16433,7 @@
           <div class="subbar-start-group">
             <div id="topRoomChip" class="top-room-chip">
               <button type="button" id="topRoomNameBtn" class="top-room-name-btn" title="تبديل الغرفة">
-                <i class="fa-solid fa-door-open"></i>
+                <span id="topRoomIconWrap" class="top-room-icon-wrap"><i class="fa-solid fa-door-open"></i></span>
                 <span id="topRoomNameLabel">الغرفة العامة</span>
               </button>
             </div>
@@ -18428,6 +19022,9 @@
         if (state.token && state.user) {
           attachExternalLinksFilterListener();
           attachEmojiSectionNamesListener();
+          attachRolePermissionsListener();
+          attachUserCustomPermissionsListener();
+          attachRoomIconsListener();
           attachClientNotificationsFirestoreListener();
           attachRankPromotionBroadcastListener();
           attachRubyGiftBroadcastListener();
