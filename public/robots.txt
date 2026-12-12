@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://shat-alghoraf.onrender.com/sitemap.xml
+Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml
