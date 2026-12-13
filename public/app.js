@@ -17794,10 +17794,27 @@
       $('topicBannerBar')?.classList.add('hidden');
     });
     $('footerRefreshBtn')?.addEventListener('click', async () => {
-      if (state.currentRoom) {
-        await window.AsilRealtime?.triggerHeartbeatNow(true).catch(() => {});
+      showToast('جارٍ تحديث الصفحة...');
+      try {
+        if (
+          typeof navigator !== 'undefined' &&
+          'serviceWorker' in navigator &&
+          typeof navigator.serviceWorker.getRegistration === 'function'
+        ) {
+          await Promise.race([
+            (async () => {
+              const registration = await navigator.serviceWorker.getRegistration();
+              if (registration && typeof registration.update === 'function') {
+                await registration.update();
+              }
+            })(),
+            new Promise((resolve) => setTimeout(resolve, 300))
+          ]);
+        }
+      } catch {
+        // ignore service worker update errors and proceed to reload
       }
-      showToast('تم تحديث الغرفة والرسائل.');
+      window.location.reload();
     });
     $('footerRadioBtn')?.addEventListener('click', () => {
       if (state.radioPlaying) {
