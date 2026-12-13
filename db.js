@@ -349,7 +349,6 @@ const DEFAULT_RANKS = [
     tier_order: 15,
     is_system: 1,
     max_assignable_rank: 15,
-    max_msg_length: 0,
     ...makeRankPerms(['*'])
   },
   {
@@ -676,6 +675,8 @@ const DEFAULT_SITE_SETTINGS = {
   fx_typing_avatars: 1,
   fx_night_atmosphere: 'off',
   guest_can_chat: 1,
+  max_msg_length_guest: 150,
+  max_msg_length_member: 400,
   allow_guests: 1,
   allow_register: 1,
   global_chat_mute: 0,
@@ -1970,7 +1971,6 @@ function normalizeRankDoc(docId, data) {
     perm_manage_ads: isOwner ? 1 : fallbackPerms('manage_ads', 0),
     perm_manage_bot: isOwner ? 1 : fallbackPerms('manage_bot', 0),
     perm_paste_text: isOwner ? 1 : fallbackPerms('paste_text', key === 'guest' ? 0 : 1),
-    max_msg_length: isOwner ? 0 : sanitizeRankMaxMsgLength(data.max_msg_length, 200),
     max_assignable_rank: isOwner
       ? 15
       : data.max_assignable_rank !== undefined
@@ -3076,7 +3076,6 @@ function mapRankRow(row) {
       : Array.isArray(row.assignable_roles)
         ? row.assignable_roles.map((r) => String(r || '').trim()).filter((r) => r && r !== 'site_owner' && r !== 'guest')
         : [],
-    max_msg_length: isOwner ? 0 : sanitizeRankMaxMsgLength(row.max_msg_length, 200),
     permissions
   };
 }
@@ -3192,15 +3191,6 @@ function sanitizeHexColor(val, fallback) {
   return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
 }
 
-function sanitizeRankMaxMsgLength(rawVal, fallback = 200) {
-  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
-    return fallback;
-  }
-  const num = Math.floor(Number(rawVal));
-  if (!Number.isFinite(num) || num < 1) return fallback;
-  return num;
-}
-
 function sanitizeRankImageUrl(rawUrl) {
   return sanitizeSafeUrl(rawUrl, { allowDataImage: true, maxLen: 500 });
 }
@@ -3216,7 +3206,6 @@ function createRank({
   power,
   maxAssignableRank,
   assignableRoles,
-  maxMsgLength,
   permissions = {}
 }) {
   const cleanLabel = sanitizePlainText(label || '', 32);
@@ -3268,7 +3257,6 @@ function createRank({
     ...permFields,
     max_assignable_rank: clampedMaxAssign,
     assignable_roles: cleanAssignableRoles,
-    max_msg_length: sanitizeRankMaxMsgLength(maxMsgLength, 200),
     created_at: nowIso()
   };
 
@@ -3277,7 +3265,7 @@ function createRank({
   return { rank: getRankByKey(safeKey) };
 }
 
-function updateRank(key, { label, icon, badgeStyle, imageUrl, bgColor, textColor, power, maxAssignableRank, assignableRoles, maxMsgLength, permissions }) {
+function updateRank(key, { label, icon, badgeStyle, imageUrl, bgColor, textColor, power, maxAssignableRank, assignableRoles, permissions }) {
   const existing = store.ranksByKey.get(key);
   if (!existing) return { error: 'الرتبة غير موجودة.' };
 
@@ -3351,12 +3339,6 @@ function updateRank(key, { label, icon, badgeStyle, imageUrl, bgColor, textColor
     }
   }
 
-  const nextMaxMsgLength = isOwner
-    ? 0
-    : maxMsgLength !== undefined
-      ? sanitizeRankMaxMsgLength(maxMsgLength, 200)
-      : sanitizeRankMaxMsgLength(existing.max_msg_length, 200);
-
   const updated = {
     ...existing,
     label: nextLabel,
@@ -3368,8 +3350,7 @@ function updateRank(key, { label, icon, badgeStyle, imageUrl, bgColor, textColor
     power: nextPower,
     ...permPatch,
     max_assignable_rank: nextMaxAssign,
-    assignable_roles: nextAssignableRoles,
-    max_msg_length: nextMaxMsgLength
+    assignable_roles: nextAssignableRoles
   };
 
   store.ranksByKey.set(key, updated);
@@ -4078,6 +4059,14 @@ function updateSiteSettings(patch = {}) {
           : 'off',
     guest_can_chat:
       patch.guest_can_chat !== undefined ? (patch.guest_can_chat ? 1 : 0) : cur.guest_can_chat !== 0 ? 1 : 0,
+    max_msg_length_guest:
+      patch.max_msg_length_guest !== undefined
+        ? Math.max(1, Math.min(10000, Math.floor(Number(patch.max_msg_length_guest) || 150)))
+        : Math.max(1, Math.min(10000, Math.floor(Number(cur.max_msg_length_guest) || 150))),
+    max_msg_length_member:
+      patch.max_msg_length_member !== undefined
+        ? Math.max(1, Math.min(10000, Math.floor(Number(patch.max_msg_length_member) || 400)))
+        : Math.max(1, Math.min(10000, Math.floor(Number(cur.max_msg_length_member) || 400))),
     allow_guests:
       patch.allow_guests !== undefined ? (patch.allow_guests ? 1 : 0) : cur.allow_guests !== 0 ? 1 : 0,
     allow_register:
@@ -6128,7 +6117,7 @@ function addMessage({
   const cleanSenderName = sanitizePlainText(senderName || '', 40) || 'مستخدم';
   const cleanContent = isGift || isAdminNotice
     ? String(content || '').slice(0, 2000)
-    : sanitizePlainText(content || '', 0);
+    : sanitizePlainText(content || '', senderRole === 'site_owner' ? 50000 : 10005);
   const cleanMediaUrl = sanitizeSafeUrl(mediaUrl || '', { allowDataImage: true, maxLen: 1500 });
   const cleanVideoMeta = persistedMsgType === 'youtube' ? normalizeVideoMeta(videoMeta) : null;
   const cleanReplyTo = replyTo && typeof replyTo === 'object' && replyTo.id

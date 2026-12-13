@@ -365,9 +365,6 @@
         : Array.isArray(raw.assignable_roles)
           ? raw.assignable_roles.map((r) => String(r || '').trim()).filter((r) => r && r !== 'site_owner' && r !== 'guest')
           : [],
-      max_msg_length: isOwner
-        ? 0
-        : (Number(raw.max_msg_length) >= 1 ? Math.floor(Number(raw.max_msg_length)) : 200),
       permissions
     };
   }

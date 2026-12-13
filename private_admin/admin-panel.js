@@ -992,22 +992,17 @@
       const prot = suite.protections || ov.settings || {};
       const savedMatrix = typeof rawCtx.getRolePermissionsMatrix === 'function'
         ? (rawCtx.getRolePermissionsMatrix() || {})
-        : { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {}, roleMaxMsgLengths: state.roleMaxMsgLengths || {} };
+        : { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
       const savedRolePerms = savedMatrix.rolePermissions || {};
       const savedRoleCeils = savedMatrix.roleCeilings || {};
-      const savedRoleMaxLens = savedMatrix.roleMaxMsgLengths || {};
       const mergeMatrixIntoRank = (rk) => {
         if (!rk || !rk.key) return rk;
         const mp = savedRolePerms[rk.key];
         const mc = savedRoleCeils[rk.key];
-        const mm = savedRoleMaxLens[rk.key];
-        if (!mp && mc === undefined && mm === undefined) return rk;
+        if (!mp && mc === undefined) return rk;
         return {
           ...rk,
           max_assignable_rank: mc !== undefined ? Math.max(0, Number(mc) || 0) : rk.max_assignable_rank,
-          max_msg_length: mm !== undefined && Number(mm) >= 1
-            ? Math.floor(Number(mm))
-            : (Number(rk.max_msg_length) >= 1 ? Math.floor(Number(rk.max_msg_length)) : 200),
           permissions: {
             ...(rk.permissions && typeof rk.permissions === 'object' ? rk.permissions : {}),
             ...(mp && typeof mp === 'object' ? mp : {})
@@ -1144,6 +1139,22 @@
                 <div class="master-field"><label>أقل رتبة لإرسال صور/ملصقات:</label>${minRankSelect('mmMinRankChatMedia', prot.min_rank_chat_media || 'member', true)}</div>
                 <div class="master-field"><label>أقل رتبة للجلوس بالمايك:</label>${minRankSelect('mmMinRankMic', prot.min_rank_mic || 'guest', true)}</div>
               </div>
+              <div class="master-matrix-grid" style="margin-top:8px;">
+                <div class="master-field">
+                  <label for="mmMaxMsgLenGuest">الحد الأقصى لأحرف رسالة الزائر:</label>
+                  <input type="number" id="mmMaxMsgLenGuest" min="1" step="1" value="${Math.max(1, Number(prot.max_msg_length_guest) || 150)}" placeholder="150" />
+                </div>
+                <div class="master-field">
+                  <label for="mmMaxMsgLenMember">الحد الأقصى لأحرف رسالة الأعضاء والرتب الأخرى:</label>
+                  <input type="number" id="mmMaxMsgLenMember" min="1" step="1" value="${Math.max(1, Number(prot.max_msg_length_member) || 400)}" placeholder="400" />
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <span class="muted" style="font-size:11px;">ملاحظة: المالك مستثنى كلياً من قيود اللصق وحدود الأحرف.</span>
+                <button type="button" id="ownerSaveMsgLengthsBtn" class="btn-secondary btn-xs">
+                  <i class="fa-solid fa-floppy-disk"></i> حفظ حدود الأحرف في Firebase
+                </button>
+              </div>
             </div>
             <div class="owner-suite-section">
               <h4><i class="fa-solid fa-user-pen"></i> صلاحيات التخصيص والميديا بالملف الشخصي</h4>
@@ -1158,17 +1169,12 @@
             </div>
             <div class="owner-suite-section">
               <h4><i class="fa-solid fa-shield-halved"></i> مصفوفة الصلاحيات الشاملة للرتب (المستوى 14 إلى 1 والزوار)</h4>
-              <div class="muted" style="font-size:11px;margin-bottom:6px;">حساب المالك مستثنى كلياً من قيود اللصق وحدود الأحرف.</div>
               <div class="master-perm-cards">
                 ${staffRoles.map((sr) => `
                   <div class="master-staff-role-card" data-staff-role="${escapeHtml(sr.key)}">
                     <div class="master-staff-role-head">
                       <span>${roleBadgeHTML(sr.key, true)} <strong>${escapeHtml(sr.label)}</strong></span>
                       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
-                          <span class="muted">حد الأحرف:</span>
-                          <input type="number" class="mm-role-maxlen-inp" data-role="${escapeHtml(sr.key)}" min="1" step="1" placeholder="200" value="${Number(sr.max_msg_length) >= 1 ? Math.floor(Number(sr.max_msg_length)) : 200}" style="width:78px;padding:3px 6px;min-height:28px;" />
-                        </label>
                         ${sr.key !== 'guest' ? `
                           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
                             <span class="muted">سقف الترقية:</span>
@@ -1337,6 +1343,47 @@
           } catch (err) { showToast(err.message, true); }
         });
       });
+      $('ownerSaveMsgLengthsBtn')?.addEventListener('click', async () => {
+        const btn = $('ownerSaveMsgLengthsBtn');
+        const guestLen = Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenGuest')?.value) || 150)));
+        const memberLen = Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenMember')?.value) || 400)));
+        if ($('mmMaxMsgLenGuest')) $('mmMaxMsgLenGuest').value = String(guestLen);
+        if ($('mmMaxMsgLenMember')) $('mmMaxMsgLenMember').value = String(memberLen);
+        const prevHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
+        try {
+          const res = await api('/api/owner/action', {
+            method: 'POST',
+            body: {
+              action: 'update_protections',
+              protections: {
+                max_msg_length_guest: guestLen,
+                max_msg_length_member: memberLen
+              }
+            }
+          });
+          if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+          if (state.ownerSuite) {
+            state.ownerSuite.protections = {
+              ...(state.ownerSuite.protections || {}),
+              max_msg_length_guest: guestLen,
+              max_msg_length_member: memberLen
+            };
+          }
+          invalidateSectionCache();
+          showToast('تم حفظ حدود أحرف الرسائل في قاعدة البيانات وتطبيقها فوراً!');
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ حدود أحرف الرسائل.', true);
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ حدود الأحرف في Firebase';
+          }
+        }
+      });
       $('ownerSaveMasterMatrixBtn')?.addEventListener('click', async () => {
         const saveBtn = $('ownerSaveMasterMatrixBtn');
         const prevBtnHtml = saveBtn ? saveBtn.innerHTML : '';
@@ -1346,6 +1393,8 @@
         });
         const protections = {
           guest_can_chat: $('mmGuestCanChat')?.checked ? 1 : 0,
+          max_msg_length_guest: Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenGuest')?.value) || 150))),
+          max_msg_length_member: Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenMember')?.value) || 400))),
           min_rank_pm: $('mmMinRankPm')?.value || 'member',
           min_rank_chat_media: $('mmMinRankChatMedia')?.value || 'member',
           min_rank_mic: $('mmMinRankMic')?.value || 'guest',
@@ -1372,7 +1421,6 @@
         };
         const rolePermissions = {};
         const roleCeilings = {};
-        const roleMaxMsgLengths = {};
         body.querySelectorAll('.master-staff-role-card[data-staff-role]').forEach((cardEl) => {
           const rKey = cardEl.dataset.staffRole;
           if (!rKey) return;
@@ -1385,14 +1433,6 @@
             const maxAllowed = Math.max(0, Number(existingRank?.power || 2) - 1);
             roleCeilings[rKey] = Math.max(0, Math.min(maxAllowed, Number(ceilInp.value) || 0));
           }
-          const maxLenInp = cardEl.querySelector('.mm-role-maxlen-inp');
-          if (maxLenInp) {
-            const rawStr = String(maxLenInp.value || '').trim();
-            const parsedLen = rawStr === '' ? 200 : Math.floor(Number(rawStr));
-            const finalLen = Number.isFinite(parsedLen) && parsedLen >= 1 ? parsedLen : 200;
-            maxLenInp.value = String(finalLen);
-            roleMaxMsgLengths[rKey] = finalLen;
-          }
         });
         if (saveBtn) {
           saveBtn.disabled = true;
@@ -1400,18 +1440,17 @@
         }
         try {
           if (typeof rawCtx.saveRolePermissionsMatrix === 'function') {
-            await rawCtx.saveRolePermissionsMatrix(rolePermissions, roleCeilings, roleMaxMsgLengths);
+            await rawCtx.saveRolePermissionsMatrix(rolePermissions, roleCeilings);
           }
           const res = await api('/api/owner/action', {
             method: 'POST',
-            body: { action: 'update_master_matrix', protections, rolePermissions, roleCeilings, roleMaxMsgLengths }
+            body: { action: 'update_master_matrix', protections, rolePermissions, roleCeilings }
           });
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
           if (Array.isArray(res?.ranks)) {
             state.ranks = res.ranks.map((r) => ({
               ...r,
               max_assignable_rank: roleCeilings[r.key] !== undefined ? roleCeilings[r.key] : r.max_assignable_rank,
-              max_msg_length: roleMaxMsgLengths[r.key] !== undefined ? roleMaxMsgLengths[r.key] : r.max_msg_length,
               permissions: rolePermissions[r.key] ? { ...(r.permissions || {}), ...rolePermissions[r.key] } : r.permissions
             }));
             if (state.adminOverview) state.adminOverview.ranks = state.ranks;
