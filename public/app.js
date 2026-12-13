@@ -767,6 +767,7 @@
     },
     rolePermissions: {},
     roleCeilings: {},
+    roleMaxMsgLengths: {},
     roomIconsById: {},
     ownerProfileIntro: {
       enabled: false,
@@ -1753,21 +1754,29 @@
     return String(userObj.email || '').trim().toLowerCase() === 'a38125923@gmail.com';
   }
 
-  function getUserMaxMessageLength(userObj = state.user, settingsObj = state.settings) {
+  function getUserMaxMessageLength(userObj = state.user) {
     if (isOwnerUserObj(userObj)) return Infinity;
-    const s = settingsObj || {};
-    const isGuest = Boolean(userObj?.isGuest || userObj?.role === 'guest');
-    if (isGuest) {
-      return Math.max(1, Math.min(10000, Math.floor(Number(s.max_msg_length_guest) || 150)));
+    const cleanRole = userObj?.isGuest || userObj?.role === 'guest'
+      ? 'guest'
+      : String(userObj?.role || 'member').trim() || 'member';
+    const matrixLen = state.roleMaxMsgLengths && typeof state.roleMaxMsgLengths === 'object'
+      ? state.roleMaxMsgLengths[cleanRole]
+      : undefined;
+    if (matrixLen !== undefined && Number(matrixLen) >= 1) {
+      return Math.floor(Number(matrixLen));
     }
-    return Math.max(1, Math.min(10000, Math.floor(Number(s.max_msg_length_member) || 400)));
+    const rk = getRank(cleanRole);
+    if (rk && Number(rk.max_msg_length) >= 1) {
+      return Math.floor(Number(rk.max_msg_length));
+    }
+    return 200;
   }
 
   function syncMessageCharLimitAndCounter() {
     const input = $('messageInput');
     const counter = $('msgCharCounter');
     const isOwner = isOwnerUserObj(state.user);
-    const maxLen = getUserMaxMessageLength(state.user, state.settings);
+    const maxLen = getUserMaxMessageLength(state.user);
     if (input) {
       if (isOwner || !Number.isFinite(maxLen)) {
         input.removeAttribute('maxlength');
@@ -1776,14 +1785,14 @@
       }
     }
     if (counter) {
-      const curLen = input ? String(input.value || '').length : 0;
       if (isOwner || !Number.isFinite(maxLen)) {
-        counter.textContent = `${curLen}/∞`;
-        counter.classList.add('is-owner-unlimited');
-        counter.classList.remove('is-near-limit', 'is-at-limit');
+        counter.textContent = '';
+        counter.classList.add('hidden');
+        counter.classList.remove('is-near-limit', 'is-at-limit', 'is-owner-unlimited');
       } else {
+        const curLen = input ? String(input.value || '').length : 0;
+        counter.classList.remove('hidden', 'is-owner-unlimited');
         counter.textContent = `${curLen}/${maxLen}`;
-        counter.classList.remove('is-owner-unlimited');
         counter.classList.toggle('is-at-limit', curLen >= maxLen);
         counter.classList.toggle('is-near-limit', curLen < maxLen && curLen >= Math.max(1, Math.floor(maxLen * 0.85)));
       }
@@ -2457,6 +2466,7 @@
     const found = state.ranks.find((r) => r.key === cleanKey);
     const matrixPerms = state.rolePermissions && typeof state.rolePermissions === 'object' ? state.rolePermissions[cleanKey] : null;
     const matrixCeil = state.roleCeilings && typeof state.roleCeilings === 'object' ? state.roleCeilings[cleanKey] : undefined;
+    const matrixMaxLen = state.roleMaxMsgLengths && typeof state.roleMaxMsgLengths === 'object' ? state.roleMaxMsgLengths[cleanKey] : undefined;
     if (found) {
       let basePerms = found.permissions && typeof found.permissions === 'object' ? found.permissions : null;
       if (!basePerms) {
@@ -2469,10 +2479,15 @@
         found.permissions = derived;
         basePerms = derived;
       }
-      if ((matrixPerms && typeof matrixPerms === 'object') || matrixCeil !== undefined) {
+      if ((matrixPerms && typeof matrixPerms === 'object') || matrixCeil !== undefined || matrixMaxLen !== undefined) {
         return {
           ...found,
           max_assignable_rank: matrixCeil !== undefined ? Math.max(0, Number(matrixCeil) || 0) : found.max_assignable_rank,
+          max_msg_length: cleanKey === 'site_owner'
+            ? 0
+            : (matrixMaxLen !== undefined && Number(matrixMaxLen) >= 1
+              ? Math.floor(Number(matrixMaxLen))
+              : (Number(found.max_msg_length) >= 1 ? Math.floor(Number(found.max_msg_length)) : 200)),
           permissions: {
             ...basePerms,
             ...(matrixPerms && typeof matrixPerms === 'object' ? matrixPerms : {})
@@ -3359,8 +3374,10 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const rawPerms = src.rolePermissions && typeof src.rolePermissions === 'object' ? src.rolePermissions : {};
     const rawCeil = src.roleCeilings && typeof src.roleCeilings === 'object' ? src.roleCeilings : {};
+    const rawMaxLens = src.roleMaxMsgLengths && typeof src.roleMaxMsgLengths === 'object' ? src.roleMaxMsgLengths : {};
     const rolePermissions = {};
     const roleCeilings = {};
+    const roleMaxMsgLengths = {};
     Object.keys(rawPerms).forEach((roleKey) => {
       const cleanRole = String(roleKey || '').trim();
       const map = rawPerms[roleKey];
@@ -3378,21 +3395,35 @@
       const num = Math.max(0, Math.floor(Number(rawCeil[roleKey]) || 0));
       roleCeilings[cleanRole] = num;
     });
-    return { rolePermissions, roleCeilings };
+    Object.keys(rawMaxLens).forEach((roleKey) => {
+      const cleanRole = String(roleKey || '').trim();
+      if (!cleanRole || cleanRole === 'site_owner') return;
+      const rawV = rawMaxLens[roleKey];
+      const num = rawV === undefined || rawV === null || String(rawV).trim() === ''
+        ? 200
+        : Math.floor(Number(rawV));
+      roleMaxMsgLengths[cleanRole] = Number.isFinite(num) && num >= 1 ? num : 200;
+    });
+    return { rolePermissions, roleCeilings, roleMaxMsgLengths };
   }
 
   function mergeSavedRolePermissionsIntoRanks(ranksList) {
     const list = Array.isArray(ranksList) ? ranksList : [];
     const matrixPerms = state.rolePermissions && typeof state.rolePermissions === 'object' ? state.rolePermissions : {};
     const matrixCeils = state.roleCeilings && typeof state.roleCeilings === 'object' ? state.roleCeilings : {};
+    const matrixMaxLens = state.roleMaxMsgLengths && typeof state.roleMaxMsgLengths === 'object' ? state.roleMaxMsgLengths : {};
     return list.map((r) => {
       if (!r || !r.key) return r;
       const rp = matrixPerms[r.key];
       const rc = matrixCeils[r.key];
-      if (!rp && rc === undefined) return r;
+      const rm = matrixMaxLens[r.key];
+      if (!rp && rc === undefined && rm === undefined) return r;
       return {
         ...r,
         max_assignable_rank: rc !== undefined ? Math.max(0, Number(rc) || 0) : r.max_assignable_rank,
+        max_msg_length: r.key === 'site_owner'
+          ? 0
+          : (rm !== undefined && Number(rm) >= 1 ? Math.floor(Number(rm)) : (Number(r.max_msg_length) >= 1 ? Math.floor(Number(r.max_msg_length)) : 200)),
         permissions: {
           ...(r.permissions && typeof r.permissions === 'object' ? r.permissions : {}),
           ...(rp && typeof rp === 'object' ? rp : {})
@@ -3405,6 +3436,7 @@
     const norm = normalizeRolePermissionsMatrixPayload(payload);
     state.rolePermissions = norm.rolePermissions;
     state.roleCeilings = norm.roleCeilings;
+    state.roleMaxMsgLengths = norm.roleMaxMsgLengths;
     if (Array.isArray(state.ranks) && state.ranks.length) {
       state.ranks = mergeSavedRolePermissionsIntoRanks(state.ranks);
     }
@@ -3435,12 +3467,12 @@
 
   async function loadRolePermissionsFromFirebase() {
     if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
-      return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+      return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {}, roleMaxMsgLengths: state.roleMaxMsgLengths || {} };
     }
     try {
       const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
       if (!sdk?.db || !sdk?.mods?.fsMod) {
-        return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+        return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {}, roleMaxMsgLengths: state.roleMaxMsgLengths || {} };
       }
       const { doc, getDoc } = sdk.mods.fsMod;
       const snap = await getDoc(doc(sdk.db, 'site_settings', 'rolePermissions'));
@@ -3450,7 +3482,7 @@
     } catch {
       // ignore read failure
     }
-    return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} };
+    return { rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {}, roleMaxMsgLengths: state.roleMaxMsgLengths || {} };
   }
 
   async function attachRolePermissionsListener() {
@@ -3480,8 +3512,8 @@
     }
   }
 
-  async function saveRolePermissionsMatrixToFirebase(rolePermissions, roleCeilings) {
-    const clean = normalizeRolePermissionsMatrixPayload({ rolePermissions, roleCeilings });
+  async function saveRolePermissionsMatrixToFirebase(rolePermissions, roleCeilings, roleMaxMsgLengths) {
+    const clean = normalizeRolePermissionsMatrixPayload({ rolePermissions, roleCeilings, roleMaxMsgLengths });
     if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
       throw new Error('إعدادات Firebase غير متاحة حالياً.');
     }
@@ -3494,6 +3526,7 @@
     await setDoc(ref, {
       rolePermissions: clean.rolePermissions,
       roleCeilings: clean.roleCeilings,
+      roleMaxMsgLengths: clean.roleMaxMsgLengths,
       updatedAt: Date.now(),
       updatedBy: String(state.user?.key || state.user?.name || 'owner')
     }, { merge: true });
@@ -9501,7 +9534,7 @@
     const text = String(rawText || '').trim();
     if (!text || !state.token || !state.currentRoom) return false;
 
-    const maxMsgLen = getUserMaxMessageLength(state.user, state.settings);
+    const maxMsgLen = getUserMaxMessageLength(state.user);
     if (!isOwnerUserObj(state.user) && Number.isFinite(maxMsgLen) && text.length > maxMsgLen) {
       showToast(`الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${maxMsgLen} حرفاً.`, true);
       return false;
@@ -9580,6 +9613,7 @@
     appendOrReconcileMessage(optimistic);
     if (fromComposer && input) {
       input.value = '';
+      input.dataset.lastSafeVal = '';
       syncMessageCharLimitAndCounter();
     }
     if (fromComposer) {
@@ -15158,9 +15192,9 @@
         saveExternalLinksFilter: (nextCfg) => saveExternalLinksFilterToFirebase(nextCfg),
         getEmojiSectionNames: () => normalizeEmojiSectionNamesPayload(state.emojiSectionNames),
         saveEmojiSectionNames: (nextNames) => saveEmojiSectionNamesToFirebase(nextNames),
-        getRolePermissionsMatrix: () => ({ rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {} }),
+        getRolePermissionsMatrix: () => ({ rolePermissions: state.rolePermissions || {}, roleCeilings: state.roleCeilings || {}, roleMaxMsgLengths: state.roleMaxMsgLengths || {} }),
         loadRolePermissionsFromFirebase: () => loadRolePermissionsFromFirebase(),
-        saveRolePermissionsMatrix: (rp, rc) => saveRolePermissionsMatrixToFirebase(rp, rc),
+        saveRolePermissionsMatrix: (rp, rc, rml) => saveRolePermissionsMatrixToFirebase(rp, rc, rml),
         compressRoomIconFile: (f) => compressRoomIconFile(f),
         uploadAndCompressRoomIcon: (f, rid) => uploadAndCompressRoomIcon(f, rid),
         saveRoomIconToFirebase: (rid, url) => saveRoomIconToFirebase(rid, url),
@@ -15771,12 +15805,13 @@
         },
         onRanks(ranks) {
           const mergedList = mergeSavedRolePermissionsIntoRanks(Array.isArray(ranks) ? ranks : []);
-          const nextSig = mergedList.map((r) => `${r.key}:${r.label}:${r.icon}:${r.image_url}:${r.power}:${r.bg_color}:${r.text_color}:${r.max_assignable_rank}:${JSON.stringify(r.permissions || {})}`).join('|');
+          const nextSig = mergedList.map((r) => `${r.key}:${r.label}:${r.icon}:${r.image_url}:${r.power}:${r.bg_color}:${r.text_color}:${r.max_assignable_rank}:${r.max_msg_length}:${JSON.stringify(r.permissions || {})}`).join('|');
           if (nextSig && nextSig === state._lastRanksSig && state.ranks.length > 0) return;
           state._lastRanksSig = nextSig;
           state.ranks = mergedList;
           syncLocalMirror();
           renderUserIdentity();
+          syncMessageCharLimitAndCounter();
           renderRoomUsers();
           renderAllMessages({ preserveScrollIfReadingUp: true });
           renderRoomBanner();
@@ -16877,7 +16912,7 @@
             <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
             <div class="input-pill-wrap">
               <input type="text" id="messageInput" placeholder="اكتب هنا..." autocomplete="off" />
-              <span id="msgCharCounter" class="msg-char-counter" aria-live="polite" title="عداد أحرف الرسالة">0/400</span>
+              <span id="msgCharCounter" class="msg-char-counter hidden" aria-live="polite" title="عداد أحرف الرسالة"></span>
               <button type="button" id="emojiPickerBtn" class="inside-emoji-btn" title="الرموز والملصقات" aria-label="الرموز والملصقات">
                 <i class="fa-regular fa-face-smile"></i>
               </button>
@@ -18231,7 +18266,31 @@
     $('cancelReplyBtn')?.addEventListener('click', clearReplyTarget);
     $('sendMsgBtn')?.addEventListener('click', sendTextMessage);
     const msgInputEl = $('messageInput');
+    if (msgInputEl) {
+      msgInputEl.dataset.lastSafeVal = String(msgInputEl.value || '');
+    }
+    let _lastPasteBlockToastAt = 0;
+    const isPasteForbiddenForSelf = () => !isOwnerUserObj(state.user) && !hasPerm('paste_text');
+    const notifyPasteBlocked = () => {
+      const now = Date.now();
+      if (now - _lastPasteBlockToastAt >= 450) {
+        _lastPasteBlockToastAt = now;
+        showToast('تم إيقاف ميزة لصق النصوص لرتبتك من قبل الإدارة', true);
+      }
+    };
     msgInputEl?.addEventListener('keydown', (e) => {
+      if (isPasteForbiddenForSelf()) {
+        const k = String(e.key || '').toLowerCase();
+        const isPasteShortcut =
+          ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'v' || e.code === 'KeyV')) ||
+          (e.shiftKey && e.key === 'Insert');
+        if (isPasteShortcut) {
+          e.preventDefault();
+          e.stopPropagation();
+          notifyPasteBlocked();
+          return;
+        }
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         sendTextMessage();
@@ -18242,17 +18301,48 @@
       state._lastTypingEmitAt = 0;
       window.AsilRealtime?.setTyping(false);
     };
-    msgInputEl?.addEventListener('paste', (e) => {
-      if (!isOwnerUserObj(state.user) && !hasPerm('paste_text')) {
+    msgInputEl?.addEventListener('beforeinput', (e) => {
+      if (!isPasteForbiddenForSelf()) {
+        msgInputEl.dataset.lastSafeVal = String(msgInputEl.value || '');
+        return;
+      }
+      const it = String(e.inputType || '');
+      if (it === 'insertFromPaste' || it === 'insertFromPasteAsQuotation' || it === 'insertFromDrop') {
         e.preventDefault();
-        showToast('تم إيقاف ميزة لصق النصوص لرتبتك من قبل الإدارة', true);
+        e.stopPropagation();
+        notifyPasteBlocked();
+        return;
+      }
+      msgInputEl.dataset.lastSafeVal = String(msgInputEl.value || '');
+    });
+    msgInputEl?.addEventListener('paste', (e) => {
+      if (isPasteForbiddenForSelf()) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifyPasteBlocked();
         return;
       }
       setTimeout(() => {
+        msgInputEl.dataset.lastSafeVal = String(msgInputEl.value || '');
         syncMessageCharLimitAndCounter();
       }, 0);
     });
-    msgInputEl?.addEventListener('input', () => {
+    msgInputEl?.addEventListener('drop', (e) => {
+      if (isPasteForbiddenForSelf()) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifyPasteBlocked();
+      }
+    });
+    msgInputEl?.addEventListener('input', (e) => {
+      const it = String(e?.inputType || '');
+      if (isPasteForbiddenForSelf() && (it === 'insertFromPaste' || it === 'insertFromPasteAsQuotation' || it === 'insertFromDrop')) {
+        msgInputEl.value = String(msgInputEl.dataset.lastSafeVal || '');
+        notifyPasteBlocked();
+        syncMessageCharLimitAndCounter();
+        return;
+      }
+      msgInputEl.dataset.lastSafeVal = String(msgInputEl.value || '');
       syncMessageCharLimitAndCounter();
       if (state.mentionedUserId && state.mentionedUserName) {
         if (!doesInputContainCleanName(msgInputEl.value, state.mentionedUserName)) {

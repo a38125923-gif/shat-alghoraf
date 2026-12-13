@@ -5536,9 +5536,7 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
       'emoji_catalog_layout',
       'ad_units',
       'feat_profile_visit_notif',
-      'radio_stations',
-      'max_msg_length_guest',
-      'max_msg_length_member'
+      'radio_stations'
     ];
     for (const k of ownerOnlySettingKeys) delete body[k];
   }
@@ -8032,8 +8030,6 @@ app.get('/api/owner/suite', requireOwner, (req, res) => {
       fx_typing_avatars: settings.fx_typing_avatars === 0 ? 0 : 1,
       fx_night_atmosphere: settings.fx_night_atmosphere || 'off',
       guest_can_chat: settings.guest_can_chat === 0 ? 0 : 1,
-      max_msg_length_guest: Math.max(1, Math.min(10000, Math.floor(Number(settings.max_msg_length_guest) || 150))),
-      max_msg_length_member: Math.max(1, Math.min(10000, Math.floor(Number(settings.max_msg_length_member) || 400))),
       min_rank_pm: settings.min_rank_pm || 'member',
       min_rank_chat_media: settings.min_rank_chat_media || 'member',
       min_rank_mic: settings.min_rank_mic || 'guest',
@@ -8503,7 +8499,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
 });
 
 app.post('/api/owner/action', requireOwner, async (req, res) => {
-  const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
+  const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings, roleMaxMsgLengths } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
   if (botResult) {
@@ -8893,13 +8889,17 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const pubSettings = db.getPublicSiteSettings();
     const touchedRoles = new Set([
       ...(rolePermissions && typeof rolePermissions === 'object' ? Object.keys(rolePermissions) : []),
-      ...(roleCeilings && typeof roleCeilings === 'object' ? Object.keys(roleCeilings) : [])
+      ...(roleCeilings && typeof roleCeilings === 'object' ? Object.keys(roleCeilings) : []),
+      ...(roleMaxMsgLengths && typeof roleMaxMsgLengths === 'object' ? Object.keys(roleMaxMsgLengths) : [])
     ]);
     for (const rKey of touchedRoles) {
       if (rKey === 'site_owner') continue;
       const updatePayload = {};
       if (rolePermissions && rolePermissions[rKey] !== undefined) {
         updatePayload.permissions = rolePermissions[rKey];
+      }
+      if (roleMaxMsgLengths && roleMaxMsgLengths[rKey] !== undefined) {
+        updatePayload.maxMsgLength = roleMaxMsgLengths[rKey];
       }
       if (rKey === 'guest') {
         updatePayload.maxAssignableRank = 0;
@@ -9894,7 +9894,15 @@ async function processIncomingChatMessage(entry, payload = {}) {
 
   const isSenderOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const msgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(payload.msgType) ? payload.msgType : 'text';
-  let content = db.sanitizePlainText(String(payload.content || ''), msgType === 'text' ? (isSenderOwner ? 50000 : 10005) : 1000);
+  const senderRankKey = entry.isGuest ? 'guest' : String(entry.role || 'member').trim() || 'member';
+  const senderRankObj = !isSenderOwner ? db.getRankByKey(senderRankKey) : null;
+  const rankMaxMsgLen = senderRankObj && Number(senderRankObj.max_msg_length) >= 1
+    ? Math.floor(Number(senderRankObj.max_msg_length))
+    : 200;
+  let content = db.sanitizePlainText(
+    String(payload.content || ''),
+    msgType === 'text' ? (isSenderOwner ? 0 : rankMaxMsgLen + 1) : 1000
+  );
   const mediaUrlRaw = String(payload.mediaUrl || '').trim().slice(0, 500);
   let mediaUrl = mediaUrlRaw;
   if (mediaUrlRaw) {
@@ -9952,11 +9960,8 @@ async function processIncomingChatMessage(entry, payload = {}) {
     return { status: 400, error: 'الرسالة فارغة.' };
   }
   if (msgType === 'text' && !isSenderOwner) {
-    const maxMsgLen = entry.isGuest
-      ? Math.max(1, Math.min(10000, Math.floor(Number(siteSettings.max_msg_length_guest) || 150)))
-      : Math.max(1, Math.min(10000, Math.floor(Number(siteSettings.max_msg_length_member) || 400)));
-    if (content.length > maxMsgLen) {
-      return { status: 400, error: `الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${maxMsgLen} حرفاً.` };
+    if (content.length > rankMaxMsgLen) {
+      return { status: 400, error: `الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${rankMaxMsgLen} حرفاً.` };
     }
   }
   if (msgType === 'text' && entry.role !== 'site_owner' && !canDo(entry.role, 'send_links') && containsUrl(content)) {
