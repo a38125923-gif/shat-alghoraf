@@ -588,6 +588,7 @@ function setNoCacheHeaders(res) {
   res.setHeader('Expires', '0');
 }
 
+app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '6mb' }));
 app.get(['/', '/index.html'], (_req, res) => {
   setNoCacheHeaders(res);
@@ -1674,6 +1675,21 @@ const uploadNewsImg = makeUploader('news', 'image/', 12 * 1024 * 1024);
 const uploadFrame = makeUploader('frames', 'image/', 12 * 1024 * 1024);
 const uploadProfileMusic = makeUploader('music', 'audio/', 2 * 1024 * 1024);
 const uploadSound = makeUploader('sounds', 'audio/', MAX_SOUND_UPLOAD_BYTES);
+const uploadOwnerIntroMemory = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    const origName = String(file.originalname || '').trim();
+    if (FORBIDDEN_UPLOAD_EXT_RE.test(origName)) {
+      return cb(new Error('امتداد الملف غير مسموح أو محظور أمنياً.'));
+    }
+    if (mime === 'image/gif' || mime === 'image/webp' || mime === '' || mime === 'application/octet-stream') {
+      return cb(null, true);
+    }
+    return cb(new Error('يُسمح برفع صور متحركة بصيغة GIF أو WebP فقط.'));
+  }
+});
 
 // ==========================================
 // REAL-TIME PRESENCE, SOCKET.IO & ROOM STATE MAPS
@@ -3407,6 +3423,141 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
   }
   await db.flushWrites();
   return res.json({ url: finalUrl, savedInFirebase });
+});
+
+// Owner Exclusive Animated Profile Intro (/api/owner-intro) — Memory-only upload, Firebase chunked (<800KB), Lazy-Load image serving
+function sanitizeOwnerIntroExternalUrl(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (val.length > 1500) return null;
+  if (/^\/api\/owner-intro(?:\?v=\d+)?$/i.test(val)) return val;
+  if (/^\/(?:api\/profile-media|uploads)\/[A-Za-z0-9._\-\/?=&]+$/i.test(val)) return val;
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+app.get('/api/owner-intro/config', async (_req, res) => {
+  setNoCacheHeaders(res);
+  const cfg = await db.getOwnerIntroConfig();
+  return res.json({
+    enabled: Boolean(cfg.enabled),
+    mediaUrl: String(cfg.mediaUrl || ''),
+    updatedAt: Number(cfg.updatedAt) || 0
+  });
+});
+
+app.get('/api/owner-intro', async (_req, res) => {
+  const media = await db.getOwnerIntroMedia();
+  if (!media || !media.dataBase64) return res.status(404).end();
+  const buf = Buffer.from(String(media.dataBase64), 'base64');
+  if (!buf.length) return res.status(404).end();
+  const safeMime = media.mimeType === 'image/webp' ? 'image/webp' : 'image/gif';
+  res.setHeader('Content-Type', safeMime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.status(200).send(buf);
+});
+
+app.post('/api/owner-intro', requireOwner, (req, res, next) => {
+  if (req.is('multipart/form-data')) {
+    return uploadOwnerIntroMemory.single('file')(req, res, (err) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: 'حجم الصورة المتحركة يجب ألا يتجاوز 5 ميجابايت.' });
+      }
+      return res.status(400).json({ error: err.message || 'تعذر استلام الصورة المتحركة.' });
+    });
+  }
+  return next();
+}, async (req, res) => {
+  const MAX_INTRO_BYTES = 5 * 1024 * 1024;
+  let imgBuf = null;
+  if (req.file && Buffer.isBuffer(req.file.buffer)) {
+    imgBuf = req.file.buffer;
+  } else if (typeof req.body?.dataBase64 === 'string' && req.body.dataBase64.trim()) {
+    const stripped = req.body.dataBase64.trim().replace(/^data:image\/(?:gif|webp);base64,/i, '');
+    if (!/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+      return res.status(400).json({ error: 'بيانات الصورة المشفرة غير صالحة.' });
+    }
+    imgBuf = Buffer.from(stripped, 'base64');
+  }
+
+  if (imgBuf) {
+    if (!imgBuf.length) return res.status(400).json({ error: 'الملف المرفوع فارغ.' });
+    if (imgBuf.length > MAX_INTRO_BYTES) {
+      return res.status(400).json({ error: 'حجم الصورة المتحركة يجب ألا يتجاوز 5 ميجابايت.' });
+    }
+    const binChk = inspectBinaryMagic(imgBuf, 'image');
+    if (!binChk.ok || (binChk.mime !== 'image/gif' && binChk.mime !== 'image/webp')) {
+      return res.status(400).json({ error: 'يُسمح برفع صور متحركة بصيغة GIF أو WebP فقط.' });
+    }
+    const ts = Date.now();
+    const shouldEnable = req.body?.enabled !== false && req.body?.enabled !== 'false' && req.body?.enabled !== '0';
+    const saved = await db.saveOwnerIntro({
+      enabled: shouldEnable,
+      mediaUrl: `/api/owner-intro?v=${ts}`,
+      mimeType: binChk.mime,
+      dataBase64: imgBuf.toString('base64'),
+      updatedAt: ts,
+      updatedBy: req.authUser?.key || 'owner'
+    });
+    return res.json({
+      ok: true,
+      url: saved.mediaUrl,
+      config: {
+        enabled: saved.enabled,
+        mediaUrl: saved.mediaUrl,
+        updatedAt: saved.updatedAt
+      }
+    });
+  }
+
+  const rawUrl = req.body?.mediaUrl ?? '';
+  const cleanUrl = sanitizeOwnerIntroExternalUrl(rawUrl);
+  if (cleanUrl === null) {
+    return res.status(400).json({ error: 'يرجى إدخال رابط صورة صالح يبدأ بـ https:// أو رفع ملف GIF / WebP.' });
+  }
+  const ts = Date.now();
+  const saved = await db.saveOwnerIntro({
+    enabled: Boolean(req.body?.enabled),
+    mediaUrl: cleanUrl,
+    updatedAt: ts,
+    updatedBy: req.authUser?.key || 'owner',
+    clearBinary: !cleanUrl
+  });
+  return res.json({
+    ok: true,
+    url: saved.mediaUrl,
+    config: {
+      enabled: saved.enabled,
+      mediaUrl: saved.mediaUrl,
+      updatedAt: saved.updatedAt
+    }
+  });
+});
+
+app.delete('/api/owner-intro', requireOwner, async (req, res) => {
+  const saved = await db.saveOwnerIntro({
+    enabled: false,
+    mediaUrl: '',
+    updatedAt: Date.now(),
+    updatedBy: req.authUser?.key || 'owner',
+    clearBinary: true
+  });
+  return res.json({
+    ok: true,
+    url: '',
+    config: {
+      enabled: saved.enabled,
+      mediaUrl: saved.mediaUrl,
+      updatedAt: saved.updatedAt
+    }
+  });
 });
 
 app.post('/api/upload/audio', requireAuth, (req, res, next) => {

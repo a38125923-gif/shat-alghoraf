@@ -1540,7 +1540,7 @@
     if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 45000;
     const controller = !opts.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let res;
@@ -3675,13 +3675,18 @@
       ownerProfileIntroRemoveTimer = null;
     }
     $('quOwnerIntroOverlay')?.remove();
-    $('quickUserModal')?.querySelector('.modal-card')?.classList.remove('is-intro-active');
   }
 
   function sanitizeOwnerProfileIntroUrl(raw) {
     const val = String(raw || '').trim();
     if (!val || val.length > 1500) return '';
-    if (val.startsWith('/api/profile-media/') || val.startsWith('/uploads/')) return val;
+    if (
+      val.startsWith('/api/owner-intro') ||
+      val.startsWith('/api/profile-media/') ||
+      val.startsWith('/uploads/')
+    ) {
+      return val;
+    }
     try {
       const u = new URL(val);
       if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
@@ -3695,27 +3700,46 @@
     if (!force && state.ownerProfileIntro?.loaded) {
       return state.ownerProfileIntro;
     }
-    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
-      return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
-    }
     try {
-      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
-      if (!sdk?.db || !sdk?.mods?.fsMod) {
-        return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+        const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig).catch(() => null);
+        if (sdk?.db && sdk?.mods?.fsMod) {
+          const { doc, getDoc } = sdk.mods.fsMod;
+          const snap = await getDoc(doc(sdk.db, 'site_settings', 'owner_profile_intro'));
+          const data = snap.exists() ? (snap.data() || {}) : {};
+          const nextCfg = {
+            enabled: Boolean(data.enabled),
+            mediaUrl: sanitizeOwnerProfileIntroUrl(data.mediaUrl),
+            updatedAt: Number(data.updatedAt) || 0,
+            loaded: true
+          };
+          state.ownerProfileIntro = nextCfg;
+          return nextCfg;
+        }
       }
-      const { doc, getDoc } = sdk.mods.fsMod;
-      const snap = await getDoc(doc(sdk.db, 'site_settings', 'owner_profile_intro'));
-      const data = snap.exists() ? (snap.data() || {}) : {};
+      const res = await api('/api/owner-intro/config', { timeoutMs: 45000 });
       const nextCfg = {
-        enabled: Boolean(data.enabled),
-        mediaUrl: sanitizeOwnerProfileIntroUrl(data.mediaUrl),
-        updatedAt: Number(data.updatedAt) || 0,
+        enabled: Boolean(res?.enabled),
+        mediaUrl: sanitizeOwnerProfileIntroUrl(res?.mediaUrl),
+        updatedAt: Number(res?.updatedAt) || 0,
         loaded: true
       };
       state.ownerProfileIntro = nextCfg;
       return nextCfg;
     } catch {
-      return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+      try {
+        const res = await api('/api/owner-intro/config', { timeoutMs: 45000 });
+        const nextCfg = {
+          enabled: Boolean(res?.enabled),
+          mediaUrl: sanitizeOwnerProfileIntroUrl(res?.mediaUrl),
+          updatedAt: Number(res?.updatedAt) || 0,
+          loaded: true
+        };
+        state.ownerProfileIntro = nextCfg;
+        return nextCfg;
+      } catch {
+        return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+      }
     }
   }
 
@@ -3724,25 +3748,19 @@
     if (String(mediaUrl || '').trim() && !cleanUrl) {
       throw new Error('يرجى إدخال رابط صورة صالح يبدأ بـ https:// أو رفع ملف GIF / WebP.');
     }
-    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
-      throw new Error('إعدادات Firebase غير متاحة حالياً.');
-    }
-    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
-    if (!sdk?.db || !sdk?.mods?.fsMod) {
-      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
-    }
-    const { doc, setDoc } = sdk.mods.fsMod;
-    const payload = {
-      enabled: Boolean(enabled) && Boolean(cleanUrl),
-      mediaUrl: cleanUrl,
-      updatedAt: Date.now(),
-      updatedBy: String(state.user?.key || state.user?.name || 'owner')
-    };
-    await setDoc(doc(sdk.db, 'site_settings', 'owner_profile_intro'), payload, { merge: true });
+    const isDelete = !cleanUrl && !enabled;
+    const res = isDelete
+      ? await api('/api/owner-intro', { method: 'DELETE', timeoutMs: 45000 })
+      : await api('/api/owner-intro', {
+          method: 'POST',
+          body: { enabled: Boolean(enabled) && Boolean(cleanUrl), mediaUrl: cleanUrl },
+          timeoutMs: 45000
+        });
+    const cfg = res?.config || {};
     state.ownerProfileIntro = {
-      enabled: payload.enabled,
-      mediaUrl: payload.mediaUrl,
-      updatedAt: payload.updatedAt,
+      enabled: Boolean(cfg.enabled) && Boolean(cfg.mediaUrl),
+      mediaUrl: sanitizeOwnerProfileIntroUrl(cfg.mediaUrl),
+      updatedAt: Number(cfg.updatedAt) || Date.now(),
       loaded: true
     };
     return state.ownerProfileIntro;
@@ -3765,9 +3783,16 @@
     }
     const fd = new FormData();
     fd.append('file', file);
-    const up = await api('/api/upload/image', { method: 'POST', body: fd });
-    const cleanUrl = sanitizeOwnerProfileIntroUrl(up?.url);
+    fd.append('enabled', 'true');
+    const up = await api('/api/owner-intro', { method: 'POST', body: fd, timeoutMs: 45000 });
+    const cleanUrl = sanitizeOwnerProfileIntroUrl(up?.url || up?.config?.mediaUrl);
     if (!cleanUrl) throw new Error('تعذر رفع الصورة المتحركة.');
+    state.ownerProfileIntro = {
+      enabled: up?.config?.enabled !== undefined ? Boolean(up.config.enabled) : true,
+      mediaUrl: cleanUrl,
+      updatedAt: Number(up?.config?.updatedAt) || Date.now(),
+      loaded: true
+    };
     return cleanUrl;
   }
 
@@ -11064,64 +11089,67 @@
       ]).catch(() => {});
     }
 
+    const revealOwnerProfileModal = () => {
+      openModal('quickUserModal');
+      if (hasMusic) {
+        playProfileMusic(u.profileMusic, { silentAutoplayError: true, forceRestart: true });
+      }
+      if (opts?.initialTab === 'admin' && showAdminTab) {
+        $('quTabsBar')?.querySelector('.qu-tab[data-qu-tab="admin"]')?.click();
+        const actionMap = {
+          warn: 'quWarnBtn',
+          mute: 'quMuteBtn',
+          kick: 'quKickBtn',
+          ban: 'quBanBtn',
+          clear_room: 'quClearRoomBtn'
+        };
+        const targetBtnId = opts?.initialAction ? actionMap[opts.initialAction] : '';
+        if (targetBtnId) $(targetBtnId)?.click();
+      }
+    };
+
     const introCfg = isTargetOwner && !opts?.skipIntro ? state.ownerProfileIntro : null;
     const shouldShowOwnerIntro = Boolean(isTargetOwner && introCfg?.enabled && introCfg?.mediaUrl);
     if (shouldShowOwnerIntro) {
-      const modalCard = $('quickUserModal')?.querySelector('.modal-card');
-      if (modalCard) {
-        const overlay = document.createElement('div');
-        overlay.id = 'quOwnerIntroOverlay';
-        overlay.className = 'owner-profile-intro-overlay';
-        overlay.innerHTML = `
+      $('quickUserModal')?.classList.add('hidden');
+      const overlay = document.createElement('div');
+      overlay.id = 'quOwnerIntroOverlay';
+      overlay.className = 'owner-profile-intro-overlay';
+      overlay.innerHTML = `
+        <div class="owner-profile-intro-stage">
           <img id="quOwnerIntroImg" class="owner-profile-intro-img" src="${escapeHtml(introCfg.mediaUrl)}" alt="انيميشن المالك" loading="eager" decoding="async" />
           <button type="button" id="quOwnerIntroSkipBtn" class="owner-profile-intro-skip-btn" aria-label="تخطي">تخطي ×</button>
           <div class="owner-profile-intro-footer">
             <span class="owner-profile-intro-badge"><i class="fa-solid fa-crown"></i> المالك</span>
             <div class="owner-profile-intro-progress-wrap"><div class="owner-profile-intro-progress-bar"></div></div>
           </div>
-        `;
-        modalCard.classList.add('is-intro-active');
-        modalCard.appendChild(overlay);
+        </div>
+      `;
+      document.body.appendChild(overlay);
 
-        let dismissed = false;
-        const dismissOwnerIntroOverlay = () => {
-          if (dismissed) return;
-          dismissed = true;
-          if (ownerProfileIntroHideTimer) {
-            clearTimeout(ownerProfileIntroHideTimer);
-            ownerProfileIntroHideTimer = null;
-          }
-          overlay.classList.add('is-fading-out');
-          modalCard.classList.remove('is-intro-active');
-          ownerProfileIntroRemoveTimer = setTimeout(() => {
-            overlay.remove();
-            ownerProfileIntroRemoveTimer = null;
-          }, 460);
-        };
-
-        overlay.querySelector('#quOwnerIntroSkipBtn')?.addEventListener('click', dismissOwnerIntroOverlay);
-        overlay.querySelector('#quOwnerIntroImg')?.addEventListener('error', dismissOwnerIntroOverlay);
-        ownerProfileIntroHideTimer = setTimeout(dismissOwnerIntroOverlay, 3000);
-      }
-    }
-
-    openModal('quickUserModal');
-    if (hasMusic) {
-      playProfileMusic(u.profileMusic, { silentAutoplayError: true, forceRestart: true });
-    }
-
-    if (opts?.initialTab === 'admin' && showAdminTab) {
-      $('quTabsBar')?.querySelector('.qu-tab[data-qu-tab="admin"]')?.click();
-      const actionMap = {
-        warn: 'quWarnBtn',
-        mute: 'quMuteBtn',
-        kick: 'quKickBtn',
-        ban: 'quBanBtn',
-        clear_room: 'quClearRoomBtn'
+      let dismissed = false;
+      const dismissOwnerIntroOverlay = () => {
+        if (dismissed) return;
+        dismissed = true;
+        if (ownerProfileIntroHideTimer) {
+          clearTimeout(ownerProfileIntroHideTimer);
+          ownerProfileIntroHideTimer = null;
+        }
+        revealOwnerProfileModal();
+        overlay.classList.add('is-fading-out');
+        ownerProfileIntroRemoveTimer = setTimeout(() => {
+          overlay.remove();
+          ownerProfileIntroRemoveTimer = null;
+        }, 420);
       };
-      const targetBtnId = opts?.initialAction ? actionMap[opts.initialAction] : '';
-      if (targetBtnId) $(targetBtnId)?.click();
+
+      overlay.querySelector('#quOwnerIntroSkipBtn')?.addEventListener('click', dismissOwnerIntroOverlay);
+      overlay.querySelector('#quOwnerIntroImg')?.addEventListener('error', dismissOwnerIntroOverlay);
+      ownerProfileIntroHideTimer = setTimeout(dismissOwnerIntroOverlay, 3000);
+      return;
     }
+
+    revealOwnerProfileModal();
   }
 
   // ==========================================

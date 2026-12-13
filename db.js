@@ -7852,6 +7852,143 @@ async function deleteProfileMedia(mediaId) {
   }
 }
 
+const OWNER_INTRO_COL = 'site_settings';
+const OWNER_INTRO_META_ID = 'owner_profile_intro';
+const OWNER_INTRO_CHUNK_PREFIX = 'owner_profile_intro_chunk_';
+const OWNER_INTRO_CHUNK_LEN = 700000; // < 800KB per Firestore doc
+
+async function getOwnerIntroConfig() {
+  try {
+    const meta = await fsGetDoc(OWNER_INTRO_COL, OWNER_INTRO_META_ID, { fromServer: true });
+    return {
+      enabled: Boolean(meta?.enabled),
+      mediaUrl: String(meta?.mediaUrl || '').trim(),
+      mimeType: String(meta?.mimeType || '').trim(),
+      hasBinary: Boolean(meta?.hasBinary),
+      updatedAt: Number(meta?.updatedAt) || 0,
+      updatedBy: String(meta?.updatedBy || '')
+    };
+  } catch {
+    return {
+      enabled: false,
+      mediaUrl: '',
+      mimeType: '',
+      hasBinary: false,
+      updatedAt: 0,
+      updatedBy: ''
+    };
+  }
+}
+
+async function getOwnerIntroMedia() {
+  try {
+    const meta = await fsGetDoc(OWNER_INTRO_COL, OWNER_INTRO_META_ID, { fromServer: true });
+    if (!meta || !meta.hasBinary || !(Number(meta.totalChunks) > 0)) return null;
+    const total = Number(meta.totalChunks);
+    const parts = new Array(total);
+    const batchSize = 4;
+    for (let start = 0; start < total; start += batchSize) {
+      const end = Math.min(total, start + batchSize);
+      const idxs = [];
+      for (let i = start; i < end; i++) idxs.push(i);
+      const docs = await Promise.all(
+        idxs.map((idx) => fsGetDoc(OWNER_INTRO_COL, `${OWNER_INTRO_CHUNK_PREFIX}${idx}`, { fromServer: true }))
+      );
+      for (let j = 0; j < docs.length; j++) {
+        const ch = docs[j];
+        if (!ch || typeof ch.dataBase64 !== 'string' || !ch.dataBase64) return null;
+        parts[start + j] = ch.dataBase64;
+      }
+    }
+    return {
+      mimeType: String(meta.mimeType || 'image/gif'),
+      dataBase64: parts.join(''),
+      updatedAt: Number(meta.updatedAt) || 0
+    };
+  } catch (err) {
+    console.warn('[getOwnerIntroMedia] Firestore read error:', err?.message || err);
+    return null;
+  }
+}
+
+async function saveOwnerIntro({
+  enabled = true,
+  mediaUrl = '',
+  mimeType = '',
+  dataBase64 = '',
+  updatedAt = Date.now(),
+  updatedBy = 'owner',
+  clearBinary = false
+} = {}) {
+  const ts = Number(updatedAt) || Date.now();
+  const prevMeta = await fsGetDoc(OWNER_INTRO_COL, OWNER_INTRO_META_ID, { fromServer: true }).catch(() => null);
+  const prevTotal = Number(prevMeta?.totalChunks) || 0;
+  const rawB64 = String(dataBase64 || '').trim();
+
+  if (rawB64) {
+    const chunks = [];
+    for (let i = 0; i < rawB64.length; i += OWNER_INTRO_CHUNK_LEN) {
+      chunks.push(rawB64.slice(i, i + OWNER_INTRO_CHUNK_LEN));
+    }
+    const batchSize = 3;
+    for (let start = 0; start < chunks.length; start += batchSize) {
+      const slice = chunks.slice(start, start + batchSize);
+      await Promise.all(
+        slice.map((chunkStr, offset) => {
+          const idx = start + offset;
+          return fsSetDoc(
+            OWNER_INTRO_COL,
+            `${OWNER_INTRO_CHUNK_PREFIX}${idx}`,
+            {
+              parentId: OWNER_INTRO_META_ID,
+              chunkIndex: idx,
+              dataBase64: chunkStr,
+              updatedAt: ts
+            },
+            false
+          );
+        })
+      );
+    }
+    const finalUrl = String(mediaUrl || `/api/owner-intro?v=${ts}`).trim();
+    const metaDoc = {
+      enabled: Boolean(enabled),
+      mediaUrl: finalUrl,
+      mimeType: String(mimeType || 'image/gif').slice(0, 80),
+      hasBinary: true,
+      totalChunks: chunks.length,
+      updatedAt: ts,
+      updatedBy: String(updatedBy || 'owner').slice(0, 80)
+    };
+    await fsSetDoc(OWNER_INTRO_COL, OWNER_INTRO_META_ID, metaDoc, false);
+    if (prevTotal > chunks.length) {
+      for (let idx = chunks.length; idx < prevTotal; idx++) {
+        fsDeleteDoc(OWNER_INTRO_COL, `${OWNER_INTRO_CHUNK_PREFIX}${idx}`).catch(() => {});
+      }
+    }
+    return metaDoc;
+  }
+
+  const cleanUrl = String(mediaUrl || '').trim();
+  const shouldClearOldChunks = Boolean(clearBinary) || !cleanUrl || !cleanUrl.startsWith('/api/owner-intro');
+  const nextMeta = {
+    enabled: Boolean(enabled) && Boolean(cleanUrl),
+    mediaUrl: cleanUrl,
+    mimeType: shouldClearOldChunks ? '' : String(prevMeta?.mimeType || ''),
+    hasBinary: shouldClearOldChunks ? false : Boolean(prevMeta?.hasBinary),
+    totalChunks: shouldClearOldChunks ? 0 : prevTotal,
+    updatedAt: ts,
+    updatedBy: String(updatedBy || 'owner').slice(0, 80)
+  };
+  await fsSetDoc(OWNER_INTRO_COL, OWNER_INTRO_META_ID, nextMeta, false);
+  if (shouldClearOldChunks && prevTotal > 0) {
+    for (let idx = 0; idx < prevTotal; idx++) {
+      fsDeleteDoc(OWNER_INTRO_COL, `${OWNER_INTRO_CHUNK_PREFIX}${idx}`).catch(() => {});
+    }
+  }
+  return nextMeta;
+}
+
 module.exports = {
   init,
   flushWrites,
@@ -8181,6 +8318,9 @@ module.exports = {
     return null;
   },
   deleteProfileMedia,
+  getOwnerIntroConfig,
+  getOwnerIntroMedia,
+  saveOwnerIntro,
   async exportFullBackup() {
     try {
       const allMediaDocs = await fsGetAll('profile_media');
