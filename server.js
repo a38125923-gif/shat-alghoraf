@@ -683,7 +683,7 @@ app.get('/api/app-icon.png', async (req, res) => {
       const fbBuf = await fs.promises.readFile(fallbackPath);
       const fbEtag = `"fb-${crypto.createHash('sha1').update(fbBuf).digest('hex').slice(0, 12)}"`;
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
       res.setHeader('ETag', fbEtag);
       if (req.headers['if-none-match'] === fbEtag) return res.status(304).end();
       return res.status(200).send(fbBuf);
@@ -705,7 +705,7 @@ app.get('/api/app-icon.png', async (req, res) => {
       nowMs < dynamicAppIconCache.expiresAt
     ) {
       res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
       res.setHeader('ETag', dynamicAppIconCache.etag);
       if (req.headers['if-none-match'] === dynamicAppIconCache.etag) return res.status(304).end();
       return res.status(200).send(dynamicAppIconCache.buf);
@@ -774,8 +774,8 @@ app.get('/api/app-icon.png', async (req, res) => {
       expiresAt: nowMs + (isRemoteHttp ? 5 * 60 * 1000 : 15 * 60 * 1000)
     };
 
-    res.setHeader('Content-Type', dynamicAppIconCache.mime);
-    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+    res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     res.setHeader('ETag', etag);
     if (req.headers['if-none-match'] === etag) return res.status(304).end();
     return res.status(200).send(converted.buf);

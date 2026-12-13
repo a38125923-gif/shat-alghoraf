@@ -1,4 +1,16 @@
+User-agent: Googlebot
+Allow: /
+Allow: /api/app-icon.png
+Allow: /api/app-icon.png*
+
+User-agent: Googlebot-Image
+Allow: /
+Allow: /api/app-icon.png
+Allow: /api/app-icon.png*
+
 User-agent: *
 Allow: /
+Allow: /api/app-icon.png
+Allow: /api/app-icon.png*
 
 Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml
