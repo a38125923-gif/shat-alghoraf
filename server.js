@@ -480,47 +480,13 @@ app.get('/robots.txt', (_req, res) => {
   return res.sendFile(path.join(__dirname, 'public', 'robots.txt'));
 });
 
-let iconVersion = Date.now();
-const ICON_VERSION_MEDIA_ID = 'site_app_icon_version';
-
-async function loadPersistedIconVersion() {
-  try {
-    const meta = await db.getProfileMedia(ICON_VERSION_MEDIA_ID);
-    if (meta && meta.dataBase64) {
-      const parsed = JSON.parse(Buffer.from(String(meta.dataBase64), 'base64').toString('utf8'));
-      const persistedVer = Number(parsed?.iconVersion);
-      if (Number.isFinite(persistedVer) && persistedVer > 0) {
-        iconVersion = persistedVer;
-      }
-    }
-  } catch {
-    // keep Date.now() startup fallback
-  }
-}
-
-async function bumpPersistedIconVersion(userId = null) {
-  iconVersion = Date.now();
+function invalidateDynamicAppIconCache() {
   if (typeof dynamicAppIconCache === 'object' && dynamicAppIconCache) {
     dynamicAppIconCache.sourceKey = '';
     dynamicAppIconCache.buf = null;
     dynamicAppIconCache.etag = '';
     dynamicAppIconCache.expiresAt = 0;
   }
-  try {
-    const payload = Buffer.from(
-      JSON.stringify({ iconVersion, updatedAt: iconVersion }),
-      'utf8'
-    ).toString('base64');
-    await db.saveProfileMedia(ICON_VERSION_MEDIA_ID, {
-      mimeType: 'application/json',
-      dataBase64: payload,
-      kind: 'logo',
-      userId
-    });
-  } catch (err) {
-    console.warn('[iconVersion] Failed to persist iconVersion:', err?.message || err);
-  }
-  return iconVersion;
 }
 
 const STATIC_MANIFEST_PATH = path.join(__dirname, 'public', 'manifest.json');
@@ -533,10 +499,7 @@ try {
 
 app.get('/manifest.json', (_req, res) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  const ver = Number(iconVersion) || Date.now();
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   const base =
     baseManifestTemplate && typeof baseManifestTemplate === 'object'
       ? { ...baseManifestTemplate }
@@ -556,10 +519,10 @@ app.get('/manifest.json', (_req, res) => {
           prefer_related_applications: false
         };
   base.icons = [
-    { src: `/api/app-icon.png?v=${ver}`, sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: `/api/app-icon.png?v=${ver}`, sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: `/api/app-icon.png?v=${ver}`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-    { src: `/api/app-icon.png?v=${ver}`, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    { src: '/api/app-icon.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/api/app-icon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/api/app-icon.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: '/api/app-icon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
   ];
   return res.status(200).send(JSON.stringify(base, null, 2));
 });
@@ -3812,9 +3775,9 @@ app.post('/api/upload/site-logo', requirePanelAccess, uploadAvatar.single('file'
   } catch (err) {
     console.warn('[upload/site-logo] Firestore save failed:', err?.message || err);
   }
-  await bumpPersistedIconVersion(req.authUser.userId);
+  invalidateDynamicAppIconCache();
   await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, savedInFirebase, iconVersion });
+  return res.json({ ok: true, url: finalUrl, savedInFirebase });
 });
 
 app.post('/api/upload/news', requireRegistered, async (req, res, next) => {
@@ -5439,7 +5402,7 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
   }
   const updatedSettings = db.updateSiteSettings(body);
   if (body.site_logo !== undefined && String(updatedSettings?.site_logo || '').trim() !== prevSiteLogo) {
-    await bumpPersistedIconVersion(req.authUser.userId);
+    invalidateDynamicAppIconCache();
   }
   reconcileQuizBotWithSettings(updatedSettings);
   const pubSettings = db.getPublicSiteSettings();
@@ -11773,8 +11736,6 @@ async function start() {
       io.emit('settings', db.getPublicSiteSettings(settings));
     }
   });
-
-  await loadPersistedIconVersion();
 
   // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
   restoreQuizBotOnStartup();
