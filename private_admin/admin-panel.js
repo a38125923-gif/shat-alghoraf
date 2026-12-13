@@ -986,7 +986,8 @@
         { key: 'change_name', label: 'تغيير الاسم المستعار' },
         { key: 'profile_music', label: 'رفع أغنية البروفايل 40 ثانية' },
         { key: 'manage_ads', label: 'إدارة الإعلانات' },
-        { key: 'manage_bot', label: 'إدارة البوت' }
+        { key: 'manage_bot', label: 'إدارة البوت' },
+        { key: 'paste_text', label: 'لصق الرسائل' }
       ];
       const prot = suite.protections || ov.settings || {};
       const savedMatrix = typeof rawCtx.getRolePermissionsMatrix === 'function'
@@ -1021,7 +1022,7 @@
       };
       const staffRoles = [...(suite.ranks || ov.ranks || state.ranks || [])]
         .map(mergeMatrixIntoRank)
-        .filter((r) => Number(r.power) >= 2 && Number(r.power) <= 14 && r.key !== 'site_owner' && r.key !== 'guest')
+        .filter((r) => Number(r.power) >= 1 && Number(r.power) <= 14 && r.key !== 'site_owner')
         .sort((a, b) => (Number(b.power) || 0) - (Number(a.power) || 0));
       const permCols = [
         { id: 'pm', label: 'الخاص' }, { id: 'chat_media', label: 'الميديا' }, { id: 'mic', label: 'المايك' },
@@ -1032,7 +1033,8 @@
         { id: 'give_coins', label: 'منح روبي' }, { id: 'clear_room', label: 'مسح الغرفة' }, { id: 'access_panel', label: 'دخول اللوحة' },
         { id: 'room_owner', label: 'مالك غرفة' }, { id: 'publish_news', label: 'نشر أخبار' }, { id: 'send_links', label: 'الروابط' },
         { id: 'change_name', label: 'تغيير الاسم' }, { id: 'profile_music', label: 'أغنية البروفايل' },
-        { id: 'manage_ads', label: 'الإعلانات' }, { id: 'manage_bot', label: 'البوت' }
+        { id: 'manage_ads', label: 'الإعلانات' }, { id: 'manage_bot', label: 'البوت' },
+        { id: 'paste_text', label: 'لصق الرسائل' }
       ];
       const framesCat = (suite.framesCatalog || ov.framesCatalog || state.shopItems?.frames || []).filter((f) => f.id !== 'none' && !f.ownerOnly);
 
@@ -1104,7 +1106,7 @@
             </div>
             <div class="perms-check-grid">
               ${rankPermDefs.map((p) => {
-                const checked = isEditing ? Boolean(ep[p.key]) : ['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons'].includes(p.key);
+                const checked = isEditing ? Boolean(ep[p.key]) : ['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'paste_text'].includes(p.key);
                 return `<label class="switch-label"><input type="checkbox" class="rk-perm-chk" data-perm="${p.key}" ${checked ? 'checked' : ''} /><span>${p.label}</span></label>`;
               }).join('')}
             </div>
@@ -1137,6 +1139,22 @@
                 <div class="master-field"><label>أقل رتبة لإرسال صور/ملصقات:</label>${minRankSelect('mmMinRankChatMedia', prot.min_rank_chat_media || 'member', true)}</div>
                 <div class="master-field"><label>أقل رتبة للجلوس بالمايك:</label>${minRankSelect('mmMinRankMic', prot.min_rank_mic || 'guest', true)}</div>
               </div>
+              <div class="master-matrix-grid" style="margin-top:8px;">
+                <div class="master-field">
+                  <label for="mmMaxMsgLenGuest">الحد الأقصى لأحرف رسالة الزائر:</label>
+                  <input type="number" id="mmMaxMsgLenGuest" min="1" step="1" value="${Math.max(1, Number(prot.max_msg_length_guest) || 150)}" placeholder="150" />
+                </div>
+                <div class="master-field">
+                  <label for="mmMaxMsgLenMember">الحد الأقصى لأحرف رسالة الأعضاء والرتب الأخرى:</label>
+                  <input type="number" id="mmMaxMsgLenMember" min="1" step="1" value="${Math.max(1, Number(prot.max_msg_length_member) || 400)}" placeholder="400" />
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <span class="muted" style="font-size:11px;">ملاحظة: المالك مستثنى كلياً من قيود اللصق وحدود الأحرف.</span>
+                <button type="button" id="ownerSaveMsgLengthsBtn" class="btn-secondary btn-xs">
+                  <i class="fa-solid fa-floppy-disk"></i> حفظ حدود الأحرف في Firebase
+                </button>
+              </div>
             </div>
             <div class="owner-suite-section">
               <h4><i class="fa-solid fa-user-pen"></i> صلاحيات التخصيص والميديا بالملف الشخصي</h4>
@@ -1150,17 +1168,19 @@
               </div>
             </div>
             <div class="owner-suite-section">
-              <h4><i class="fa-solid fa-shield-halved"></i> مصفوفة الصلاحيات الشاملة للرتب (المستوى 14 إلى 2)</h4>
+              <h4><i class="fa-solid fa-shield-halved"></i> مصفوفة الصلاحيات الشاملة للرتب (المستوى 14 إلى 1 والزوار)</h4>
               <div class="master-perm-cards">
                 ${staffRoles.map((sr) => `
                   <div class="master-staff-role-card" data-staff-role="${escapeHtml(sr.key)}">
                     <div class="master-staff-role-head">
                       <span>${roleBadgeHTML(sr.key, true)} <strong>${escapeHtml(sr.label)}</strong></span>
                       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
-                          <span class="muted">سقف الترقية:</span>
-                          <input type="number" class="mm-role-ceiling-inp" data-role="${escapeHtml(sr.key)}" min="0" max="${Math.max(0, Number(sr.power || 2) - 1)}" value="${Number(sr.max_assignable_rank || 0)}" style="width:62px;padding:3px 6px;min-height:28px;" />
-                        </label>
+                        ${sr.key !== 'guest' ? `
+                          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+                            <span class="muted">سقف الترقية:</span>
+                            <input type="number" class="mm-role-ceiling-inp" data-role="${escapeHtml(sr.key)}" min="0" max="${Math.max(0, Number(sr.power || 2) - 1)}" value="${Number(sr.max_assignable_rank || 0)}" style="width:62px;padding:3px 6px;min-height:28px;" />
+                          </label>
+                        ` : '<span class="muted" style="font-size:11px;">رتبة زائر</span>'}
                         <span class="muted">المستوى: ${sr.power}</span>
                       </div>
                     </div>
@@ -1323,6 +1343,47 @@
           } catch (err) { showToast(err.message, true); }
         });
       });
+      $('ownerSaveMsgLengthsBtn')?.addEventListener('click', async () => {
+        const btn = $('ownerSaveMsgLengthsBtn');
+        const guestLen = Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenGuest')?.value) || 150)));
+        const memberLen = Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenMember')?.value) || 400)));
+        if ($('mmMaxMsgLenGuest')) $('mmMaxMsgLenGuest').value = String(guestLen);
+        if ($('mmMaxMsgLenMember')) $('mmMaxMsgLenMember').value = String(memberLen);
+        const prevHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
+        try {
+          const res = await api('/api/owner/action', {
+            method: 'POST',
+            body: {
+              action: 'update_protections',
+              protections: {
+                max_msg_length_guest: guestLen,
+                max_msg_length_member: memberLen
+              }
+            }
+          });
+          if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+          if (state.ownerSuite) {
+            state.ownerSuite.protections = {
+              ...(state.ownerSuite.protections || {}),
+              max_msg_length_guest: guestLen,
+              max_msg_length_member: memberLen
+            };
+          }
+          invalidateSectionCache();
+          showToast('تم حفظ حدود أحرف الرسائل في قاعدة البيانات وتطبيقها فوراً!');
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ حدود أحرف الرسائل.', true);
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ حدود الأحرف في Firebase';
+          }
+        }
+      });
       $('ownerSaveMasterMatrixBtn')?.addEventListener('click', async () => {
         const saveBtn = $('ownerSaveMasterMatrixBtn');
         const prevBtnHtml = saveBtn ? saveBtn.innerHTML : '';
@@ -1332,6 +1393,8 @@
         });
         const protections = {
           guest_can_chat: $('mmGuestCanChat')?.checked ? 1 : 0,
+          max_msg_length_guest: Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenGuest')?.value) || 150))),
+          max_msg_length_member: Math.max(1, Math.min(10000, Math.floor(Number($('mmMaxMsgLenMember')?.value) || 400))),
           min_rank_pm: $('mmMinRankPm')?.value || 'member',
           min_rank_chat_media: $('mmMinRankChatMedia')?.value || 'member',
           min_rank_mic: $('mmMinRankMic')?.value || 'guest',

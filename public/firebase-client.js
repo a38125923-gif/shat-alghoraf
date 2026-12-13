@@ -331,7 +331,7 @@
     'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
     'delete_msg', 'mute', 'kick', 'ban', 'manage_rooms', 'set_rank', 'stealth',
     'give_coins', 'clear_room', 'access_panel', 'room_owner', 'publish_news',
-    'send_links', 'change_name', 'profile_music', 'manage_ads', 'manage_bot'
+    'send_links', 'change_name', 'profile_music', 'manage_ads', 'manage_bot', 'paste_text'
   ];
 
   function normalizeClientRankDoc(raw) {

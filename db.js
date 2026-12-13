@@ -237,7 +237,8 @@ const ALL_RANK_PERMISSIONS = [
   'change_name',
   'profile_music',
   'manage_ads',
-  'manage_bot'
+  'manage_bot',
+  'paste_text'
 ];
 
 function makeRankPerms(enabledList = []) {
@@ -366,7 +367,7 @@ const DEFAULT_RANKS = [
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'ban', 'manage_rooms', 'set_rank', 'stealth',
       'give_coins', 'clear_room', 'access_panel', 'room_owner', 'publish_news',
-      'send_links', 'change_name', 'profile_music'
+      'send_links', 'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -385,7 +386,7 @@ const DEFAULT_RANKS = [
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'ban', 'manage_rooms', 'set_rank',
       'clear_room', 'access_panel', 'room_owner', 'publish_news', 'send_links',
-      'change_name', 'profile_music'
+      'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -404,7 +405,7 @@ const DEFAULT_RANKS = [
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'ban', 'manage_rooms', 'set_rank',
       'clear_room', 'access_panel', 'room_owner', 'send_links',
-      'change_name', 'profile_music'
+      'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -423,7 +424,7 @@ const DEFAULT_RANKS = [
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'ban', 'manage_rooms', 'set_rank',
       'clear_room', 'access_panel', 'room_owner', 'send_links',
-      'change_name', 'profile_music'
+      'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -441,7 +442,7 @@ const DEFAULT_RANKS = [
     ...makeRankPerms([
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'ban', 'clear_room', 'access_panel', 'send_links',
-      'change_name', 'profile_music'
+      'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -459,7 +460,7 @@ const DEFAULT_RANKS = [
     ...makeRankPerms([
       'pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune',
       'delete_msg', 'mute', 'kick', 'clear_room', 'access_panel',
-      'change_name', 'profile_music'
+      'change_name', 'profile_music', 'paste_text'
     ])
   },
   {
@@ -474,7 +475,7 @@ const DEFAULT_RANKS = [
     tier_order: 8,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune', 'send_links', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune', 'send_links', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'royal_vip',
@@ -488,7 +489,7 @@ const DEFAULT_RANKS = [
     tier_order: 7,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'immune', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'royal_member',
@@ -502,7 +503,7 @@ const DEFAULT_RANKS = [
     tier_order: 6,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'gold_member',
@@ -516,7 +517,7 @@ const DEFAULT_RANKS = [
     tier_order: 5,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'silver_member',
@@ -530,7 +531,7 @@ const DEFAULT_RANKS = [
     tier_order: 4,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'bronze_member',
@@ -544,7 +545,7 @@ const DEFAULT_RANKS = [
     tier_order: 3,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'member',
@@ -558,7 +559,7 @@ const DEFAULT_RANKS = [
     tier_order: 2,
     is_system: 1,
     max_assignable_rank: 0,
-    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music'])
+    ...makeRankPerms(['pm', 'chat_media', 'mic', 'youtube', 'wall', 'gifts', 'use_addons', 'change_name', 'profile_music', 'paste_text'])
   },
   {
     key: 'guest',
@@ -674,6 +675,8 @@ const DEFAULT_SITE_SETTINGS = {
   fx_typing_avatars: 1,
   fx_night_atmosphere: 'off',
   guest_can_chat: 1,
+  max_msg_length_guest: 150,
+  max_msg_length_member: 400,
   allow_guests: 1,
   allow_register: 1,
   global_chat_mute: 0,
@@ -1967,6 +1970,7 @@ function normalizeRankDoc(docId, data) {
     perm_profile_music: isOwner ? 1 : fallbackPerms('profile_music', key === 'guest' ? 0 : 1),
     perm_manage_ads: isOwner ? 1 : fallbackPerms('manage_ads', 0),
     perm_manage_bot: isOwner ? 1 : fallbackPerms('manage_bot', 0),
+    perm_paste_text: isOwner ? 1 : fallbackPerms('paste_text', key === 'guest' ? 0 : 1),
     max_assignable_rank: isOwner
       ? 15
       : data.max_assignable_rank !== undefined
@@ -3317,7 +3321,11 @@ function updateRank(key, { label, icon, badgeStyle, imageUrl, bgColor, textColor
     }
   }
 
-  if (!isOwner) {
+  if (key === 'guest') {
+    nextMaxAssign = 0;
+    nextAssignableRoles = [];
+    permPatch.perm_set_rank = 0;
+  } else if (!isOwner) {
     if (maxAssignableRank !== undefined || Array.isArray(assignableRoles)) {
       permPatch.perm_set_rank = nextMaxAssign > 0 || nextAssignableRoles.length > 0 ? 1 : 0;
     } else if (p.set_rank !== undefined) {
@@ -4051,6 +4059,14 @@ function updateSiteSettings(patch = {}) {
           : 'off',
     guest_can_chat:
       patch.guest_can_chat !== undefined ? (patch.guest_can_chat ? 1 : 0) : cur.guest_can_chat !== 0 ? 1 : 0,
+    max_msg_length_guest:
+      patch.max_msg_length_guest !== undefined
+        ? Math.max(1, Math.min(10000, Math.floor(Number(patch.max_msg_length_guest) || 150)))
+        : Math.max(1, Math.min(10000, Math.floor(Number(cur.max_msg_length_guest) || 150))),
+    max_msg_length_member:
+      patch.max_msg_length_member !== undefined
+        ? Math.max(1, Math.min(10000, Math.floor(Number(patch.max_msg_length_member) || 400)))
+        : Math.max(1, Math.min(10000, Math.floor(Number(cur.max_msg_length_member) || 400))),
     allow_guests:
       patch.allow_guests !== undefined ? (patch.allow_guests ? 1 : 0) : cur.allow_guests !== 0 ? 1 : 0,
     allow_register:
@@ -6099,7 +6115,9 @@ function addMessage({
   const cleanMentionId = mentionedUserId ? String(mentionedUserId).trim().slice(0, 80) : null;
   const cleanMentionName = mentionedUserName ? sanitizePlainText(mentionedUserName, 60) : '';
   const cleanSenderName = sanitizePlainText(senderName || '', 40) || 'مستخدم';
-  const cleanContent = isGift || isAdminNotice ? String(content || '').slice(0, 2000) : sanitizePlainText(content || '', 2000);
+  const cleanContent = isGift || isAdminNotice
+    ? String(content || '').slice(0, 2000)
+    : sanitizePlainText(content || '', senderRole === 'site_owner' ? 50000 : 10005);
   const cleanMediaUrl = sanitizeSafeUrl(mediaUrl || '', { allowDataImage: true, maxLen: 1500 });
   const cleanVideoMeta = persistedMsgType === 'youtube' ? normalizeVideoMeta(videoMeta) : null;
   const cleanReplyTo = replyTo && typeof replyTo === 'object' && replyTo.id

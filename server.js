@@ -5536,7 +5536,9 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
       'emoji_catalog_layout',
       'ad_units',
       'feat_profile_visit_notif',
-      'radio_stations'
+      'radio_stations',
+      'max_msg_length_guest',
+      'max_msg_length_member'
     ];
     for (const k of ownerOnlySettingKeys) delete body[k];
   }
@@ -8030,6 +8032,8 @@ app.get('/api/owner/suite', requireOwner, (req, res) => {
       fx_typing_avatars: settings.fx_typing_avatars === 0 ? 0 : 1,
       fx_night_atmosphere: settings.fx_night_atmosphere || 'off',
       guest_can_chat: settings.guest_can_chat === 0 ? 0 : 1,
+      max_msg_length_guest: Math.max(1, Math.min(10000, Math.floor(Number(settings.max_msg_length_guest) || 150))),
+      max_msg_length_member: Math.max(1, Math.min(10000, Math.floor(Number(settings.max_msg_length_member) || 400))),
       min_rank_pm: settings.min_rank_pm || 'member',
       min_rank_chat_media: settings.min_rank_chat_media || 'member',
       min_rank_mic: settings.min_rank_mic || 'guest',
@@ -8892,12 +8896,17 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       ...(roleCeilings && typeof roleCeilings === 'object' ? Object.keys(roleCeilings) : [])
     ]);
     for (const rKey of touchedRoles) {
-      if (rKey === 'site_owner' || rKey === 'guest') continue;
+      if (rKey === 'site_owner') continue;
       const updatePayload = {};
       if (rolePermissions && rolePermissions[rKey] !== undefined) {
         updatePayload.permissions = rolePermissions[rKey];
       }
-      if (roleCeilings && roleCeilings[rKey] !== undefined) {
+      if (rKey === 'guest') {
+        updatePayload.maxAssignableRank = 0;
+        if (updatePayload.permissions && typeof updatePayload.permissions === 'object') {
+          updatePayload.permissions = { ...updatePayload.permissions, set_rank: false };
+        }
+      } else if (roleCeilings && roleCeilings[rKey] !== undefined) {
         updatePayload.maxAssignableRank = Math.max(0, Math.min(14, Number(roleCeilings[rKey]) || 0));
       }
       const r = db.updateRank(rKey, updatePayload);
@@ -9883,8 +9892,9 @@ async function processIncomingChatMessage(entry, payload = {}) {
     }
   }
 
+  const isSenderOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   const msgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(payload.msgType) ? payload.msgType : 'text';
-  let content = db.sanitizePlainText(String(payload.content || ''), 1000);
+  let content = db.sanitizePlainText(String(payload.content || ''), msgType === 'text' ? (isSenderOwner ? 50000 : 10005) : 1000);
   const mediaUrlRaw = String(payload.mediaUrl || '').trim().slice(0, 500);
   let mediaUrl = mediaUrlRaw;
   if (mediaUrlRaw) {
@@ -9940,6 +9950,14 @@ async function processIncomingChatMessage(entry, payload = {}) {
   }
   if (msgType === 'text' && !content) {
     return { status: 400, error: 'الرسالة فارغة.' };
+  }
+  if (msgType === 'text' && !isSenderOwner) {
+    const maxMsgLen = entry.isGuest
+      ? Math.max(1, Math.min(10000, Math.floor(Number(siteSettings.max_msg_length_guest) || 150)))
+      : Math.max(1, Math.min(10000, Math.floor(Number(siteSettings.max_msg_length_member) || 400)));
+    if (content.length > maxMsgLen) {
+      return { status: 400, error: `الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${maxMsgLen} حرفاً.` };
+    }
   }
   if (msgType === 'text' && entry.role !== 'site_owner' && !canDo(entry.role, 'send_links') && containsUrl(content)) {
     const matchedLink = extractFirstUrl(content);

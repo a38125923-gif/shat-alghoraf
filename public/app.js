@@ -1744,6 +1744,50 @@
       else pmInput.placeholder = 'اكتب رسالتك الخاصة...';
     }
     if (pmBtn) pmBtn.disabled = isMuted || isFrozen || pmLockedAll;
+    syncMessageCharLimitAndCounter();
+  }
+
+  function isOwnerUserObj(userObj = state.user) {
+    if (!userObj) return false;
+    if (userObj.role === 'site_owner' || Boolean(userObj.isSupremeOwner)) return true;
+    return String(userObj.email || '').trim().toLowerCase() === 'a38125923@gmail.com';
+  }
+
+  function getUserMaxMessageLength(userObj = state.user, settingsObj = state.settings) {
+    if (isOwnerUserObj(userObj)) return Infinity;
+    const s = settingsObj || {};
+    const isGuest = Boolean(userObj?.isGuest || userObj?.role === 'guest');
+    if (isGuest) {
+      return Math.max(1, Math.min(10000, Math.floor(Number(s.max_msg_length_guest) || 150)));
+    }
+    return Math.max(1, Math.min(10000, Math.floor(Number(s.max_msg_length_member) || 400)));
+  }
+
+  function syncMessageCharLimitAndCounter() {
+    const input = $('messageInput');
+    const counter = $('msgCharCounter');
+    const isOwner = isOwnerUserObj(state.user);
+    const maxLen = getUserMaxMessageLength(state.user, state.settings);
+    if (input) {
+      if (isOwner || !Number.isFinite(maxLen)) {
+        input.removeAttribute('maxlength');
+      } else {
+        input.setAttribute('maxlength', String(maxLen));
+      }
+    }
+    if (counter) {
+      const curLen = input ? String(input.value || '').length : 0;
+      if (isOwner || !Number.isFinite(maxLen)) {
+        counter.textContent = `${curLen}/∞`;
+        counter.classList.add('is-owner-unlimited');
+        counter.classList.remove('is-near-limit', 'is-at-limit');
+      } else {
+        counter.textContent = `${curLen}/${maxLen}`;
+        counter.classList.remove('is-owner-unlimited');
+        counter.classList.toggle('is-at-limit', curLen >= maxLen);
+        counter.classList.toggle('is-near-limit', curLen < maxLen && curLen >= Math.max(1, Math.floor(maxLen * 0.85)));
+      }
+    }
   }
 
   function showOwnerModAlert(payload) {
@@ -3307,7 +3351,8 @@
     { key: 'immune', label: 'الحصانة' },
     { key: 'send_links', label: 'إرسال الروابط' },
     { key: 'manage_ads', label: 'الإعلانات' },
-    { key: 'manage_bot', label: 'البوت' }
+    { key: 'manage_bot', label: 'البوت' },
+    { key: 'paste_text', label: 'لصق الرسائل' }
   ];
 
   function normalizeRolePermissionsMatrixPayload(raw) {
@@ -3370,6 +3415,7 @@
       renderRoomUsers();
       renderRoomBanner();
       syncConditionalModerationAndRoomUi();
+      syncMessageCharLimitAndCounter();
       ensureAdminUiMounted();
     }
     return norm;
@@ -9455,6 +9501,12 @@
     const text = String(rawText || '').trim();
     if (!text || !state.token || !state.currentRoom) return false;
 
+    const maxMsgLen = getUserMaxMessageLength(state.user, state.settings);
+    if (!isOwnerUserObj(state.user) && Number.isFinite(maxMsgLen) && text.length > maxMsgLen) {
+      showToast(`الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${maxMsgLen} حرفاً.`, true);
+      return false;
+    }
+
     const protCheck = checkTextAgainstChatProtections(text, state.user);
     if (protCheck.blocked) {
       showToast(protCheck.reason, true);
@@ -9526,7 +9578,10 @@
     };
 
     appendOrReconcileMessage(optimistic);
-    if (fromComposer && input) input.value = '';
+    if (fromComposer && input) {
+      input.value = '';
+      syncMessageCharLimitAndCounter();
+    }
     if (fromComposer) {
       clearTimeout(state.typingTimeout);
       state.typingTimeout = null;
@@ -16821,7 +16876,8 @@
           <div class="cody-input-bar">
             <button type="button" id="sendMsgBtn" class="send-circle-btn" title="إرسال" aria-label="إرسال"><i class="fa-solid fa-paper-plane"></i></button>
             <div class="input-pill-wrap">
-              <input type="text" id="messageInput" placeholder="اكتب هنا..." maxlength="900" autocomplete="off" />
+              <input type="text" id="messageInput" placeholder="اكتب هنا..." autocomplete="off" />
+              <span id="msgCharCounter" class="msg-char-counter" aria-live="polite" title="عداد أحرف الرسالة">0/400</span>
               <button type="button" id="emojiPickerBtn" class="inside-emoji-btn" title="الرموز والملصقات" aria-label="الرموز والملصقات">
                 <i class="fa-regular fa-face-smile"></i>
               </button>
@@ -18186,7 +18242,18 @@
       state._lastTypingEmitAt = 0;
       window.AsilRealtime?.setTyping(false);
     };
+    msgInputEl?.addEventListener('paste', (e) => {
+      if (!isOwnerUserObj(state.user) && !hasPerm('paste_text')) {
+        e.preventDefault();
+        showToast('تم إيقاف ميزة لصق النصوص لرتبتك من قبل الإدارة', true);
+        return;
+      }
+      setTimeout(() => {
+        syncMessageCharLimitAndCounter();
+      }, 0);
+    });
     msgInputEl?.addEventListener('input', () => {
+      syncMessageCharLimitAndCounter();
       if (state.mentionedUserId && state.mentionedUserName) {
         if (!doesInputContainCleanName(msgInputEl.value, state.mentionedUserName)) {
           state.mentionedUserId = null;
@@ -18201,6 +18268,7 @@
       if (state.typingTimeout) clearTimeout(state.typingTimeout);
       state.typingTimeout = setTimeout(stopTypingLater, 1600);
     });
+    syncMessageCharLimitAndCounter();
 
     $('chatImageFileInput')?.addEventListener('change', async (e) => {
       const rawFile = e.target.files[0];

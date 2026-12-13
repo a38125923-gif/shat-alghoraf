@@ -10344,6 +10344,45 @@ textarea:focus {
   opacity: 1;
 }
 
+.cody-input-bar .msg-char-counter {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(15, 35, 66, 0.08);
+  color: #475569;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  pointer-events: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cody-input-bar .msg-char-counter.is-near-limit {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+
+.cody-input-bar .msg-char-counter.is-at-limit {
+  background: rgba(239, 68, 68, 0.18);
+  color: #dc2626;
+}
+
+.cody-input-bar .msg-char-counter.is-owner-unlimited {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+
+@media (max-width: 480px) {
+  .cody-input-bar .msg-char-counter {
+    font-size: 10px;
+    padding: 3px 5px;
+  }
+}
+
 .cody-input-bar .inside-emoji-btn {
   width: 32px;
   height: 32px;
