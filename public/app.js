@@ -768,6 +768,12 @@
     rolePermissions: {},
     roleCeilings: {},
     roomIconsById: {},
+    ownerProfileIntro: {
+      enabled: false,
+      mediaUrl: '',
+      updatedAt: 0,
+      loaded: false
+    },
     pmDraftByPartner: {}
   };
 
@@ -3653,6 +3659,115 @@
       }, { merge: true })
     ]);
     applyRoomIconsMapToState(nextIcons);
+    return cleanUrl;
+  }
+
+  let ownerProfileIntroHideTimer = null;
+  let ownerProfileIntroRemoveTimer = null;
+
+  function clearOwnerProfileIntroTimers() {
+    if (ownerProfileIntroHideTimer) {
+      clearTimeout(ownerProfileIntroHideTimer);
+      ownerProfileIntroHideTimer = null;
+    }
+    if (ownerProfileIntroRemoveTimer) {
+      clearTimeout(ownerProfileIntroRemoveTimer);
+      ownerProfileIntroRemoveTimer = null;
+    }
+    $('quOwnerIntroOverlay')?.remove();
+    $('quickUserModal')?.querySelector('.modal-card')?.classList.remove('is-intro-active');
+  }
+
+  function sanitizeOwnerProfileIntroUrl(raw) {
+    const val = String(raw || '').trim();
+    if (!val || val.length > 1500) return '';
+    if (val.startsWith('/api/profile-media/') || val.startsWith('/uploads/')) return val;
+    try {
+      const u = new URL(val);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+    } catch {
+      // invalid URL
+    }
+    return '';
+  }
+
+  async function loadOwnerProfileIntroFromFirebase({ force = false } = {}) {
+    if (!force && state.ownerProfileIntro?.loaded) {
+      return state.ownerProfileIntro;
+    }
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+    }
+    try {
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) {
+        return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+      }
+      const { doc, getDoc } = sdk.mods.fsMod;
+      const snap = await getDoc(doc(sdk.db, 'site_settings', 'owner_profile_intro'));
+      const data = snap.exists() ? (snap.data() || {}) : {};
+      const nextCfg = {
+        enabled: Boolean(data.enabled),
+        mediaUrl: sanitizeOwnerProfileIntroUrl(data.mediaUrl),
+        updatedAt: Number(data.updatedAt) || 0,
+        loaded: true
+      };
+      state.ownerProfileIntro = nextCfg;
+      return nextCfg;
+    } catch {
+      return state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
+    }
+  }
+
+  async function saveOwnerProfileIntroToFirebase({ enabled, mediaUrl } = {}) {
+    const cleanUrl = sanitizeOwnerProfileIntroUrl(mediaUrl);
+    if (String(mediaUrl || '').trim() && !cleanUrl) {
+      throw new Error('يرجى إدخال رابط صورة صالح يبدأ بـ https:// أو رفع ملف GIF / WebP.');
+    }
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const payload = {
+      enabled: Boolean(enabled) && Boolean(cleanUrl),
+      mediaUrl: cleanUrl,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner')
+    };
+    await setDoc(doc(sdk.db, 'site_settings', 'owner_profile_intro'), payload, { merge: true });
+    state.ownerProfileIntro = {
+      enabled: payload.enabled,
+      mediaUrl: payload.mediaUrl,
+      updatedAt: payload.updatedAt,
+      loaded: true
+    };
+    return state.ownerProfileIntro;
+  }
+
+  async function uploadOwnerProfileIntroFile(file) {
+    if (!file) throw new Error('لم يتم اختيار صورة متحركة.');
+    const maxBytes = 5 * 1024 * 1024;
+    if ((Number(file.size) || 0) > maxBytes) {
+      throw new Error('حجم الصورة المتحركة يجب ألا يتجاوز 5 ميجابايت.');
+    }
+    const mime = String(file.type || '').toLowerCase().split(';')[0].trim();
+    const fname = String(file.name || '').toLowerCase();
+    const isAllowedType =
+      mime === 'image/gif' ||
+      mime === 'image/webp' ||
+      /\.(gif|webp)$/i.test(fname);
+    if (!isAllowedType) {
+      throw new Error('يُسمح برفع صور متحركة بصيغة GIF أو WebP فقط.');
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    const up = await api('/api/upload/image', { method: 'POST', body: fd });
+    const cleanUrl = sanitizeOwnerProfileIntroUrl(up?.url);
+    if (!cleanUrl) throw new Error('تعذر رفع الصورة المتحركة.');
     return cleanUrl;
   }
 
@@ -9458,6 +9573,9 @@
 
   function closeModal(id) {
     $(id)?.classList.add('hidden');
+    if (id === 'quickUserModal') {
+      clearOwnerProfileIntroTimers();
+    }
     if (id === 'quickUserModal' || id === 'customizeModal') {
       stopProfileMusic();
     }
@@ -9492,6 +9610,7 @@
   // LUXURY MEMBER PROFILE CARD + INLINE ADMIN TAB
   // ==========================================
   async function openQuickUserModal(rawUser, opts = {}) {
+    clearOwnerProfileIntroTimers();
     const liveMatch =
       state.roomUsers.find((x) => x.key === rawUser.key) ||
       state.onlineUsers.find((x) => x.key === rawUser.key) ||
@@ -9519,12 +9638,21 @@
       u.key === 'system:welcomebot' ||
       u.key === 'system:quizbot' ||
       String(u.key || '').startsWith('virtual:');
+    const isOwnerPrecheck = isExclusiveOwnerObj(u);
 
     let fetchedProfile = null;
     try {
       const reqs = [api('/api/social/state')];
       if (!isSelfPreview && !isBotInit && u.key) {
         reqs.push(api(`/api/profile/${encodeURIComponent(u.key)}`));
+      }
+      if (isOwnerPrecheck && !opts?.skipIntro) {
+        reqs.push(
+          Promise.race([
+            loadOwnerProfileIntroFromFirebase({ force: true }),
+            new Promise((resolve) => setTimeout(() => resolve(state.ownerProfileIntro), 1500))
+          ])
+        );
       }
       const [socialSettled, profileSettled] = await Promise.allSettled(reqs);
       if (socialSettled?.status === 'fulfilled' && socialSettled.value) {
@@ -10927,6 +11055,54 @@
 
       $('quOwnerEmailBtn')?.addEventListener('click', () => openSmallOwnerCredPrompt({ mode: 'email' }));
       $('quOwnerPassBtn')?.addEventListener('click', () => openSmallOwnerCredPrompt({ mode: 'password' }));
+    }
+
+    if (isTargetOwner && !opts?.skipIntro && !state.ownerProfileIntro?.loaded) {
+      await Promise.race([
+        loadOwnerProfileIntroFromFirebase({ force: true }),
+        new Promise((resolve) => setTimeout(() => resolve(state.ownerProfileIntro), 1200))
+      ]).catch(() => {});
+    }
+
+    const introCfg = isTargetOwner && !opts?.skipIntro ? state.ownerProfileIntro : null;
+    const shouldShowOwnerIntro = Boolean(isTargetOwner && introCfg?.enabled && introCfg?.mediaUrl);
+    if (shouldShowOwnerIntro) {
+      const modalCard = $('quickUserModal')?.querySelector('.modal-card');
+      if (modalCard) {
+        const overlay = document.createElement('div');
+        overlay.id = 'quOwnerIntroOverlay';
+        overlay.className = 'owner-profile-intro-overlay';
+        overlay.innerHTML = `
+          <img id="quOwnerIntroImg" class="owner-profile-intro-img" src="${escapeHtml(introCfg.mediaUrl)}" alt="انيميشن المالك" loading="eager" decoding="async" />
+          <button type="button" id="quOwnerIntroSkipBtn" class="owner-profile-intro-skip-btn" aria-label="تخطي">تخطي ×</button>
+          <div class="owner-profile-intro-footer">
+            <span class="owner-profile-intro-badge"><i class="fa-solid fa-crown"></i> المالك</span>
+            <div class="owner-profile-intro-progress-wrap"><div class="owner-profile-intro-progress-bar"></div></div>
+          </div>
+        `;
+        modalCard.classList.add('is-intro-active');
+        modalCard.appendChild(overlay);
+
+        let dismissed = false;
+        const dismissOwnerIntroOverlay = () => {
+          if (dismissed) return;
+          dismissed = true;
+          if (ownerProfileIntroHideTimer) {
+            clearTimeout(ownerProfileIntroHideTimer);
+            ownerProfileIntroHideTimer = null;
+          }
+          overlay.classList.add('is-fading-out');
+          modalCard.classList.remove('is-intro-active');
+          ownerProfileIntroRemoveTimer = setTimeout(() => {
+            overlay.remove();
+            ownerProfileIntroRemoveTimer = null;
+          }, 460);
+        };
+
+        overlay.querySelector('#quOwnerIntroSkipBtn')?.addEventListener('click', dismissOwnerIntroOverlay);
+        overlay.querySelector('#quOwnerIntroImg')?.addEventListener('error', dismissOwnerIntroOverlay);
+        ownerProfileIntroHideTimer = setTimeout(dismissOwnerIntroOverlay, 3000);
+      }
     }
 
     openModal('quickUserModal');
@@ -14906,6 +15082,10 @@
         uploadAndCompressRoomIcon: (f, rid) => uploadAndCompressRoomIcon(f, rid),
         saveRoomIconToFirebase: (rid, url) => saveRoomIconToFirebase(rid, url),
         getEffectiveRoomIconUrl: (r) => getEffectiveRoomIconUrl(r),
+        getOwnerProfileIntro: () => state.ownerProfileIntro || { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false },
+        loadOwnerProfileIntroFromFirebase: (opts) => loadOwnerProfileIntroFromFirebase(opts),
+        saveOwnerProfileIntroToFirebase: (payload) => saveOwnerProfileIntroToFirebase(payload),
+        uploadOwnerProfileIntroFile: (file) => uploadOwnerProfileIntroFile(file),
         broadcastRankPromotion: (payload) => broadcastRankPromotionAcrossAllPublicRooms(payload),
         broadcastRubyGift: (payload) => broadcastRubyGiftDualNotifications(payload),
         onFramesCatalog: (catalog) => {
@@ -15937,6 +16117,8 @@
     detachRolePermissionsListener();
     detachUserCustomPermissionsListener();
     detachRoomIconsListener();
+    clearOwnerProfileIntroTimers();
+    state.ownerProfileIntro = { enabled: false, mediaUrl: '', updatedAt: 0, loaded: false };
     detachClientNotificationsFirestoreListener();
     detachRankPromotionBroadcastListener();
     detachRubyGiftBroadcastListener();

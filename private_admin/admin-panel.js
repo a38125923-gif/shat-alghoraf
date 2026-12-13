@@ -3464,6 +3464,30 @@
                   <button type="button" id="ownerSaveLuxuryFxBtn" class="btn-primary btn-sm">💾 حفظ المؤثرات للجميع</button>
                 </div>
               </div>
+              ${(() => {
+                const introCfg = (typeof rawCtx.getOwnerProfileIntro === 'function' ? rawCtx.getOwnerProfileIntro() : null) || { enabled: false, mediaUrl: '', loaded: false };
+                const hasIntroUrl = Boolean(introCfg.mediaUrl);
+                const isIntroOn = Boolean(introCfg.enabled && hasIntroUrl);
+                return `
+                  <div class="owner-suite-section owner-profile-intro-admin-card" id="ownerProfileIntroAdminBox">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <h4 style="margin:0;"><i class="fa-solid fa-film" style="color:#fbbf24;"></i> انيميشن الملف الشخصي للمالك</h4>
+                      <button type="button" id="ownerProfileIntroToggleBtn" class="${isIntroOn ? 'btn-primary' : 'btn-secondary'} btn-xs" data-enabled="${isIntroOn ? '1' : '0'}">${isIntroOn ? '🟢 مفعّل' : '⚫ متوقف'}</button>
+                    </div>
+                    <div class="muted" style="font-size:12px;">يعرض صورة متحركة (GIF أو WebP) بإطار ذهبي فوق بطاقة ملف المالك لمدة 3 ثوانٍ عند فتحه (بحد أقصى 5 ميجابايت).</div>
+                    <div class="inline-row" style="align-items:center;gap:10px;flex-wrap:wrap;">
+                      <img id="ownerProfileIntroPreviewImg" src="${hasIntroUrl ? escapeHtml(introCfg.mediaUrl) : 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E'}" class="owner-profile-intro-preview-thumb ${hasIntroUrl ? '' : 'hidden'}" alt="معاينة انيميشن المالك" />
+                      <input type="text" id="ownerProfileIntroUrlInput" value="${escapeHtml(introCfg.mediaUrl || '')}" placeholder="رابط مباشر لصورة GIF أو WebP (https://...)" style="flex:1;min-width:190px;" />
+                    </div>
+                    <div class="inline-row" style="flex-wrap:wrap;gap:8px;">
+                      <label for="ownerProfileIntroFileInput" class="btn-secondary btn-xs" style="cursor:pointer;"><i class="fa-solid fa-cloud-arrow-up"></i> رفع GIF / WebP (5MB)</label>
+                      <input type="file" id="ownerProfileIntroFileInput" accept="image/gif,image/webp,.gif,.webp" style="display:none;" />
+                      <button type="button" id="ownerProfileIntroSaveBtn" class="btn-primary btn-xs"><i class="fa-solid fa-floppy-disk"></i> حفظ</button>
+                      <button type="button" id="ownerProfileIntroDeleteBtn" class="btn-danger btn-xs ${hasIntroUrl ? '' : 'hidden'}"><i class="fa-solid fa-trash"></i> حذف الصورة</button>
+                    </div>
+                  </div>
+                `;
+              })()}
             ` : ''}
             ${canPub ? `
               <div class="news-composer">
@@ -4166,6 +4190,133 @@
           fx_night_atmosphere: $('ownerFxNightSelect')?.value || 'off'
         }
       }, 'تم حفظ وتطبيق المؤثرات للجميع!', 'members_control', 'appearance'));
+
+      if (isOwner) {
+        const blankIntroSvg = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E';
+        const syncOwnerIntroAdminUi = (cfg = {}) => {
+          const mediaUrl = String(cfg.mediaUrl || '').trim();
+          const hasUrl = Boolean(mediaUrl);
+          const isOn = Boolean(cfg.enabled && hasUrl);
+          const urlInp = $('ownerProfileIntroUrlInput');
+          if (urlInp) urlInp.value = mediaUrl;
+          const prevImg = $('ownerProfileIntroPreviewImg');
+          if (prevImg) {
+            prevImg.src = hasUrl ? mediaUrl : blankIntroSvg;
+            prevImg.classList.toggle('hidden', !hasUrl);
+          }
+          const delBtn = $('ownerProfileIntroDeleteBtn');
+          if (delBtn) delBtn.classList.toggle('hidden', !hasUrl);
+          const toggleBtn = $('ownerProfileIntroToggleBtn');
+          if (toggleBtn) {
+            toggleBtn.dataset.enabled = isOn ? '1' : '0';
+            toggleBtn.className = `${isOn ? 'btn-primary' : 'btn-secondary'} btn-xs`;
+            toggleBtn.textContent = isOn ? '🟢 مفعّل' : '⚫ متوقف';
+          }
+        };
+
+        if (typeof rawCtx.loadOwnerProfileIntroFromFirebase === 'function' && !rawCtx.getOwnerProfileIntro?.()?.loaded) {
+          rawCtx.loadOwnerProfileIntroFromFirebase({ force: true })
+            .then((cfg) => {
+              if ($('ownerProfileIntroAdminBox') && cfg) syncOwnerIntroAdminUi(cfg);
+            })
+            .catch(() => {});
+        }
+
+        $('ownerProfileIntroUrlInput')?.addEventListener('input', (e) => {
+          const val = String(e.target.value || '').trim();
+          const prevImg = $('ownerProfileIntroPreviewImg');
+          const delBtn = $('ownerProfileIntroDeleteBtn');
+          if (prevImg) {
+            prevImg.src = val || blankIntroSvg;
+            prevImg.classList.toggle('hidden', !val);
+          }
+          if (delBtn) delBtn.classList.toggle('hidden', !val);
+        });
+
+        $('ownerProfileIntroFileInput')?.addEventListener('change', async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const saveBtn = $('ownerProfileIntroSaveBtn');
+          const prevHtml = saveBtn ? saveBtn.innerHTML : '';
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الرفع...';
+          }
+          try {
+            const uploadedUrl = await rawCtx.uploadOwnerProfileIntroFile(file);
+            const saved = await rawCtx.saveOwnerProfileIntroToFirebase({ enabled: true, mediaUrl: uploadedUrl });
+            syncOwnerIntroAdminUi(saved);
+            showToast('تم رفع وتفعيل انيميشن الملف الشخصي للمالك!');
+          } catch (err) {
+            showToast(err.message || 'تعذر رفع الصورة المتحركة.', true);
+          } finally {
+            e.target.value = '';
+            if (saveBtn && document.body.contains(saveBtn)) {
+              saveBtn.disabled = false;
+              saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ';
+            }
+          }
+        });
+
+        $('ownerProfileIntroSaveBtn')?.addEventListener('click', async () => {
+          const url = String($('ownerProfileIntroUrlInput')?.value || '').trim();
+          if (!url) {
+            return showToast('أدخل رابط الصورة أو ارفع ملف GIF / WebP أولاً.', true);
+          }
+          const btn = $('ownerProfileIntroSaveBtn');
+          const prevHtml = btn ? btn.innerHTML : '';
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+          }
+          try {
+            const curEnabled = $('ownerProfileIntroToggleBtn')?.dataset.enabled === '1';
+            const saved = await rawCtx.saveOwnerProfileIntroToFirebase({ enabled: curEnabled, mediaUrl: url });
+            syncOwnerIntroAdminUi(saved);
+            showToast(saved.enabled ? 'تم حفظ وتفعيل انيميشن الملف الشخصي للمالك!' : 'تم حفظ رابط الصورة (اضغط على زر التفعيل لتشغيله).');
+          } catch (err) {
+            showToast(err.message || 'تعذر حفظ الإعدادات.', true);
+          } finally {
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ';
+            }
+          }
+        });
+
+        $('ownerProfileIntroToggleBtn')?.addEventListener('click', async () => {
+          const toggleBtn = $('ownerProfileIntroToggleBtn');
+          const nextEnabled = toggleBtn?.dataset.enabled !== '1';
+          const curUrl = String($('ownerProfileIntroUrlInput')?.value || '').trim();
+          if (nextEnabled && !curUrl) {
+            return showToast('ارفع صورة متحركة أو أدخل رابطاً مباشراً أولاً.', true);
+          }
+          if (toggleBtn) toggleBtn.disabled = true;
+          try {
+            const saved = await rawCtx.saveOwnerProfileIntroToFirebase({ enabled: nextEnabled, mediaUrl: curUrl });
+            syncOwnerIntroAdminUi(saved);
+            showToast(saved.enabled ? 'تم تفعيل انيميشن الملف الشخصي للمالك!' : 'تم إيقاف انيميشن الملف الشخصي للمالك.');
+          } catch (err) {
+            showToast(err.message || 'تعذر تحديث الحالة.', true);
+          } finally {
+            if (toggleBtn && document.body.contains(toggleBtn)) toggleBtn.disabled = false;
+          }
+        });
+
+        $('ownerProfileIntroDeleteBtn')?.addEventListener('click', async () => {
+          const delBtn = $('ownerProfileIntroDeleteBtn');
+          if (delBtn) delBtn.disabled = true;
+          try {
+            const saved = await rawCtx.saveOwnerProfileIntroToFirebase({ enabled: false, mediaUrl: '' });
+            syncOwnerIntroAdminUi(saved);
+            showToast('تم حذف صورة انيميشن الملف الشخصي للمالك.');
+          } catch (err) {
+            showToast(err.message || 'تعذر حذف الصورة.', true);
+          } finally {
+            if (delBtn && document.body.contains(delBtn)) delBtn.disabled = false;
+          }
+        });
+      }
 
       $('admNewsPublishBtn')?.addEventListener('click', async () => {
         const pubBtn = $('admNewsPublishBtn');

@@ -3673,7 +3673,7 @@ textarea:focus {
   animation: shineMove 5s ease infinite;
 }
 
-.profile-luxury-card > *:not(.profile-bg-effect-layer):not(.owner-cosmic-bg-layer):not(.owner-falling-stars-layer) {
+.profile-luxury-card > *:not(.profile-bg-effect-layer):not(.owner-cosmic-bg-layer):not(.owner-falling-stars-layer):not(.owner-profile-intro-overlay) {
   position: relative;
   z-index: 1;
 }
@@ -15667,3 +15667,140 @@ body.page-visibility-hidden *::after {
   accent-color: #38bdf8;
   margin: 0;
 }
+
+/* ==========================================
+   OWNER EXCLUSIVE PROFILE INTRO ANIMATION
+   ========================================== */
+#quickUserModal > .modal-card.is-intro-active {
+  overflow: hidden !important;
+}
+
+.owner-profile-intro-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: radial-gradient(circle at center, rgba(15, 23, 42, 0.94) 0%, #050811 100%);
+  border: 2.5px solid #fbbf24;
+  border-radius: inherit;
+  box-shadow: inset 0 0 28px rgba(251, 191, 36, 0.35), 0 0 24px rgba(251, 191, 36, 0.25);
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+.owner-profile-intro-overlay.is-fading-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.owner-profile-intro-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.owner-profile-intro-skip-btn {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 3;
+  min-width: 48px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(251, 191, 36, 0.85);
+  background: rgba(9, 14, 28, 0.72);
+  backdrop-filter: blur(8px);
+  color: #fef3c7;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s ease, background 0.2s ease;
+}
+
+.owner-profile-intro-skip-btn:hover {
+  background: rgba(251, 191, 36, 0.24);
+  transform: scale(1.03);
+}
+
+.owner-profile-intro-footer {
+  position: relative;
+  z-index: 2;
+  padding: 28px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: linear-gradient(to top, rgba(4, 7, 15, 0.88) 0%, rgba(4, 7, 15, 0.45) 60%, transparent 100%);
+}
+
+.owner-profile-intro-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(180, 83, 9, 0.35));
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fde68a;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  box-shadow: 0 2px 10px rgba(251, 191, 36, 0.2);
+}
+
+.owner-profile-intro-progress-wrap {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+
+.owner-profile-intro-progress-bar {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #f59e0b 0%, #fde68a 55%, #fbbf24 100%);
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.75);
+  transform-origin: right center;
+  animation: ownerIntroCountdown 3s linear forwards;
+}
+
+@keyframes ownerIntroCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.owner-profile-intro-admin-card {
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: linear-gradient(160deg, rgba(15, 23, 42, 0.65) 0%, rgba(30, 41, 59, 0.5) 100%);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-profile-intro-preview-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1.5px solid rgba(251, 191, 36, 0.75);
+  background: #070b14;
+  flex-shrink: 0;
+}
+
