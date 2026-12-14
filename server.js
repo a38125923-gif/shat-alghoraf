@@ -646,15 +646,15 @@ for (const method of ['get', 'post', 'put', 'delete', 'patch']) {
 
 app.get('/healthz', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
+  res.status(200).json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
 });
 app.get('/health', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
+  return res.status(200).send('OK');
 });
 app.get('/api/health', (_req, res) => {
   setNoCacheHeaders(res);
-  res.json({ ok: true, buildVersion: BUILD_ASSET_VERSION, storage: db.getStorageStatus() });
+  res.status(200).json({ ok: true, buildVersion: BUILD_ASSET_VERSION, ready: dbReady, storage: db.getStorageStatus() });
 });
 
 function isSafeExternalIconUrl(rawUrl) {
@@ -834,6 +834,34 @@ app.get('/api/app-icon.png', async (req, res) => {
 app.get('/api/version', (_req, res) => {
   setNoCacheHeaders(res);
   res.json({ ok: true, version: BUILD_ASSET_VERSION, assets: ASSET_HASHES });
+});
+
+let dbReady = false;
+let dbInitPromise = null;
+async function waitForDbReady(maxWaitMs = 8000) {
+  if (dbReady) return true;
+  if (!dbInitPromise) return false;
+  try {
+    await Promise.race([
+      dbInitPromise.catch(() => null),
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        if (typeof t.unref === 'function') t.unref();
+      })
+    ]);
+  } catch {
+    // ignore
+  }
+  return dbReady;
+}
+
+app.use('/api', (req, _res, next) => {
+  if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
+    return next();
+  }
+  return waitForDbReady()
+    .then(() => next())
+    .catch(() => next());
 });
 
 function getClientIp(reqOrSocket) {
@@ -11498,6 +11526,7 @@ io = new SocketIOServer(server, {
 
 io.use(async (socket, next) => {
   try {
+    if (!dbReady) await waitForDbReady();
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
@@ -11838,99 +11867,111 @@ function scheduleQuietRoomPruneCheck(roomId) {
 // ==========================================
 // STARTUP
 // ==========================================
-async function start() {
-  await db.init({
-    onMessageAdded(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      if (msg.is_ghost_only) {
-        emitToUserKey(msg.sender_key, 'new_message', msg);
-      } else {
-        io.to(msg.room_id).emit('new_message', msg);
-      }
-      scheduleQuietRoomPruneCheck(msg.room_id);
-    },
-    onMessageUpdated(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      io.to(msg.room_id).emit('message_updated', msg);
-    },
-    onMessageDeleted(msgId, roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('message_deleted', { id: msgId, roomId });
-    },
-    onRoomCleared(roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('room_cleared', { roomId });
-    },
-    onRoomClearedAll() {
-      if (!io) return;
-      for (const r of db.getAllRooms()) {
-        io.to(r.id).emit('room_cleared', { roomId: r.id });
-      }
-    },
-    onPrivateMessage(pm) {
-      if (!io || !pm) return;
-      if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
-      if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
-    },
-    onNotification(notif) {
-      if (!io || !notif) return;
-      if (notif.target_key === '*') {
-        io.emit('notification', notif);
-      } else if (notif.target_key) {
-        emitToUserKey(notif.target_key, 'notification', notif);
-      }
-    },
-    onEmojisChanged(emojis) {
-      if (!io) return;
-      io.emit('emojis', emojis || db.getAllCustomEmojis());
-    },
-    onFramesChanged() {
-      if (!io) return;
-      io.emit('frames_catalog', getEffectiveFramesCatalog());
-    },
-    onGiftsChanged(gifts) {
-      if (!io) return;
-      io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
-    },
-    onUsersChanged() {
-      scheduleBroadcastPersistentMembers();
-    },
-    onRanksChanged(ranks) {
-      if (!io) return;
-      io.emit('ranks', ranks || db.getAllRanks());
-    },
-    onSettingsChanged(settings) {
-      reconcileQuizBotWithSettings(settings);
-      if (!io) return;
-      io.emit('settings', db.getPublicSiteSettings(settings));
-    }
+function start() {
+  server.on('error', (err) => {
+    console.error('Fatal server listen error:', err);
+    process.exit(1);
   });
-
-  // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
-  restoreQuizBotOnStartup();
-
-  // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
-  startVirtualMembersLoop();
-  startMuteExpiryMonitor();
-  startPresenceSweeper();
-  startScheduledMessagesLoop();
-
-  // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
-  const startupPruneTimer = setTimeout(() => {
-    const rooms = db.getAllRooms();
-    rooms.forEach((rm, idx) => {
-      if (!rm?.id) return;
-      const t = setTimeout(() => {
-        pruneRoomMessagesQuietly(rm.id);
-      }, idx * 2500);
-      if (typeof t.unref === 'function') t.unref();
-    });
-  }, 45000);
-  if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Asil Arab Chat Server (Socket.io + Real-Time) listening on http://0.0.0.0:${PORT}`);
   });
+
+  dbInitPromise = db
+    .init({
+      onMessageAdded(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        if (msg.is_ghost_only) {
+          emitToUserKey(msg.sender_key, 'new_message', msg);
+        } else {
+          io.to(msg.room_id).emit('new_message', msg);
+        }
+        scheduleQuietRoomPruneCheck(msg.room_id);
+      },
+      onMessageUpdated(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        io.to(msg.room_id).emit('message_updated', msg);
+      },
+      onMessageDeleted(msgId, roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('message_deleted', { id: msgId, roomId });
+      },
+      onRoomCleared(roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('room_cleared', { roomId });
+      },
+      onRoomClearedAll() {
+        if (!io) return;
+        for (const r of db.getAllRooms()) {
+          io.to(r.id).emit('room_cleared', { roomId: r.id });
+        }
+      },
+      onPrivateMessage(pm) {
+        if (!io || !pm) return;
+        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
+        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
+      },
+      onNotification(notif) {
+        if (!io || !notif) return;
+        if (notif.target_key === '*') {
+          io.emit('notification', notif);
+        } else if (notif.target_key) {
+          emitToUserKey(notif.target_key, 'notification', notif);
+        }
+      },
+      onEmojisChanged(emojis) {
+        if (!io) return;
+        io.emit('emojis', emojis || db.getAllCustomEmojis());
+      },
+      onFramesChanged() {
+        if (!io) return;
+        io.emit('frames_catalog', getEffectiveFramesCatalog());
+      },
+      onGiftsChanged(gifts) {
+        if (!io) return;
+        io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+      },
+      onUsersChanged() {
+        scheduleBroadcastPersistentMembers();
+      },
+      onRanksChanged(ranks) {
+        if (!io) return;
+        io.emit('ranks', ranks || db.getAllRanks());
+      },
+      onSettingsChanged(settings) {
+        reconcileQuizBotWithSettings(settings);
+        if (!io) return;
+        io.emit('settings', db.getPublicSiteSettings(settings));
+      }
+    })
+    .then(() => {
+      dbReady = true;
+
+      // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
+      restoreQuizBotOnStartup();
+
+      // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
+      startVirtualMembersLoop();
+      startMuteExpiryMonitor();
+      startPresenceSweeper();
+      startScheduledMessagesLoop();
+
+      // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
+      const startupPruneTimer = setTimeout(() => {
+        const rooms = db.getAllRooms();
+        rooms.forEach((rm, idx) => {
+          if (!rm?.id) return;
+          const t = setTimeout(() => {
+            pruneRoomMessagesQuietly(rm.id);
+          }, idx * 2500);
+          if (typeof t.unref === 'function') t.unref();
+        });
+      }, 45000);
+      if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+    })
+    .catch((err) => {
+      console.error('Background Firebase initialization error:', err);
+    });
 }
 
 let isShuttingDown = false;
@@ -11939,7 +11980,10 @@ async function gracefulShutdown(signal) {
   isShuttingDown = true;
   console.log(`Received ${signal}, flushing pending Firestore writes...`);
   try {
-    await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
+    server.close(() => {});
+    if (dbReady) {
+      await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
+    }
   } catch {
     // ignore
   }
@@ -11956,7 +12000,5 @@ process.on('uncaughtException', (err) => {
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-start().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+start();
+
