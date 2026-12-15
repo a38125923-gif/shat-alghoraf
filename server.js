@@ -7,6 +7,13 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const { Server: SocketIOServer } = require('socket.io');
+let compression = null;
+try {
+  compression = require('compression');
+} catch {
+  compression = null;
+}
+const compressFn = compression?.default || compression;
 const db = require('./db');
 
 const rawEnvPort = Number(process.env.PORT);
@@ -468,6 +475,14 @@ function textContainsMemberName(text, memberName) {
 
 const app = express();
 app.set('trust proxy', true);
+if (typeof compressFn === 'function') {
+  app.use(compressFn({
+    filter: (req, res) => {
+      if (req.path.startsWith('/api/app-icon.png') || req.path.startsWith('/api/owner-intro')) return false;
+      return typeof compressFn.filter === 'function' ? compressFn.filter(req, res) : true;
+    }
+  }));
+}
 
 // SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
 app.get('/sitemap.xml', (_req, res) => {
