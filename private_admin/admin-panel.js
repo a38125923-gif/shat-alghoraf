@@ -370,6 +370,49 @@
       renderUserIdentity: () => {},
       showCinematicEntrance: () => {},
       syncLocalMirror: () => {},
+      getQuizExchangeRate: () => Math.max(1, Number(st.quizExchangeRate) || 10),
+      loadQuizExchangeRateFromFirebase: async () => {
+        const fallback = Math.max(1, Number(st.quizExchangeRate) || 10);
+        try {
+          const pub = await api('/api/settings/public', { cache: 'no-store' });
+          if (pub?.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+            const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(pub.firebaseWebConfig);
+            if (sdk?.db && sdk?.mods?.fsMod) {
+              const { doc, getDoc } = sdk.mods.fsMod;
+              const snap = await getDoc(doc(sdk.db, 'site_settings', 'quiz_exchange'));
+              if (snap.exists()) {
+                const n = Math.floor(Number(snap.data()?.pointsPerRuby ?? snap.data()?.rate));
+                const clean = (Number.isFinite(n) && n >= 1) ? n : 10;
+                st.quizExchangeRate = clean;
+                return clean;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+        return fallback;
+      },
+      saveQuizExchangeRateToFirebase: async (rawRate) => {
+        const n = Math.floor(Number(rawRate));
+        const cleanRate = (Number.isFinite(n) && n >= 1) ? n : 10;
+        const pub = await api('/api/settings/public', { cache: 'no-store' });
+        if (!pub?.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+          throw new Error('إعدادات Firebase غير متاحة حالياً.');
+        }
+        const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(pub.firebaseWebConfig);
+        if (!sdk?.db || !sdk?.mods?.fsMod) {
+          throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+        }
+        const { doc, setDoc } = sdk.mods.fsMod;
+        await setDoc(doc(sdk.db, 'site_settings', 'quiz_exchange'), {
+          pointsPerRuby: cleanRate,
+          updatedAt: Date.now(),
+          updatedBy: String(st.user?.key || st.user?.name || 'owner')
+        }, { merge: true });
+        st.quizExchangeRate = cleanRate;
+        return cleanRate;
+      },
       RANK_ICON_PRESETS: DEFAULT_ICON_PRESETS,
       RANK_BADGE_STYLES: DEFAULT_BADGE_STYLES,
       BUILT_IN_RANK_SVGS: DEFAULT_RANK_SVGS
@@ -2320,6 +2363,9 @@
       const activeRoomName = activeQuizRooms.length
         ? (roomsList.find((r) => r.id === activeQuizRooms[0])?.name || activeQuizRooms[0])
         : '';
+      const currentExchangeRate = Math.max(1, Math.floor(Number(
+        (typeof rawCtx.getQuizExchangeRate === 'function' ? rawCtx.getQuizExchangeRate() : state.quizExchangeRate) || 10
+      ) || 10));
 
       body.innerHTML = `
         <div class="owner-suite-section">
@@ -2374,6 +2420,23 @@
           <div id="qbTimingSummaryHint" class="muted" style="font-size:11.5px;margin-top:6px;"></div>
           <div class="inline-row" style="gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button type="button" id="qbSaveSettingsBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتطبيق التوقيت والإعدادات في الغرف</button>
+          </div>
+        </div>
+        <div class="owner-suite-section" style="margin-top:10px;">
+          <h4><i class="fa-solid fa-gem" style="color:#f43f5e;"></i> معدل تحويل نقاط المسابقة إلى روبي (💎)</h4>
+          <div class="form-grid-2" style="align-items:end;">
+            <div>
+              <label class="muted" for="qbExchangeRateInput">كم نقطة مسابقة تساوي 1 روبي؟ (الافتراضي: 10)</label>
+              <input type="number" id="qbExchangeRateInput" min="1" step="1" value="${escapeHtml(String(currentExchangeRate))}" placeholder="10" />
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="qbSaveExchangeRateBtn" class="btn-primary btn-sm">
+                <i class="fa-solid fa-floppy-disk"></i> حفظ معدل التحويل في Firebase
+              </button>
+            </div>
+          </div>
+          <div id="qbExchangeRateHint" class="muted" style="font-size:11.5px;margin-top:6px;">
+            المعدل الحالي: كل <strong>${currentExchangeRate}</strong> نقطة مسابقة تساوي <strong>1 روبي 💎</strong> (إذا تُركت فارغة أو 0 يتم اعتماد 10/1 تلقائياً لمنع القسمة على صفر).
           </div>
         </div>
         <div class="owner-suite-section" style="margin-top:10px;">
@@ -2603,6 +2666,58 @@
             ? 'تم حفظ الإعدادات وتطبيق التغييرات في الغرف فوراً!'
             : 'تم حفظ إعدادات البوت وإيقافه.'
         });
+      });
+
+      const updateExchangeHint = (rawVal) => {
+        const hintEl = $('qbExchangeRateHint');
+        if (!hintEl) return;
+        const safe = Math.max(1, Math.floor(Number(rawVal) || 10));
+        hintEl.innerHTML = `المعدل الحالي: كل <strong>${safe}</strong> نقطة مسابقة تساوي <strong>1 روبي 💎</strong> (القيمة الآمنة المطبقة: ${safe}).`;
+      };
+
+      $('qbExchangeRateInput')?.addEventListener('input', (e) => {
+        updateExchangeHint(e.target?.value);
+      });
+
+      if (typeof rawCtx.loadQuizExchangeRateFromFirebase === 'function') {
+        rawCtx.loadQuizExchangeRateFromFirebase()
+          .then((loadedRate) => {
+            const inp = $('qbExchangeRateInput');
+            if (inp && document.activeElement !== inp) {
+              const safe = Math.max(1, Math.floor(Number(loadedRate) || 10));
+              inp.value = String(safe);
+              updateExchangeHint(safe);
+            }
+          })
+          .catch(() => {});
+      }
+
+      $('qbSaveExchangeRateBtn')?.addEventListener('click', async () => {
+        const btn = $('qbSaveExchangeRateBtn');
+        const inp = $('qbExchangeRateInput');
+        if (!btn) return;
+        const rawVal = inp ? inp.value : 10;
+        const safeRate = Math.max(1, Math.floor(Number(rawVal) || 10));
+        const prevHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        try {
+          let savedRate = safeRate;
+          if (typeof rawCtx.saveQuizExchangeRateToFirebase === 'function') {
+            savedRate = await rawCtx.saveQuizExchangeRateToFirebase(safeRate);
+          }
+          state.quizExchangeRate = savedRate;
+          if (inp) inp.value = String(savedRate);
+          updateExchangeHint(savedRate);
+          showToast(`تم حفظ معدل التحويل (${savedRate} نقطة = 1 روبي) في قاعدة البيانات Firebase!`);
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ معدل التحويل في قاعدة البيانات.', true);
+        } finally {
+          if (document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml;
+          }
+        }
       });
 
       $('ownerQuizStartBtn')?.addEventListener('click', async () => {

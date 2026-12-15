@@ -775,6 +775,7 @@
       updatedAt: 0,
       loaded: false
     },
+    quizExchangeRate: 10,
     pmDraftByPartner: {}
   };
 
@@ -3550,6 +3551,90 @@
     return clean;
   }
 
+  let quizExchangeRateUnsub = null;
+
+  function sanitizeQuizExchangeRateValue(raw) {
+    const n = Math.floor(Number(raw));
+    return (Number.isFinite(n) && n >= 1) ? n : 10;
+  }
+
+  function detachQuizExchangeRateListener() {
+    if (typeof quizExchangeRateUnsub === 'function') {
+      try { quizExchangeRateUnsub(); } catch { /* ignore */ }
+    }
+    quizExchangeRateUnsub = null;
+  }
+
+  async function loadQuizExchangeRateFromFirebase() {
+    const fallback = Math.max(1, Number(state.quizExchangeRate) || 10);
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      return fallback;
+    }
+    try {
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod) return fallback;
+      const { doc, getDoc } = sdk.mods.fsMod;
+      const snap = await getDoc(doc(sdk.db, 'site_settings', 'quiz_exchange'));
+      if (snap.exists()) {
+        const rate = sanitizeQuizExchangeRateValue(snap.data()?.pointsPerRuby ?? snap.data()?.rate);
+        state.quizExchangeRate = rate;
+        return rate;
+      }
+    } catch {
+      // ignore read failure
+    }
+    return fallback;
+  }
+
+  async function attachQuizExchangeRateListener() {
+    if (!state.token || !state.user) return;
+    if (quizExchangeRateUnsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'quiz_exchange');
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          state.quizExchangeRate = sanitizeQuizExchangeRateValue(snap.data()?.pointsPerRuby ?? snap.data()?.rate);
+        }
+      } catch {
+        // ignore initial read fallback
+      }
+      if (!state.token || quizExchangeRateUnsub) return;
+      quizExchangeRateUnsub = onSnapshot(ref, (snap) => {
+        if (!state.token) return;
+        if (snap.exists()) {
+          state.quizExchangeRate = sanitizeQuizExchangeRateValue(snap.data()?.pointsPerRuby ?? snap.data()?.rate);
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup error
+    }
+  }
+
+  async function saveQuizExchangeRateToFirebase(rawRate) {
+    const cleanRate = sanitizeQuizExchangeRateValue(rawRate);
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      throw new Error('إعدادات Firebase غير متاحة حالياً.');
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const ref = doc(sdk.db, 'site_settings', 'quiz_exchange');
+    await setDoc(ref, {
+      pointsPerRuby: cleanRate,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner')
+    }, { merge: true });
+    state.quizExchangeRate = cleanRate;
+    return cleanRate;
+  }
+
   function detachUserCustomPermissionsListener() {
     if (typeof userCustomPermsUnsub === 'function') {
       try { userCustomPermsUnsub(); } catch { /* ignore */ }
@@ -5334,9 +5419,9 @@
         $('drawerBackdrop')?.classList.add('hidden');
         $('mainDrawer')?.classList.add('hidden');
         if (sec.type === 'quiz_points') {
-          openLeaderboardsModal('quizLeaders');
+          openLeaderboardsModal('quizLeaders', { standalone: true });
         } else if (sec.type === 'leaderboards') {
-          openLeaderboardsModal('rich');
+          openLeaderboardsModal('rich', { standalone: false });
         } else {
           openCustomDrawerSectionModal(sec);
         }
@@ -6145,11 +6230,202 @@
       // ignore
     }
     document.body.classList.toggle('hide-quiz-points-ui', !show);
-    const badge = $('dropQuizPointsBadge');
-    if (badge) {
-      badge.textContent = show ? 'ظاهرة' : 'مخفية';
-      badge.classList.toggle('is-on', show);
+  }
+
+  async function openQuizPointsExchangeModal() {
+    const u = state.user;
+    if (!u || u.isGuest || !u.userId) {
+      showToast('ميزة تبديل نقاط المسابقة متاحة للأعضاء المسجلين فقط.', true);
+      return;
     }
+
+    $('socialModalTitle').innerHTML = '<i class="fa-solid fa-trophy" style="color:#f59e0b;"></i> تبديل نقاط المسابقة إلى روبي';
+    $('socialModalBody').innerHTML = '<div class="muted" style="text-align:center;padding:18px;"><i class="fa-solid fa-spinner fa-spin"></i> جاري تحميل رصيدك ومعدل التحويل...</div>';
+    openModal('socialModal');
+
+    let rate = await loadQuizExchangeRateFromFirebase();
+    let livePoints = Math.max(0, Math.floor(Number(u.quizPoints) || 0));
+    let liveCoins = Math.max(0, Math.floor(Number(u.coins) || 0));
+
+    try {
+      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
+        const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+        if (sdk?.db && sdk?.mods?.fsMod) {
+          const { doc, getDoc } = sdk.mods.fsMod;
+          const userSnap = await getDoc(doc(sdk.db, 'users', String(u.userId)));
+          if (userSnap.exists()) {
+            const ud = userSnap.data() || {};
+            if (ud.quiz_points !== undefined) livePoints = Math.max(0, Math.floor(Number(ud.quiz_points) || 0));
+            if (ud.coins !== undefined) liveCoins = Math.max(0, Math.floor(Number(ud.coins) || 0));
+          }
+        }
+      }
+    } catch {
+      // fallback to local session state values
+    }
+
+    if (!state.user || String(state.user.userId) !== String(u.userId)) return;
+
+    const safeRate = Math.max(1, Number(rate) || 10);
+    const points = Math.max(0, Math.floor(Number(livePoints) || 0));
+    const rubyEarned = Math.floor(points / safeRate);
+    const pointsToDeduct = rubyEarned * safeRate;
+    const remainingPoints = Math.max(0, points - pointsToDeduct);
+    const neededPoints = Math.max(0, safeRate - points);
+
+    const bodyEl = $('socialModalBody');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = `
+      <div class="admin-list-card" style="flex-direction:column;align-items:stretch;gap:10px;background:linear-gradient(145deg,#1e293b,#0f172a);color:#f8fafc;border-color:rgba(245,158,11,0.35);">
+        <div class="stats-grid">
+          <div class="stat-mini"><span>رصيد نقاط المسابقة</span><strong style="color:#fbbf24;">${points} 🏆</strong></div>
+          <div class="stat-mini"><span>رصيد الروبي الحالي</span><strong style="color:#fda4af;">${liveCoins} 💎</strong></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;padding:6px 10px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.2);">
+          <span style="color:#cbd5e1;">معدل التحويل المعتمد</span>
+          <strong style="color:#fde68a;">كل ${safeRate} نقطة = 1 روبي 💎</strong>
+        </div>
+        ${rubyEarned >= 1
+          ? `
+            <div style="padding:10px 12px;border-radius:12px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);display:flex;flex-direction:column;gap:6px;font-size:13px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span>الروبي الذي ستحصل عليه:</span>
+                <strong style="color:#34d399;font-size:16px;">+${rubyEarned} 💎 روبي</strong>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#cbd5e1;">
+                <span>النقاط التي سيتم خصمها:</span>
+                <strong>${pointsToDeduct} 🏆</strong>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#cbd5e1;">
+                <span>الرصيد المتبقي من نقاطك:</span>
+                <strong>${remainingPoints} 🏆</strong>
+              </div>
+            </div>
+          `
+          : `
+            <div style="padding:10px 12px;border-radius:12px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#fde68a;font-size:12.5px;line-height:1.6;">
+              <i class="fa-solid fa-circle-info"></i> رصيدك الحالي (<strong>${points}</strong> نقطة) أقل من الحد الأدنى المطلوب لتحويل <strong>1 روبي</strong> (<strong>${safeRate}</strong> نقطة على الأقل).
+              <div style="margin-top:4px;color:#cbd5e1;">تحتاج إلى <strong>${neededPoints}</strong> نقطة إضافية لإتمام أول عملية تبديل.</div>
+            </div>
+          `}
+      </div>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap;">
+        <button type="button" id="quizExchangeCancelBtn" class="btn-secondary btn-sm">إغلاق</button>
+        ${rubyEarned >= 1 ? `<button type="button" id="quizExchangeConfirmBtn" class="btn-primary btn-sm"><i class="fa-solid fa-repeat"></i> تأكيد التحويل (+${rubyEarned} روبي)</button>` : ''}
+      </div>
+    `;
+
+    $('quizExchangeCancelBtn')?.addEventListener('click', () => closeModal('socialModal'));
+
+    let exchangeInFlight = false;
+    $('quizExchangeConfirmBtn')?.addEventListener('click', async () => {
+      if (exchangeInFlight) return;
+      const confirmBtn = $('quizExchangeConfirmBtn');
+      const cancelBtn = $('quizExchangeCancelBtn');
+      exchangeInFlight = true;
+      if (confirmBtn) {
+        confirmBtn.disabled = true;
+        confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري التحويل...';
+      }
+      if (cancelBtn) cancelBtn.disabled = true;
+
+      try {
+        if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+          throw new Error('إعدادات Firebase غير متاحة حالياً.');
+        }
+        const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+        if (!sdk?.db || !sdk?.mods?.fsMod) {
+          throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
+        }
+        const { doc, runTransaction, getDoc, setDoc } = sdk.mods.fsMod;
+        const rateRef = doc(sdk.db, 'site_settings', 'quiz_exchange');
+        const userRef = doc(sdk.db, 'users', String(u.userId));
+
+        let txRes;
+        if (typeof runTransaction === 'function') {
+          txRes = await runTransaction(sdk.db, async (tx) => {
+            const rateSnap = await tx.get(rateRef);
+            const userSnap = await tx.get(userRef);
+            const rawTxRate = rateSnap.exists() ? (rateSnap.data()?.pointsPerRuby ?? rateSnap.data()?.rate) : state.quizExchangeRate;
+            const txSafeRate = Math.max(1, Number(rawTxRate) || 10);
+            const curPoints = userSnap.exists()
+              ? Math.max(0, Math.floor(Number(userSnap.data()?.quiz_points) || 0))
+              : Math.max(0, Math.floor(Number(state.user?.quizPoints) || 0));
+            const curCoins = userSnap.exists()
+              ? Math.max(0, Math.floor(Number(userSnap.data()?.coins) || 0))
+              : Math.max(0, Math.floor(Number(state.user?.coins) || 0));
+            const txRubyEarned = Math.floor(curPoints / txSafeRate);
+            if (txRubyEarned < 1) {
+              return { ok: false, curPoints, curCoins, txSafeRate };
+            }
+            const deducted = txRubyEarned * txSafeRate;
+            const nextPoints = Math.max(0, curPoints - deducted);
+            const nextCoins = curCoins + txRubyEarned;
+            tx.set(userRef, { quiz_points: nextPoints, coins: nextCoins }, { merge: true });
+            return { ok: true, curPoints, curCoins, nextPoints, nextCoins, rubyEarned: txRubyEarned, deducted, txSafeRate };
+          });
+        } else {
+          const [rateSnap, userSnap] = await Promise.all([getDoc(rateRef), getDoc(userRef)]);
+          const rawTxRate = rateSnap.exists() ? (rateSnap.data()?.pointsPerRuby ?? rateSnap.data()?.rate) : state.quizExchangeRate;
+          const txSafeRate = Math.max(1, Number(rawTxRate) || 10);
+          const curPoints = userSnap.exists()
+            ? Math.max(0, Math.floor(Number(userSnap.data()?.quiz_points) || 0))
+            : Math.max(0, Math.floor(Number(state.user?.quizPoints) || 0));
+          const curCoins = userSnap.exists()
+            ? Math.max(0, Math.floor(Number(userSnap.data()?.coins) || 0))
+            : Math.max(0, Math.floor(Number(state.user?.coins) || 0));
+          const txRubyEarned = Math.floor(curPoints / txSafeRate);
+          if (txRubyEarned < 1) {
+            txRes = { ok: false, curPoints, curCoins, txSafeRate };
+          } else {
+            const deducted = txRubyEarned * txSafeRate;
+            const nextPoints = Math.max(0, curPoints - deducted);
+            const nextCoins = curCoins + txRubyEarned;
+            await setDoc(userRef, { quiz_points: nextPoints, coins: nextCoins }, { merge: true });
+            txRes = { ok: true, curPoints, curCoins, nextPoints, nextCoins, rubyEarned: txRubyEarned, deducted, txSafeRate };
+          }
+        }
+
+        if (!txRes?.ok) {
+          showToast(`رصيدك الحالي (${txRes?.curPoints ?? 0} نقطة) لا يكفي لتحويل 1 روبي (الحد الأدنى ${txRes?.txSafeRate ?? safeRate} نقطة).`, true);
+          openQuizPointsExchangeModal();
+          return;
+        }
+
+        state.quizExchangeRate = txRes.txSafeRate;
+        state._diceCoinsFloor = {
+          prevCoins: txRes.curCoins,
+          minCoins: txRes.nextCoins,
+          expiresAt: Date.now() + 9000
+        };
+        state._quizPointsFloor = {
+          prevPoints: txRes.curPoints,
+          maxPoints: txRes.nextPoints,
+          expiresAt: Date.now() + 9000
+        };
+        if (state.user) {
+          state.user = { ...state.user, coins: txRes.nextCoins, quizPoints: txRes.nextPoints };
+          if (state.token) persistSessionState(state.user, state.token, state.sessionId);
+          patchUserInLists(state.user);
+          window.AsilRealtime?.updateUser?.(state.user);
+        }
+        if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(txRes.nextCoins);
+        renderUserIdentity({ force: true });
+        closeModal('socialModal');
+        showToast(`تم تبديل ${txRes.deducted} نقطة مسابقة إلى ${txRes.rubyEarned} روبي 💎! المتبقي: ${txRes.nextPoints} نقطة.`);
+      } catch (err) {
+        showToast(err?.message || 'تعذر إتمام عملية تبديل النقاط حالياً.', true);
+      } finally {
+        exchangeInFlight = false;
+        if (confirmBtn && document.body.contains(confirmBtn)) {
+          confirmBtn.disabled = false;
+          confirmBtn.innerHTML = `<i class="fa-solid fa-repeat"></i> تأكيد التحويل (+${rubyEarned} روبي)`;
+        }
+        if (cancelBtn && document.body.contains(cancelBtn)) {
+          cancelBtn.disabled = false;
+        }
+      }
+    });
   }
 
   async function saveCustomPrefFieldToFirebase(patchFields) {
@@ -6192,10 +6468,7 @@
   }
 
   async function toggleQuizPointsPreference() {
-    const next = !Boolean(state.showQuizPoints);
-    applyQuizPointsPrefUi(next);
-    showToast(next ? 'تم إظهار شريط نقاط المسابقة.' : 'تم إخفاء شريط نقاط المسابقة على جهازك.');
-    await saveCustomPrefFieldToFirebase({ show_quiz_points: next ? '1' : '0' });
+    await openQuizPointsExchangeModal();
   }
 
   function openLevelInfoModal() {
@@ -6289,7 +6562,7 @@
     });
     $('walletRichBtn')?.addEventListener('click', () => {
       closeModal('socialModal');
-      openLeaderboardsModal('rich');
+      openLeaderboardsModal('rich', { standalone: true });
     });
     $('walletStoreBtn')?.addEventListener('click', () => {
       closeModal('socialModal');
@@ -6369,6 +6642,7 @@
       u.nameAnimSpeed || '',
       u.neonColor || '',
       u.coins ?? '',
+      u.quizPoints ?? '',
       u.activityPoints ?? '',
       cf.presence_status || '',
       cf.simple_mode ?? '',
@@ -6490,6 +6764,16 @@
     syncChatComposerLockState();
 
     const isGuestUser = Boolean(u.isGuest);
+    const dropQuizBadge = $('dropQuizPointsBadge');
+    if (dropQuizBadge) {
+      if (isGuestUser) {
+        dropQuizBadge.classList.add('hidden');
+      } else {
+        dropQuizBadge.classList.remove('hidden');
+        dropQuizBadge.classList.add('is-on');
+        dropQuizBadge.textContent = `${Math.max(0, Math.floor(Number(u.quizPoints) || 0))} 🏆`;
+      }
+    }
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
     $('custAccountRegisteredList')?.classList.toggle('hidden', isGuestUser);
     $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
@@ -13651,9 +13935,32 @@
   // ==========================================
   // LEADERBOARDS (الأثرياء / تفاعل الأعضاء / تفاعل الغرف / الكبار / العائلات)
   // ==========================================
-  async function openLeaderboardsModal(tab = 'rich') {
+  const LEADERBOARD_STANDALONE_TITLES = {
+    rich: '<i class="fa-solid fa-gem" style="color:#f59e0b;"></i> الأثرياء',
+    vips: '<i class="fa-solid fa-crown" style="color:#f59e0b;"></i> الكبار',
+    activeMembers: '<i class="fa-solid fa-chart-line" style="color:#f59e0b;"></i> المتفاعلون',
+    activeRooms: '<i class="fa-solid fa-fire" style="color:#f59e0b;"></i> تفاعل الغرف',
+    adminActivity: '<i class="fa-solid fa-user-shield" style="color:#f59e0b;"></i> نشاط المشرفين',
+    quizLeaders: '<i class="fa-solid fa-trophy" style="color:#f59e0b;"></i> نقاط المسابقات',
+    families: '<i class="fa-solid fa-people-roof" style="color:#f59e0b;"></i> العائلات'
+  };
+
+  async function openLeaderboardsModal(tab = 'rich', opts = {}) {
+    const isStandalone = Boolean(opts && opts.standalone);
     state.activeLeaderboardTab = tab;
-    document.querySelectorAll('.lb-tab').forEach((b) => b.classList.toggle('active', b.dataset.lbTab === tab));
+    state.activeLeaderboardStandalone = isStandalone;
+    const titleEl = $('leaderboardsModalTitle') || document.querySelector('#leaderboardsModal .modal-header h3');
+    if (titleEl) {
+      titleEl.innerHTML = isStandalone
+        ? (LEADERBOARD_STANDALONE_TITLES[tab] || '<i class="fa-solid fa-ranking-star" style="color:#f59e0b;"></i> قائمة المتصدرين')
+        : '<i class="fa-solid fa-ranking-star" style="color:#f59e0b;"></i> قائمة المتصدرين';
+    }
+    const tabsNav = $('leaderboardsTabsNav') || document.querySelector('#leaderboardsModal .cust-tabs-nav');
+    if (tabsNav) {
+      tabsNav.classList.toggle('hidden', isStandalone);
+      tabsNav.style.display = isStandalone ? 'none' : '';
+    }
+    document.querySelectorAll('.lb-tab:not(.store-tab)').forEach((b) => b.classList.toggle('active', b.dataset.lbTab === tab));
     $('leaderboardsBody').innerHTML = '<div class="muted">جاري التحميل...</div>';
     openModal('leaderboardsModal');
     try {
@@ -13675,7 +13982,7 @@
         return `
         <div class="admin-list-card">
           <div style="display:flex;align-items:center;gap:10px;">
-            <strong>#${i + 1}</strong>
+            <strong style="min-width:24px;font-weight:900;">${i + 1}.</strong>
             <img src="${escapeHtml(effIcon || DEFAULT_ROOM_SVG)}" class="${effIcon ? 'room-list-custom-icon' : ''}" style="${effIcon ? '' : 'width:32px;height:32px;border-radius:50%;object-fit:cover;'}" loading="lazy" decoding="async" alt="" />
             <div>
               <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)}</strong>
@@ -13700,7 +14007,7 @@
       body.innerHTML = fams.length
         ? fams.map((f, i) => `
             <div class="admin-list-card">
-              <div><strong>#${i + 1} 🏰 ${escapeHtml(f.name)}</strong><div class="muted">${f.members} أعضاء</div></div>
+              <div><strong>${i + 1}. 🏰 ${escapeHtml(f.name)}</strong><div class="muted">${f.members} أعضاء</div></div>
               <div><strong>💰 ${f.totalCoins}</strong> • <span class="muted">🔥 ${f.totalActivity}</span></div>
             </div>
           `).join('')
@@ -13714,7 +14021,7 @@
         ? admins.map((u, i) => `
             <div class="admin-list-card">
               <div style="display:flex;align-items:center;gap:8px;">
-                <strong>#${i + 1}</strong>
+                <strong style="min-width:24px;font-weight:900;">${i + 1}.</strong>
                 ${formatAvatarHTML(u, 'sm')}
                 <div>
                   <div>${formatNameHTML(u)} ${u.online ? '🟢' : ''}</div>
@@ -13737,7 +14044,7 @@
         ? qList.map((u, i) => `
             <div class="admin-list-card">
               <div style="display:flex;align-items:center;gap:8px;">
-                <strong>#${i + 1}</strong>
+                <strong style="min-width:24px;font-weight:900;">${i + 1}.</strong>
                 ${formatAvatarHTML(u, 'sm')}
                 <div>
                   <div>${formatNameHTML(u)} ${u.online ? '🟢' : ''}</div>
@@ -13758,7 +14065,7 @@
     body.innerHTML = (list || []).map((u, i) => `
       <div class="admin-list-card">
         <div style="display:flex;align-items:center;gap:8px;">
-          <strong>#${i + 1}</strong>
+          <strong style="min-width:24px;font-weight:900;">${i + 1}.</strong>
           ${formatAvatarHTML(u, 'sm')}
           <div>
             <div>${formatNameHTML(u)} ${u.online ? '🟢' : ''}</div>
@@ -14400,6 +14707,16 @@
       drawer.style.bottom = '';
       drawer.style.maxHeight = '';
     }
+    $('roomsDrawerQuickSearchBtn')?.remove();
+    const titleEl = $('slideSheetTitle');
+    if (titleEl) titleEl.style.marginInlineEnd = '';
+    const bodyEl = $('slideSheetBody');
+    if (bodyEl) {
+      bodyEl.style.padding = '';
+      bodyEl.style.gap = '';
+    }
+    state.roomsDrawerSearchOpen = false;
+    state.roomsDrawerSearchQuery = '';
     state.activeSlideDrawer = null;
   }
 
@@ -14592,7 +14909,111 @@
     }
   }
 
+  function renderCompactRoomsDrawerList() {
+    const listWrap = $('roomsDrawerList');
+    if (!listWrap) return;
+    const q = String(state.roomsDrawerSearchQuery || '').trim().toLowerCase();
+    const allRooms = Array.isArray(state.rooms) ? state.rooms : [];
+    const filtered = q
+      ? allRooms.filter((r) => String(r.name || '').toLowerCase().includes(q) || String(r.description || '').toLowerCase().includes(q))
+      : allRooms;
+
+    listWrap.innerHTML = filtered.map((r) => {
+      const effIcon = getEffectiveRoomIconUrl(r);
+      const isCurrent = state.currentRoom?.id === r.id;
+      const canManage = canManageSpecificRoom(r);
+      const onlineNum = Math.max(0, Number(r.onlineCount) || 0);
+      return `
+        <div class="admin-list-card compact-room-row${isCurrent ? ' is-current-room' : ''}" role="button" tabindex="0" data-drawer-room-id="${escapeHtml(r.id)}" style="padding:6px 10px;min-height:44px;gap:8px;border-radius:10px;cursor:pointer;flex-wrap:wrap;${isCurrent ? 'border-color:rgba(245,158,11,0.72);background:rgba(245,158,11,0.14);' : ''}">
+          <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1;">
+            <img src="${escapeHtml(effIcon || DEFAULT_ROOM_SVG)}" class="room-list-custom-icon" style="width:36px;height:36px;min-width:36px;border-radius:50%;object-fit:cover;flex-shrink:0;" loading="lazy" decoding="async" alt="" />
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+              <strong style="font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.icon ? `${r.icon} ` : '')}${escapeHtml(r.name)}</strong>
+              ${isCurrent ? '<span style="font-size:10px;font-weight:800;padding:1px 6px;border-radius:999px;background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);flex-shrink:0;">الحالية</span>' : ''}
+            </div>
+          </div>
+          <div class="drawer-room-actions" style="gap:6px;flex-shrink:0;">
+            ${r.hasPassword ? '<i class="fa-solid fa-lock" title="غرفة بكلمة مرور" style="font-size:11.5px;color:#fbbf24;"></i>' : ''}
+            <span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.24);font-size:11.5px;font-weight:800;color:#e2e8f0;white-space:nowrap;" title="المتواجدون في الغرفة">
+              <span>${onlineNum}</span>
+              <span style="width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block;"></span>
+            </span>
+            ${canManage ? `<button type="button" class="edit-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}" title="تعديل إعدادات الغرفة" style="width:28px;height:28px;border-radius:8px;font-size:11px;"><i class="fa-solid fa-pen"></i></button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('') || `<div class="muted" style="text-align:center;padding:14px;">${q ? 'لا توجد غرف مطابقة للبحث.' : 'لا توجد غرف متاحة.'}</div>`;
+
+    listWrap.querySelectorAll('.edit-rm-drawer-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rid = btn.dataset.roomId;
+        const rm = (state.rooms || []).find((r) => r.id === rid);
+        if (!rm) return;
+        closeSlideSheetDrawer();
+        openRoomSettingsModal(rm);
+      });
+    });
+
+    listWrap.querySelectorAll('.compact-room-row[data-drawer-room-id]').forEach((row) => {
+      const activateRow = () => {
+        const rid = row.dataset.drawerRoomId;
+        const rm = (state.rooms || []).find((r) => r.id === rid);
+        if (rm && rm.hasPassword && state.user?.role !== 'site_owner' && !hasPerm('manage_rooms')) {
+          const existingBox = row.querySelector('.inline-room-pass-box');
+          if (existingBox) {
+            existingBox.querySelector('.inline-room-pass-inp')?.focus();
+            return;
+          }
+          const box = document.createElement('div');
+          box.className = 'inline-room-pass-box inline-row';
+          box.style.cssText = 'width:100%;margin-top:6px;display:flex;align-items:center;gap:6px;';
+          box.innerHTML = `
+            <input type="password" class="inline-room-pass-inp" placeholder="أدخل كلمة مرور الغرفة..." style="flex:1;min-width:0;padding:5px 9px;border-radius:8px;font-size:12.5px;" />
+            <button type="button" class="btn-primary btn-xs inline-room-pass-go">دخول</button>
+          `;
+          box.addEventListener('click', (ev) => ev.stopPropagation());
+          row.appendChild(box);
+          const inp = box.querySelector('.inline-room-pass-inp');
+          inp?.focus();
+          const submit = () => {
+            const passVal = String(inp?.value || '');
+            if (!passVal.trim()) {
+              inp?.focus();
+              showToast('أدخل كلمة مرور الغرفة أولاً.', true);
+              return;
+            }
+            joinRoomWithPrompt(rid, passVal);
+          };
+          box.querySelector('.inline-room-pass-go')?.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            submit();
+          });
+          inp?.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              submit();
+            }
+          });
+          return;
+        }
+        closeSlideSheetDrawer();
+        joinRoomWithPrompt(rid);
+      };
+      row.addEventListener('click', activateRow);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          activateRow();
+        }
+      });
+    });
+  }
+
   async function openSlideSheetDrawer(mode, targetArg = null) {
+    const prevMode = state.activeSlideDrawer;
+    const wasOpen = $('slideSheetDrawer')?.classList.contains('open');
     state.activeSlideDrawer = mode;
     state.activeSlidePmTarget = mode === 'pm' ? targetArg : null;
     closeUsersSidePanel();
@@ -14605,69 +15026,82 @@
     drawer.classList.add('open');
     positionPmPopupViewport();
 
+    if (mode !== 'rooms') {
+      $('roomsDrawerQuickSearchBtn')?.remove();
+      if (titleEl) titleEl.style.marginInlineEnd = '';
+      bodyEl.style.padding = '';
+      bodyEl.style.gap = '';
+      state.roomsDrawerSearchOpen = false;
+      state.roomsDrawerSearchQuery = '';
+    }
+
     if (mode === 'rooms') {
-      titleEl.innerHTML = '<i class="fa-solid fa-door-open"></i> قائمة الغرف';
-      bodyEl.innerHTML = state.rooms.map((r) => {
-        const effIcon = getEffectiveRoomIconUrl(r);
-        return `
-        <div class="admin-list-card" data-drawer-room-id="${escapeHtml(r.id)}">
-          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-            <img src="${escapeHtml(effIcon || DEFAULT_ROOM_SVG)}" class="room-list-custom-icon" loading="lazy" decoding="async" alt="" />
-            <div style="min-width:0;">
-              <strong>${escapeHtml(r.icon)} ${escapeHtml(r.name)} ${r.hasPassword ? '🔒' : ''}</strong>
-              <div class="muted">${escapeHtml(r.description || '')}</div>
-              <div class="muted">👥 ${r.onlineCount || 0} متواجد • 🔥 ${r.activity_points || 0} تفاعل</div>
-            </div>
-          </div>
-          <div class="drawer-room-actions">
-            ${canManageSpecificRoom(r) ? `<button type="button" class="edit-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}" title="تعديل إعدادات الغرفة"><i class="fa-solid fa-pen"></i></button>` : ''}
-            <button type="button" class="btn-primary btn-xs join-rm-drawer-btn" data-room-id="${escapeHtml(r.id)}">
-              ${state.currentRoom?.id === r.id ? 'الحالية ✓' : 'دخول'}
-            </button>
-          </div>
-        </div>
-      `;
-      }).join('') || '<div class="muted">لا توجد غرف متاحة.</div>';
+      const keepSearchState = prevMode === 'rooms' && wasOpen;
+      if (!keepSearchState) {
+        state.roomsDrawerSearchOpen = false;
+        state.roomsDrawerSearchQuery = '';
+      }
+      const allRooms = Array.isArray(state.rooms) ? state.rooms : [];
+      const roomOnlineSum = allRooms.reduce((acc, r) => acc + Math.max(0, Number(r?.onlineCount) || 0), 0);
+      const totalOnline = roomOnlineSum || (Array.isArray(state.onlineUsers) ? state.onlineUsers.length : 0);
 
-      bodyEl.querySelectorAll('.edit-rm-drawer-btn').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const rid = btn.dataset.roomId;
-          const rm = (state.rooms || []).find((r) => r.id === rid);
-          if (!rm) return;
-          closeSlideSheetDrawer();
-          openRoomSettingsModal(rm);
-        });
-      });
+      if (titleEl) {
+        titleEl.style.marginInlineEnd = 'auto';
+        titleEl.innerHTML = `
+          <span style="display:inline-flex;align-items:center;gap:7px;">
+            <i class="fa-solid fa-door-open" style="color:#f59e0b;"></i>
+            <span>الغرف</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(34,197,94,0.16);border:1px solid rgba(34,197,94,0.38);color:#4ade80;font-size:11.5px;font-weight:800;" title="إجمالي المتواجدين في الغرف">
+              <span style="width:6px;height:6px;border-radius:50%;background:#22c55e;display:inline-block;"></span>
+              <span>${totalOnline}</span>
+            </span>
+          </span>
+        `;
+      }
 
-      bodyEl.querySelectorAll('.join-rm-drawer-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const rid = btn.dataset.roomId;
-          const rm = state.rooms.find((r) => r.id === rid);
-          if (rm && rm.hasPassword && state.user?.role !== 'site_owner' && !hasPerm('manage_rooms')) {
-            const card = btn.closest('.admin-list-card');
-            if (!card) return;
-            card.querySelector('.inline-room-pass-box')?.remove();
-            const box = document.createElement('div');
-            box.className = 'inline-room-pass-box inline-row';
-            box.style.cssText = 'width:100%;margin-top:8px;';
-            box.innerHTML = `
-              <input type="password" class="inline-room-pass-inp" placeholder="أدخل كلمة مرور الغرفة..." style="flex:1;" />
-              <button type="button" class="btn-primary btn-xs inline-room-pass-go">دخول</button>
-            `;
-            card.style.flexWrap = 'wrap';
-            card.appendChild(box);
-            const inp = box.querySelector('.inline-room-pass-inp');
+      const headEl = drawer.querySelector('.slide-sheet-head');
+      const closeBtn = $('closeSlideSheetBtn');
+      if (headEl && closeBtn) {
+        let searchToggleBtn = $('roomsDrawerQuickSearchBtn');
+        if (!searchToggleBtn) {
+          searchToggleBtn = document.createElement('button');
+          searchToggleBtn.type = 'button';
+          searchToggleBtn.id = 'roomsDrawerQuickSearchBtn';
+          searchToggleBtn.className = 'close-side-btn';
+          searchToggleBtn.title = 'بحث سريع في الغرف';
+          searchToggleBtn.setAttribute('aria-label', 'بحث في الغرف');
+          searchToggleBtn.style.marginInlineEnd = '6px';
+          searchToggleBtn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i>';
+          headEl.insertBefore(searchToggleBtn, closeBtn);
+        }
+        searchToggleBtn.onclick = () => {
+          state.roomsDrawerSearchOpen = !state.roomsDrawerSearchOpen;
+          const wrap = $('roomsDrawerSearchWrap');
+          const inp = $('roomsDrawerSearchInput');
+          if (wrap) wrap.classList.toggle('hidden', !state.roomsDrawerSearchOpen);
+          if (state.roomsDrawerSearchOpen) {
             inp?.focus();
-            const submit = () => joinRoomWithPrompt(rid, inp?.value || '');
-            box.querySelector('.inline-room-pass-go')?.addEventListener('click', submit);
-            inp?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); submit(); } });
-            return;
+          } else {
+            state.roomsDrawerSearchQuery = '';
+            if (inp) inp.value = '';
+            renderCompactRoomsDrawerList();
           }
-          closeSlideSheetDrawer();
-          joinRoomWithPrompt(rid);
-        });
+        };
+      }
+
+      bodyEl.style.padding = '6px 8px';
+      bodyEl.style.gap = '5px';
+      bodyEl.innerHTML = `
+        <div id="roomsDrawerSearchWrap" class="${state.roomsDrawerSearchOpen ? '' : 'hidden'}" style="padding-bottom:4px;flex-shrink:0;">
+          <input type="search" id="roomsDrawerSearchInput" placeholder="ابحث عن غرفة..." autocomplete="off" value="${escapeHtml(state.roomsDrawerSearchQuery || '')}" style="width:100%;padding:6px 10px;border-radius:9px;font-size:12.5px;border:1px solid rgba(148,163,184,0.28);background:rgba(30,41,59,0.75);color:#f8fafc;" />
+        </div>
+        <div id="roomsDrawerList" style="display:flex;flex-direction:column;gap:4px;"></div>
+      `;
+      $('roomsDrawerSearchInput')?.addEventListener('input', (e) => {
+        state.roomsDrawerSearchQuery = String(e.target.value || '');
+        renderCompactRoomsDrawerList();
       });
+      renderCompactRoomsDrawerList();
       return;
     }
 
@@ -15302,6 +15736,9 @@
         }),
         loadRolePermissionsFromFirebase: () => loadRolePermissionsFromFirebase(),
         saveRolePermissionsMatrix: (rp, rc, rml) => saveRolePermissionsMatrixToFirebase(rp, rc, rml),
+        getQuizExchangeRate: () => Math.max(1, Number(state.quizExchangeRate) || 10),
+        loadQuizExchangeRateFromFirebase: () => loadQuizExchangeRateFromFirebase(),
+        saveQuizExchangeRateToFirebase: (rate) => saveQuizExchangeRateToFirebase(rate),
         compressRoomIconFile: (f) => compressRoomIconFile(f),
         uploadAndCompressRoomIcon: (f, rid) => uploadAndCompressRoomIcon(f, rid),
         saveRoomIconToFirebase: (rid, url) => saveRoomIconToFirebase(rid, url),
@@ -15691,7 +16128,7 @@
         },
         onSessionPatch(patch) {
           if (!patch) return;
-          const sigOfUser = (u) => !u ? '' : `${u.key}|${u.name}|${u.role}|${u.avatarUrl}|${u.avatarFrame}|${u.nameplateStyle}|${u.nameColor}|${u.nameStyleMode}|${u.nameBgColor}|${u.nameWings}|${u.nameShine}|${u.nameNeonColor}|${u.coins}|${u.activityPoints}|${Boolean(u.isFrozen)}|${Boolean(u.isStealth || u.isHidden)}`;
+          const sigOfUser = (u) => !u ? '' : `${u.key}|${u.name}|${u.role}|${u.avatarUrl}|${u.avatarFrame}|${u.nameplateStyle}|${u.nameColor}|${u.nameStyleMode}|${u.nameBgColor}|${u.nameWings}|${u.nameShine}|${u.nameNeonColor}|${u.coins}|${u.quizPoints || 0}|${u.activityPoints}|${Boolean(u.isFrozen)}|${Boolean(u.isStealth || u.isHidden)}`;
           const prevSig = sigOfUser(state.user);
           const nextUser = state.user ? { ...state.user, ...patch } : { ...patch };
           const floor = state._diceCoinsFloor;
@@ -15701,6 +16138,15 @@
               state._diceCoinsFloor = null;
             } else {
               nextUser.coins = floor.minCoins;
+            }
+          }
+          const quizFloor = state._quizPointsFloor;
+          if (quizFloor && Date.now() < quizFloor.expiresAt && patch.quizPoints !== undefined) {
+            const srvQPts = Number(nextUser.quizPoints) || 0;
+            if (srvQPts <= quizFloor.maxPoints || srvQPts !== quizFloor.prevPoints) {
+              state._quizPointsFloor = null;
+            } else {
+              nextUser.quizPoints = quizFloor.maxPoints;
             }
           }
           state.user = nextUser;
@@ -16260,6 +16706,7 @@
     attachExternalLinksFilterListener();
     attachEmojiSectionNamesListener();
     attachRolePermissionsListener();
+    attachQuizExchangeRateListener();
     attachUserCustomPermissionsListener();
     attachRoomIconsListener();
     attachClientNotificationsFirestoreListener();
@@ -16351,6 +16798,7 @@
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
     detachRolePermissionsListener();
+    detachQuizExchangeRateListener();
     detachUserCustomPermissionsListener();
     detachRoomIconsListener();
     clearOwnerProfileIntroTimers();
@@ -16665,6 +17113,7 @@
     detachExternalLinksFilterListener();
     detachEmojiSectionNamesListener();
     detachRolePermissionsListener();
+    detachQuizExchangeRateListener();
     detachUserCustomPermissionsListener();
     detachRoomIconsListener();
     detachClientNotificationsFirestoreListener();
@@ -16797,7 +17246,7 @@
                   </button>
                   <button type="button" id="dropToggleQuizPointsBtn" class="drop-item">
                     <span class="drop-item-main"><i class="fa-solid fa-trophy" style="color:#f59e0b;"></i><span>تبديل نقاط المسابقة</span></span>
-                    <span id="dropQuizPointsBadge" class="drop-state-pill is-on">ظاهرة</span>
+                    <span id="dropQuizPointsBadge" class="drop-state-pill is-on">0 🏆</span>
                   </button>
                   <button type="button" id="dropSimpleModeBtn" class="drop-item" role="switch" aria-checked="false">
                     <span class="drop-item-main"><i class="fa-solid fa-bolt" style="color:#10b981;"></i><span>الوضع البسيط</span></span>
@@ -17486,10 +17935,10 @@
       <div id="leaderboardsModal" class="modal-backdrop modal-slideover hidden">
         <div class="modal-card modal-card-md">
           <div class="modal-header">
-            <h3><i class="fa-solid fa-ranking-star" style="color:#f59e0b;"></i> قائمة المتصدرين</h3>
+            <h3 id="leaderboardsModalTitle"><i class="fa-solid fa-ranking-star" style="color:#f59e0b;"></i> قائمة المتصدرين</h3>
             <button type="button" class="modal-close rtl-back-btn" data-close-modal="leaderboardsModal"><i class="fa-solid fa-arrow-right"></i> <span>رجوع</span></button>
           </div>
-          <div class="cust-tabs-nav">
+          <div id="leaderboardsTabsNav" class="cust-tabs-nav">
             <button type="button" class="lb-tab active" data-lb-tab="rich">الأثرياء</button>
             <button type="button" class="lb-tab" data-lb-tab="activeMembers">المتفاعلون</button>
             <button type="button" class="lb-tab" data-lb-tab="activeRooms">تفاعل الغرف</button>
@@ -17957,7 +18406,8 @@
 
     $('dropToggleQuizPointsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      toggleQuizPointsPreference();
+      $('profileDropdown')?.classList.add('hidden');
+      openQuizPointsExchangeModal();
     });
 
     $('dropSimpleModeBtn')?.addEventListener('click', (e) => {
@@ -18037,8 +18487,8 @@
     $('topNotifBtn')?.addEventListener('click', () => openSocialModal('notifications'));
     $('topFriendsBtn')?.addEventListener('click', () => openSocialModal('friends'));
     $('topPmBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm'));
-    $('goldRichBtn')?.addEventListener('click', () => openLeaderboardsModal('rich'));
-    $('goldVipsBtn')?.addEventListener('click', () => openLeaderboardsModal('activeMembers'));
+    $('goldRichBtn')?.addEventListener('click', () => openLeaderboardsModal('rich', { standalone: true }));
+    $('goldVipsBtn')?.addEventListener('click', () => openLeaderboardsModal('vips', { standalone: true }));
 
     // Sidebar & Slide-Over Drawers
     $('toggleUsersDrawerBtn')?.addEventListener('click', () => {
@@ -18119,14 +18569,14 @@
         }
         closeMainDrawer();
         if (action === 'rooms') openRoomsModal();
-        else if (action === 'room_activity') openLeaderboardsModal('activeRooms');
-        else if (action === 'member_activity') openLeaderboardsModal('activeMembers');
+        else if (action === 'room_activity') openLeaderboardsModal('activeRooms', { standalone: true });
+        else if (action === 'member_activity') openLeaderboardsModal('activeMembers', { standalone: true });
         else if (action === 'news') openNewsModal();
         else if (action === 'wall') openSocialModal('wall');
-        else if (action === 'leaderboards') openLeaderboardsModal('rich');
-        else if (action === 'admin_activity') openLeaderboardsModal('adminActivity');
+        else if (action === 'leaderboards') openLeaderboardsModal('rich', { standalone: false });
+        else if (action === 'admin_activity') openLeaderboardsModal('adminActivity', { standalone: true });
         else if (action === 'report') openSocialModal('report');
-        else if (action === 'quiz_points') openLeaderboardsModal('quizLeaders');
+        else if (action === 'quiz_points') openLeaderboardsModal('quizLeaders', { standalone: true });
         else if (action === 'store') openStoreModal('store');
         else if (action === 'download_app') triggerAppInstallPrompt();
         else if (action === 'owner_suite') openAdminPanel('owner_suite');
@@ -19528,6 +19978,7 @@
           attachExternalLinksFilterListener();
           attachEmojiSectionNamesListener();
           attachRolePermissionsListener();
+          attachQuizExchangeRateListener();
           attachUserCustomPermissionsListener();
           attachRoomIconsListener();
           attachClientNotificationsFirestoreListener();
