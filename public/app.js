@@ -5524,11 +5524,12 @@
       return;
     }
     _lastAppliedSettingsSig = nextAppliedSig;
-    const siteTitleName = String(s.site_name || '').trim();
+    const rawSiteTitleName = String(s.site_name || '').trim();
+    const siteTitleName = (!rawSiteTitleName || rawSiteTitleName === 'شات الغرف المباشر') ? '' : rawSiteTitleName;
     document.title = siteTitleName
       ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
       : 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مجانية';
-    if ($('authSiteName')) $('authSiteName').textContent = s.site_name || 'شات الغرف المباشر';
+    if ($('authSiteName')) $('authSiteName').textContent = siteTitleName || 'شات العرب الاصيل';
     if ($('authSiteDesc')) {
       const rawSiteDesc = String(s.site_description || '').trim();
       const cleanSiteDesc = (!rawSiteDesc || rawSiteDesc === 'دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية')
@@ -5541,7 +5542,7 @@
       $('authWelcomeMsg').textContent = wMsg;
       $('authWelcomeMsg').classList.toggle('hidden', !wMsg);
     }
-    if ($('drawerSiteTitle')) $('drawerSiteTitle').textContent = s.site_name || 'القائمة الرئيسية';
+    if ($('drawerSiteTitle')) $('drawerSiteTitle').textContent = siteTitleName || 'شات العرب الاصيل';
     const siteLogoBust = getSettingsMediaBustToken(s);
     const authLogoEl = $('authSiteLogo');
     if (authLogoEl) {
@@ -6940,7 +6941,7 @@
       }
     }
 
-    const baseTopic = r.welcome_message || r.description || s.welcome_message || s.marquee_text || 'أهلاً بكم في شات الغرف المباشر!';
+    const baseTopic = r.welcome_message || r.description || s.welcome_message || s.marquee_text || 'أهلاً بكم في شات العرب الاصيل!';
     const topicTxt = r.is_frozen ? `❄️ الغرفة مجمدة حالياً (للقراءة فقط) • ${baseTopic}` : baseTopic;
     if ($('topicBannerText')) $('topicBannerText').textContent = topicTxt;
 
@@ -18209,7 +18210,7 @@
       stage.innerHTML = `
         ${roleBadgeHTML(u.role, true)}
         ${formatNameHTML(previewUser, { surface: 'dark' })}
-        <span class="cfp-preview-msg-sample" style="color:${escapeHtml(msgCol)};font-family:${msgFontCss};font-weight:${mWi.weight};font-style:${mWi.style};font-size:14.5px;${msgGlowCss}${msgBgCss}">مرحباً بكم في شات العرب الأصيل!</span>
+        <span class="cfp-preview-msg-sample" style="color:${escapeHtml(msgCol)};font-family:${msgFontCss};font-weight:${mWi.weight};font-style:${mWi.style};font-size:14.5px;${msgGlowCss}${msgBgCss}">مرحباً بكم في شات العرب الاصيل!</span>
       `;
     }
   }

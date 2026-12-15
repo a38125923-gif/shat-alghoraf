@@ -919,7 +919,7 @@
       }
       const standaloneTitleEl = $('standaloneAdminTitle');
       if (standaloneTitleEl) {
-        standaloneTitleEl.textContent = 'لوحة التحكم والقيادة الشاملة — شات الاصيل';
+        standaloneTitleEl.textContent = 'لوحة التحكم والقيادة الشاملة — شات العرب الاصيل';
       }
     }
 
@@ -3310,7 +3310,7 @@
           const fw = (fst === 'Bold' || fst === 'BoldItalic') ? '800' : '500';
           const fi = (fst === 'Italic' || fst === 'BoldItalic') ? 'italic' : 'normal';
           mPv.style.cssText = `margin-top:4px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,0.78);border:1px solid rgba(148,163,184,0.28);font-family:'${ff}','Cairo',sans-serif;font-size:${fs}px;font-weight:${fw};font-style:${fi};color:${col};`;
-          mPv.textContent = 'أهلاً بالجميع في شات العرب الأصيل! هذه معاينة لرسائل الأعضاء داخل الغرف.';
+          mPv.textContent = 'أهلاً بالجميع في شات العرب الاصيل! هذه معاينة لرسائل الأعضاء داخل الغرف.';
         }
         const ePv = $('rtEmojiSizePreview');
         if (ePv) {
@@ -3541,7 +3541,7 @@
               <div class="news-composer">
                 <strong>🎨 هوية الموقع والمظهر الكلاسيكي الافتراضي</strong>
                 <div class="form-grid-2">
-                  <div><label>اسم الموقع</label><input type="text" id="cmsSiteName" value="${escapeHtml(s.site_name || '')}" /></div>
+                  <div><label>اسم الموقع</label><input type="text" id="cmsSiteName" value="${escapeHtml((s.site_name && s.site_name !== 'شات الغرف المباشر') ? s.site_name : 'شات العرب الاصيل')}" /></div>
                   <div><label>وصف الموقع</label><input type="text" id="cmsSiteDesc" value="${escapeHtml(s.site_description || '')}" /></div>
                   <div><label>لون الشريط العلوي</label><input type="color" id="cmsTopColor" value="${escapeHtml(s.top_bar_color || '#0f2342')}" /></div>
                   <div><label>لون الشريط السفلي</label><input type="color" id="cmsBotColor" value="${escapeHtml(s.bottom_bar_color || '#0f2342')}" /></div>
@@ -4329,7 +4329,7 @@
             return showToast('رابط شعار الموقع يجب أن يبدأ بـ https:// أو يكون رابطاً محلياً.', true);
           }
           const cmsBody = {
-            site_name: $('cmsSiteName').value,
+            site_name: ($('cmsSiteName').value || '').trim() || 'شات العرب الاصيل',
             site_description: $('cmsSiteDesc').value,
             site_logo: logoUrl,
             welcome_message: ($('cmsWelcomeMsg')?.value || '').trim(),
@@ -6544,7 +6544,7 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span style="font-size:20px;">👑</span>
             <div>
-              <h2 id="standaloneAdminTitle" style="margin:0;font-size:17px;color:#fef3c7;">لوحة التحكم والقيادة الشاملة — شات الاصيل</h2>
+              <h2 id="standaloneAdminTitle" style="margin:0;font-size:17px;color:#fef3c7;">لوحة التحكم والقيادة الشاملة — شات العرب الاصيل</h2>
               <div class="muted" style="font-size:12px;">${ctx.escapeHtml(ctx.state.user?.name || ctx.state.user?.displayName || 'المالك')} • ${ctx.escapeHtml(ctx.state.user?.email || '')}</div>
             </div>
           </div>

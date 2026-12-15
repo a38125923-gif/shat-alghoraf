@@ -2585,6 +2585,10 @@ async function init(eventHooks = {}) {
       if (d.id === 'site') {
         hasSiteSettingsDoc = true;
         store.siteSettings = { ...DEFAULT_SITE_SETTINGS, ...d.data, id: 1 };
+        const loadedSiteName = String(store.siteSettings.site_name || '').trim();
+        if (!loadedSiteName || loadedSiteName === 'شات الغرف المباشر') {
+          store.siteSettings.site_name = 'شات العرب الاصيل';
+        }
         if (!d.data?.welcome_bot_name_unified_v1) {
           const curBotName = String(store.siteSettings.welcome_bot_name || '').trim();
           if (!curBotName || curBotName === 'مساعد الأصيل' || curBotName === 'مساعد الأصيل الذكي' || curBotName === 'المساعد الذكي') {
@@ -3691,11 +3695,20 @@ function getPublicSiteSettingsForFirestore(s = store.siteSettings) {
 }
 
 function getSiteSettings() {
-  return { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings };
+  const merged = { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings };
+  const cleanName = String(merged.site_name || '').trim();
+  if (!cleanName || cleanName === 'شات الغرف المباشر') {
+    merged.site_name = 'شات العرب الاصيل';
+  }
+  return merged;
 }
 
 function getPublicSiteSettings(sOverride = null) {
   const s = sOverride ? { ...DEFAULT_SITE_SETTINGS, ...sOverride } : getSiteSettings();
+  const cleanName = String(s.site_name || '').trim();
+  if (!cleanName || cleanName === 'شات الغرف المباشر') {
+    s.site_name = 'شات العرب الاصيل';
+  }
   const hasEnvKey = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
   const hasKey = Boolean(hasEnvKey || String(s.welcome_bot_gemini_key || '').trim());
   return {
@@ -3710,7 +3723,12 @@ function updateSiteSettings(patch = {}) {
   const cur = getSiteSettings();
   const next = {
     id: 1,
-    site_name: patch.site_name !== undefined ? sanitizePlainText(patch.site_name, 60) || cur.site_name : cur.site_name,
+    site_name: (() => {
+      if (patch.site_name === undefined) return cur.site_name || 'شات العرب الاصيل';
+      const clean = sanitizePlainText(patch.site_name, 60);
+      if (!clean || clean === 'شات الغرف المباشر') return cur.site_name || 'شات العرب الاصيل';
+      return clean;
+    })(),
     site_description:
       patch.site_description !== undefined ? sanitizePlainText(patch.site_description, 180) : cur.site_description,
     site_logo: patch.site_logo !== undefined ? sanitizeSafeUrl(patch.site_logo, { maxLen: 500 }) : cur.site_logo,
