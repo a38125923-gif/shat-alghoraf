@@ -485,13 +485,17 @@ if (typeof compressFn === 'function') {
 }
 
 // SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
+const CANONICAL_SITE_URL = 'https://shat-alarab-alasil.onrender.com/';
+
 app.get('/sitemap.xml', (_req, res) => {
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   return res.sendFile(path.join(__dirname, 'public', 'sitemap.xml'));
 });
 
 app.get('/robots.txt', (_req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   return res.sendFile(path.join(__dirname, 'public', 'robots.txt'));
 });
 
@@ -512,19 +516,19 @@ try {
   baseManifestTemplate = null;
 }
 
-app.get('/manifest.json', (_req, res) => {
+app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
   const base =
     baseManifestTemplate && typeof baseManifestTemplate === 'object'
       ? { ...baseManifestTemplate }
       : {
-          id: '/',
+          id: CANONICAL_SITE_URL,
           name: 'شات العرب الاصيل',
           short_name: 'شات العرب الاصيل',
           description: 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مباشرة بجودة عالية.',
-          start_url: '/',
-          scope: '/',
+          start_url: CANONICAL_SITE_URL,
+          scope: CANONICAL_SITE_URL,
           display: 'standalone',
           orientation: 'portrait-primary',
           dir: 'rtl',
@@ -533,6 +537,9 @@ app.get('/manifest.json', (_req, res) => {
           background_color: '#C89216',
           prefer_related_applications: false
         };
+  base.id = CANONICAL_SITE_URL;
+  base.start_url = CANONICAL_SITE_URL;
+  base.scope = CANONICAL_SITE_URL;
   base.icons = [
     { src: '/api/app-icon.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: '/api/app-icon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -595,6 +602,7 @@ function renderVersionedHtmlFile(absPath) {
 }
 
 const CACHED_INDEX_HTML = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html'));
+const INDEX_HTML_ETAG = `"idx-${BUILD_ASSET_VERSION}"`;
 const CACHED_ADMIN_HTML = renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'));
 
 function setNoCacheHeaders(res) {
@@ -605,9 +613,14 @@ function setNoCacheHeaders(res) {
 
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '6mb' }));
-app.get(['/', '/index.html'], (_req, res) => {
-  setNoCacheHeaders(res);
+app.get(['/', '/index.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.setHeader('ETag', INDEX_HTML_ETAG);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+  if (ifNoneMatch && (ifNoneMatch === INDEX_HTML_ETAG || ifNoneMatch === `W/${INDEX_HTML_ETAG}`)) {
+    return res.status(304).end();
+  }
   return res.status(200).send(CACHED_INDEX_HTML);
 });
 
@@ -874,7 +887,8 @@ app.use('/api', (req, _res, next) => {
   if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
     return next();
   }
-  return waitForDbReady()
+  const waitMs = (req.path === '/settings/public' || req.path === '/ban-status') ? 1200 : 8000;
+  return waitForDbReady(waitMs)
     .then(() => next())
     .catch(() => next());
 });
