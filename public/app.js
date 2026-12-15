@@ -5526,7 +5526,7 @@
     _lastAppliedSettingsSig = nextAppliedSig;
     const rawSiteTitleName = String(s.site_name || '').trim();
     const siteTitleName = (!rawSiteTitleName || rawSiteTitleName === 'شات الغرف المباشر') ? '' : rawSiteTitleName;
-    document.title = siteTitleName
+    document.title = siteTitleName && siteTitleName !== 'شات العرب الاصيل'
       ? (siteTitleName.includes('شات العرب الاصيل') ? siteTitleName : `شات العرب الاصيل | ${siteTitleName}`)
       : 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مجانية';
     if ($('authSiteName')) $('authSiteName').textContent = siteTitleName || 'شات العرب الاصيل';

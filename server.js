@@ -523,12 +523,12 @@ app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
     baseManifestTemplate && typeof baseManifestTemplate === 'object'
       ? { ...baseManifestTemplate }
       : {
-          id: CANONICAL_SITE_URL,
+          id: '/',
           name: 'شات العرب الاصيل',
           short_name: 'شات العرب الاصيل',
           description: 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مباشرة بجودة عالية.',
-          start_url: CANONICAL_SITE_URL,
-          scope: CANONICAL_SITE_URL,
+          start_url: '/',
+          scope: '/',
           display: 'standalone',
           orientation: 'portrait-primary',
           dir: 'rtl',
@@ -537,14 +537,14 @@ app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
           background_color: '#C89216',
           prefer_related_applications: false
         };
-  base.id = CANONICAL_SITE_URL;
-  base.start_url = CANONICAL_SITE_URL;
-  base.scope = CANONICAL_SITE_URL;
+  base.id = '/';
+  base.start_url = '/';
+  base.scope = '/';
   base.icons = [
-    { src: '/api/app-icon.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: '/api/app-icon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: '/api/app-icon.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-    { src: '/api/app-icon.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
   ];
   return res.status(200).send(JSON.stringify(base, null, 2));
 });
@@ -614,7 +614,7 @@ function setNoCacheHeaders(res) {
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '6mb' }));
 app.get(['/', '/index.html'], (req, res) => {
-  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   res.setHeader('ETag', INDEX_HTML_ETAG);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
@@ -3284,9 +3284,16 @@ app.get('/api/emojis', (_req, res) => {
   res.json({ emojis: db.getAllCustomEmojis() });
 });
 
+function isOfficialGoogleCrawler(req) {
+  const ua = String(req.headers?.['user-agent'] || '');
+  return /(?:Googlebot|Google-InspectionTool|GoogleOther|AdsBot-Google|APIs-Google|Mediapartners-Google)/i.test(ua);
+}
+
 app.get('/api/settings/public', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  const deviceBan = isOfficialGoogleCrawler(req)
+    ? null
+    : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   const webApiKey = String(
     process.env.FIREBASE_WEB_API_KEY ||
       process.env.FIREBASE_API_KEY ||
@@ -3322,7 +3329,9 @@ app.get('/api/settings/public', (req, res) => {
 
 app.get('/api/ban-status', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const ban = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  const ban = isOfficialGoogleCrawler(req)
+    ? null
+    : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   if (!ban) return res.json({ banned: false });
   return res.json({
     banned: true,

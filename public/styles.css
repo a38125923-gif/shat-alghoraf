@@ -15204,6 +15204,19 @@ body.simple-lite-mode .dice-3d-cube {
 /* ==========================================================================
    AUTH VIEW SCROLL, 150x150 LOGO & SEO INTRO ARTICLE CARD
    ========================================================================== */
+html:has(#authView:not(.hidden)),
+body:has(#authView:not(.hidden)) {
+  height: auto;
+  min-height: 100dvh;
+  overflow-y: auto;
+}
+
+body:has(#authView:not(.hidden)) .auth-view {
+  height: auto !important;
+  min-height: 100dvh;
+  overflow-y: visible !important;
+}
+
 .auth-view {
   overflow-y: auto !important;
   -webkit-overflow-scrolling: touch;
