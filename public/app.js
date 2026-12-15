@@ -1812,6 +1812,12 @@
 
   function showOwnerModAlert(payload) {
     if (!payload || !isExclusiveOwnerObj(state.user)) return;
+    const alertTsMs = parseAlertTimestampMs(payload.at ?? payload.ts ?? payload.created_at_ms ?? payload.created_at);
+    const alertDedupeId = payload.id
+      ? `owner_alert:${String(payload.id)}`
+      : (alertTsMs > 0 ? `owner_alert:${alertTsMs}:${String(payload.title || '').slice(0, 20)}` : '');
+    if (alertTsMs > 0 && alertTsMs < sessionStartTime - SESSION_ALERT_GRACE_MS) return;
+    if (alertDedupeId && !shouldShowLiveGlobalAlert({ id: alertDedupeId, timestampMs: alertTsMs })) return;
     playNotificationChime('mention');
     let banner = $('ownerModAlertBanner');
     if (!banner) {
@@ -3889,6 +3895,57 @@
     return String(raw || '').replace(/[^a-zA-Z0-9:_-]/g, '_');
   }
 
+  const SESSION_ALERT_GRACE_MS = 10000;
+  let sessionStartTime = Date.now();
+  const displayedIds = new Set();
+
+  function resetSessionAlertGuard() {
+    sessionStartTime = Date.now();
+  }
+
+  function parseAlertTimestampMs(raw) {
+    if (raw === undefined || raw === null || raw === '') return 0;
+    if (typeof raw === 'number') {
+      return Number.isFinite(raw) && raw > 0 ? (raw < 1e12 ? raw * 1000 : raw) : 0;
+    }
+    if (typeof raw === 'object') {
+      if (typeof raw.toMillis === 'function') {
+        const ms = Number(raw.toMillis());
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      if (Number.isFinite(Number(raw.seconds))) {
+        return Number(raw.seconds) * 1000 + Math.floor(Number(raw.nanoseconds || 0) / 1e6);
+      }
+    }
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num < 1e12 ? num * 1000 : num;
+    const parsed = Date.parse(String(raw));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function recordDisplayedGlobalAlertId(idStr) {
+    const cleanId = String(idStr || '').trim();
+    if (!cleanId) return false;
+    if (displayedIds.has(cleanId)) return false;
+    if (displayedIds.size >= 20) {
+      const oldest = displayedIds.values().next().value;
+      if (oldest !== undefined) displayedIds.delete(oldest);
+    }
+    displayedIds.add(cleanId);
+    return true;
+  }
+
+  function shouldShowLiveGlobalAlert({ id, timestampMs } = {}) {
+    const cleanId = String(id || '').trim();
+    if (cleanId && displayedIds.has(cleanId)) return false;
+    const ts = parseAlertTimestampMs(timestampMs);
+    if (ts > 0 && ts < sessionStartTime - SESSION_ALERT_GRACE_MS) {
+      return false;
+    }
+    if (cleanId) recordDisplayedGlobalAlertId(cleanId);
+    return true;
+  }
+
   const seenClientNotifIds = new Set();
   const seenRankPromoEventIds = new Set();
   const sentProfileLikeNotifKeys = new Set();
@@ -3898,7 +3955,19 @@
   function deliverRealtimeNotificationToUi(notif, opts = {}) {
     if (!notif || notif.category === 'news') return false;
     const idStr = notif.id != null ? String(notif.id) : '';
+    const tsMs = parseAlertTimestampMs(notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
+    const alertDedupeId = idStr
+      ? `notif:${idStr}`
+      : `notif_anon:${tsMs || ''}:${String(notif.category || '')}:${String(notif.body || notif.title || '').slice(0, 24)}`;
+    if (tsMs > 0 && tsMs < sessionStartTime - SESSION_ALERT_GRACE_MS) {
+      if (idStr) seenClientNotifIds.add(idStr);
+      return false;
+    }
     if (idStr && seenClientNotifIds.has(idStr)) return false;
+    if (!shouldShowLiveGlobalAlert({ id: alertDedupeId, timestampMs: tsMs })) {
+      if (idStr) seenClientNotifIds.add(idStr);
+      return false;
+    }
     if (idStr) seenClientNotifIds.add(idStr);
     playNotificationChime('notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
     const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
@@ -3934,12 +4003,12 @@
       const myKey = String(state.user.key);
       const q = query(collection(sdk.db, 'notifications'), where('target_key', '==', myKey));
       if (!state.token || clientNotifFirestoreUnsub) return;
-      let initialSnapshotLoaded = false;
+      let isInitialSnapshot = true;
       clientNotifFirestoreUnsub = onSnapshot(q, (snap) => {
         if (!state.token || !state.user?.key) return;
         const changes = snap.docChanges();
-        if (!initialSnapshotLoaded) {
-          initialSnapshotLoaded = true;
+        if (isInitialSnapshot) {
+          isInitialSnapshot = false;
           const bootList = [];
           snap.forEach((d) => {
             const data = d.data() || {};
@@ -3966,6 +4035,16 @@
           const data = ch.doc.data() || {};
           if (data.category === 'news' || data.category === 'pm') continue;
           const nid = data.id != null ? data.id : (Number(ch.doc.id) || ch.doc.id);
+          const nidStr = String(nid);
+          const tsMs = parseAlertTimestampMs(data.created_at_ms ?? data.createdAt ?? data.at ?? data.ts ?? data.created_at);
+          if (tsMs > 0 && tsMs < sessionStartTime - SESSION_ALERT_GRACE_MS) {
+            seenClientNotifIds.add(nidStr);
+            const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
+            if (!cur.some((x) => String(x?.id || '') === nidStr)) {
+              state.social.notifications = [{ id: nid, ...data }, ...cur].slice(0, 50);
+            }
+            continue;
+          }
           const notifObj = { id: nid, ...data };
           deliverRealtimeNotificationToUi(notifObj, { showToastAlert: true });
         }
@@ -3992,20 +4071,25 @@
       const { doc, onSnapshot } = sdk.mods.fsMod;
       const ref = doc(sdk.db, 'site_settings', 'latest_rank_promotion');
       if (!state.token || rankPromoBroadcastUnsub) return;
-      let initialPromoReady = false;
+      let isInitialSnapshot = true;
       rankPromoBroadcastUnsub = onSnapshot(ref, (snap) => {
         if (!state.token || !snap.exists()) {
-          initialPromoReady = true;
+          isInitialSnapshot = false;
           return;
         }
         const data = snap.data() || {};
         const evId = String(data.eventId || '').trim();
-        if (!initialPromoReady) {
-          initialPromoReady = true;
+        if (isInitialSnapshot) {
+          isInitialSnapshot = false;
           if (evId) seenRankPromoEventIds.add(evId);
           return;
         }
         if (!evId || seenRankPromoEventIds.has(evId)) return;
+        const tsMs = parseAlertTimestampMs(data.at ?? data.ts ?? data.created_at_ms ?? data.created_at);
+        if (!shouldShowLiveGlobalAlert({ id: `rank_promo:${evId}`, timestampMs: tsMs })) {
+          seenRankPromoEventIds.add(evId);
+          return;
+        }
         seenRankPromoEventIds.add(evId);
         const curRoomId = String(state.currentRoom?.id || '').trim();
         const roomMessages = data.roomMessages && typeof data.roomMessages === 'object' ? data.roomMessages : {};
@@ -4519,20 +4603,25 @@
       const { doc, onSnapshot } = sdk.mods.fsMod;
       const ref = doc(sdk.db, 'site_settings', 'latest_ruby_gift_broadcast');
       if (!state.token || rubyGiftBroadcastUnsub) return;
-      let initialRubyReady = false;
+      let isInitialSnapshot = true;
       rubyGiftBroadcastUnsub = onSnapshot(ref, (snap) => {
         if (!state.token || !snap.exists()) {
-          initialRubyReady = true;
+          isInitialSnapshot = false;
           return;
         }
         const data = snap.data() || {};
         const evId = String(data.eventId || '').trim();
-        if (!initialRubyReady) {
-          initialRubyReady = true;
+        if (isInitialSnapshot) {
+          isInitialSnapshot = false;
           if (evId) seenRubyGiftEventIds.add(evId);
           return;
         }
         if (!evId || seenRubyGiftEventIds.has(evId)) return;
+        const tsMs = parseAlertTimestampMs(data.at ?? data.ts ?? data.created_at_ms ?? data.created_at);
+        if (!shouldShowLiveGlobalAlert({ id: `ruby_gift:${evId}`, timestampMs: tsMs })) {
+          seenRubyGiftEventIds.add(evId);
+          return;
+        }
         seenRubyGiftEventIds.add(evId);
         const curRoomId = String(state.currentRoom?.id || '').trim();
         const targetRoomId = String(data.roomId || '').trim();
@@ -5495,7 +5584,8 @@
     }
 
     const lastBc = s.last_global_broadcast;
-    if (lastBc && lastBc.content && Number(lastBc.ts) > 0) {
+    const lastBcTs = lastBc ? parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) : 0;
+    if (lastBc && lastBc.content && lastBcTs > 0 && lastBcTs >= sessionStartTime - SESSION_ALERT_GRACE_MS) {
       showGlobalBroadcastPopup(lastBc);
     }
 
@@ -5643,18 +5733,22 @@
   function showGlobalBroadcastPopup(payload) {
     if (!state.token || !state.user) return;
     if (!payload || !payload.content) return;
-    const bcTs = Number(payload.ts || 0);
+    const bcTs = parseAlertTimestampMs(payload.ts ?? payload.at ?? payload.created_at_ms ?? payload.created_at);
     const bcId = String(payload.id || (bcTs > 0 ? String(bcTs) : `bc_${String(payload.content).slice(0, 24)}`));
     if (!bcId) return;
 
     // Never show past broadcasts to visitors/users who enter the site after the broadcast was sent
-    if (bcTs > 0 && bcTs < PAGE_BOOT_TS - 12000) {
+    if (bcTs > 0 && bcTs < sessionStartTime - SESSION_ALERT_GRACE_MS) {
       markBroadcastSeen(bcId);
       return;
     }
 
     // Never repeat a broadcast already dismissed in localStorage or already shown in this session
     if (getSeenBroadcastIds().includes(bcId) || sessionShownBroadcastIds.has(bcId)) {
+      return;
+    }
+    if (!shouldShowLiveGlobalAlert({ id: `global_bc:${bcId}`, timestampMs: bcTs })) {
+      markBroadcastSeen(bcId);
       return;
     }
     sessionShownBroadcastIds.add(bcId);
@@ -15401,7 +15495,13 @@
     const isAdminNotice = Boolean(m.is_admin_notice || m.broadcast_style) && !isQuizBotMsg && !isWelcomeBotMsg;
     const isSystemSender = String(m.sender_key || '').startsWith('system:');
 
+    const msgAlertTsMs = parseAlertTimestampMs(m.created_at_ms ?? m.created_at);
+    const isStaleAlertEffect = msgAlertTsMs > 0 && msgAlertTsMs < sessionStartTime - SESSION_ALERT_GRACE_MS;
+    const alertFxId = cid ? `msg_fx:${cid}` : (m.id != null ? `msg_fx:${String(m.id)}` : '');
+
     if (cid.startsWith('rank_promo:') || cid.startsWith('ruby_gift:')) {
+      if (isStaleAlertEffect) return;
+      if (alertFxId && !shouldShowLiveGlobalAlert({ id: alertFxId, timestampMs: msgAlertTsMs })) return;
       playNotificationChime('gift', { dedupKey: cid.split(':').slice(0, 2).join(':') });
       return;
     }
@@ -15447,6 +15547,8 @@
     }
 
     if (m.is_gift) {
+      if (isStaleAlertEffect) return;
+      if (alertFxId && !shouldShowLiveGlobalAlert({ id: alertFxId, timestampMs: msgAlertTsMs })) return;
       showGiftCelebration({
         from_name: m.sender_name,
         to_name: m.mentioned_name || '',
@@ -16112,6 +16214,7 @@
   }
 
   function enterApp(user, token, opts = {}) {
+    resetSessionAlertGuard();
     hideBanBlockedScreen();
     updateMutedStateUI(null);
     window.AsilRealtime?.stop({ keepServerPresence: true });
@@ -16226,6 +16329,8 @@
     seenRankPromoEventIds.clear();
     seenRubyGiftEventIds.clear();
     sentProfileLikeNotifKeys.clear();
+    displayedIds.clear();
+    resetSessionAlertGuard();
     _telemetryCapturedForKey = '';
     _ownerTelemetryCache = { ts: 0, telDocs: [], suiteData: null };
     state.pmDraftByPartner = {};
