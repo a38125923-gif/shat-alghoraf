@@ -6069,6 +6069,7 @@ app.put('/api/admin/users/:id', requirePanelAccess, async (req, res) => {
     if (!chk.ok) return res.status(400).json({ error: `صورة الغلاف: ${chk.error}` });
   }
 
+  const prevRole = target.role;
   const passwordHash = password && String(password).length >= 5 ? await bcrypt.hash(String(password), 10) : null;
   const result = db.adminUpdateUserAccount(target.id, {
     displayName,
@@ -6110,6 +6111,23 @@ app.put('/api/admin/users/:id', requirePanelAccess, async (req, res) => {
   const refreshedTarget = db.findUserById(target.id) || result.user;
   db.syncUserStateDoc(refreshedTarget);
   syncUserPresence(target.id);
+  if (role && role !== prevRole) {
+    const newRank = db.getRankByKey(role);
+    const targetKeyStr = `user:${target.id}`;
+    const onlineTarget = onlinePresenceMap.get(targetKeyStr);
+    const noticeRoomId = String(req.body?.roomId || onlineTarget?.roomId || 'general').trim() || 'general';
+    emitRoomNoticeMessage(
+      noticeRoomId,
+      `🎖️ تم ترقية/تعديل رتبة "${db.getEffectiveName(refreshedTarget)}" إلى (${newRank.icon} ${newRank.label}) بواسطة ${req.authUser.name}.`
+    );
+    const promoNotif = db.addNotification({
+      targetKey: targetKeyStr,
+      title: '🌟 ترقية رتبة جديدة',
+      body: `🌟 مبروك! تم ترقية رتبتك إلى ${newRank.label}`,
+      category: 'rank_promotion'
+    });
+    if (promoNotif) emitNotificationToUser(null, targetKeyStr, promoNotif);
+  }
   await db.flushWrites();
   emitAdminSyncEvent('user_updated', { userId: target.id });
   return res.json({ user: mapUserRow(refreshedTarget) });
@@ -7473,14 +7491,94 @@ function enforceConciseArabicWords(rawText, maxWords = 30) {
   return `${slicedWords.replace(/[،,؛:.\-ـ]+$/g, '').trim()}...`;
 }
 
-function buildUniversalBotPrompts({ question, userName, roomName, speakerName, mainBotName, isVirtual }) {
+const SMART_BOT_MAX_ROOMS_MEMORY = 50;
+const SMART_BOT_MAX_TURNS_PER_ROOM = 4;
+const smartBotRoomMemory = new Map();
+
+function resolveSafeUserTimeContext(rawTimeZone) {
+  let timeZone = 'UTC';
+  const candidate = String(rawTimeZone || '').trim().slice(0, 64);
+  if (candidate) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());
+      timeZone = candidate;
+    } catch {
+      timeZone = 'UTC';
+    }
+  }
+  const now = new Date();
+  let localDateAr = '';
+  let localTimeAr = '';
+  let localIsoLike = '';
+  try {
+    localDateAr = new Intl.DateTimeFormat('ar-EG', {
+      timeZone,
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    }).format(now);
+    localTimeAr = new Intl.DateTimeFormat('ar-EG', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    }).format(now);
+    localIsoLike = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(now);
+  } catch {
+    timeZone = 'UTC';
+    localDateAr = now.toUTCString();
+    localTimeAr = `${now.toISOString().slice(11, 16)} UTC`;
+    localIsoLike = now.toISOString().slice(0, 16).replace('T', ' ');
+  }
+  return { timeZone, localDateAr, localTimeAr, localIsoLike };
+}
+
+function getSmartBotRoomHistory(roomId) {
+  const rid = String(roomId || '').trim();
+  if (!rid || !smartBotRoomMemory.has(rid)) return [];
+  const turns = smartBotRoomMemory.get(rid);
+  smartBotRoomMemory.delete(rid);
+  smartBotRoomMemory.set(rid, turns);
+  return Array.isArray(turns) ? turns.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
+}
+
+function pushSmartBotRoomMemory(roomId, userName, questionText, botReplyText) {
+  const rid = String(roomId || '').trim();
+  const q = String(questionText || '').trim().slice(0, 300);
+  const a = String(botReplyText || '').trim().slice(0, 350);
+  if (!rid || !q || !a) return;
+  const prev = smartBotRoomMemory.get(rid) || [];
+  const next = [...prev, { userName: String(userName || 'عضو').slice(0, 40), q, a }].slice(-SMART_BOT_MAX_TURNS_PER_ROOM);
+  if (smartBotRoomMemory.has(rid)) smartBotRoomMemory.delete(rid);
+  smartBotRoomMemory.set(rid, next);
+  while (smartBotRoomMemory.size > SMART_BOT_MAX_ROOMS_MEMORY) {
+    const oldestKey = smartBotRoomMemory.keys().next().value;
+    if (oldestKey === undefined) break;
+    smartBotRoomMemory.delete(oldestKey);
+  }
+}
+
+function buildUniversalBotPrompts({ question, userName, roomName, speakerName, mainBotName, isVirtual, userTimeZone = 'UTC', roomHistory = [] }) {
   const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
+  const timeCtx = resolveSafeUserTimeContext(userTimeZone);
   const persona = isVirtual
     ? `أنت عضو عربي ودود وخفيف الظل اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
     : `أنت "${speakerName}"، مساعد دردشة عربي ذكي وودود في غرفة "${roomName}".`;
-  const sysPrompt = `${persona} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات (مثل كيفك وهلا) والنكت والأسئلة المفتوحة في أي مجال. التزم بصرامة تامة بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 30 كلمة نهائياً. لا تكتب مقالات ولا قوائم ولا رموز ماركداون ولا تعتذر.`;
+  const timeDirective = `الوقت والتاريخ الحاليان حسب جهاز السائل (${timeCtx.timeZone}): ${timeCtx.localDateAr}، الساعة ${timeCtx.localTimeAr} (${timeCtx.localIsoLike}). اعتمد هذه المنطقة الزمنية (${timeCtx.timeZone}) حصراً عند حساب الساعة أو التاريخ أو مواعيد المباريات والأحداث للسائل.`;
+  const searchDirective = 'استخدم البحث الحي في Google لجلب مواعيد المباريات الحقيقية ونتائجها وآخر الأخبار اللحظية وأي معلومة عامة أو حديثة بدقة.';
+  const sysPrompt = `${persona} ${timeDirective} ${searchDirective} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات والنكت والأسئلة المفتوحة والمتابعة المرتبطة بالأسئلة السابقة. التزم بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 45 كلمة نهائياً. لا تكتب مقالات ولا قوائم طويلة ولا رموز ماركداون ولا تعتذر.`;
   const userPrompt = (cleanQuestion || String(question || '').trim()).slice(0, 500);
-  return { cleanQuestion, sysPrompt, userPrompt };
+  const safeHistory = Array.isArray(roomHistory) ? roomHistory.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
+  return { cleanQuestion, sysPrompt, userPrompt, historyTurns: safeHistory, timeCtx };
 }
 
 const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
@@ -7546,7 +7644,9 @@ function isGeminiApiKeyError(status, apiMsg, data) {
   return Number(status) === 401 || Number(status) === 403 || /api[ _-]?key|key_invalid|api_key_invalid|expired/i.test(blob);
 }
 
-async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useMinimalPayload = false) {
+async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useMinimalPayload = false, options = {}) {
+  const useSearchTool = options?.useSearchTool !== false;
+  const historyTurns = Array.isArray(options?.historyTurns) ? options.historyTurns.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
   let timeout = null;
   try {
     const key = sanitizeApiKeyValue(rawKey);
@@ -7560,26 +7660,43 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
     if (controller) {
       timeout = setTimeout(() => {
         try { controller.abort(); } catch {}
-      }, 12000);
+      }, 15000);
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
     const generationConfig = {
-      temperature: 0.75,
+      temperature: 0.7,
       maxOutputTokens: 450
     };
+
+    const contents = [];
+    if (useMinimalPayload) {
+      const historyBlock = historyTurns.length
+        ? `\n\nسياق آخر المحادثات في الغرفة:\n${historyTurns.map((t) => `- ${t.userName}: ${t.q}\n- الرد: ${t.a}`).join('\n')}`
+        : '';
+      contents.push({
+        role: 'user',
+        parts: [{ text: `${sysPrompt}${historyBlock}\n\nرسالة المستخدم: ${userPrompt}` }]
+      });
+    } else {
+      for (const turn of historyTurns) {
+        if (turn?.q && turn?.a) {
+          contents.push({ role: 'user', parts: [{ text: `${turn.userName}: ${turn.q}` }] });
+          contents.push({ role: 'model', parts: [{ text: turn.a }] });
+        }
+      }
+      contents.push({ role: 'user', parts: [{ text: userPrompt }] });
+    }
+
     const requestPayload = useMinimalPayload
       ? {
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `${sysPrompt}\n\nرسالة المستخدم: ${userPrompt}` }]
-            }
-          ],
+          contents,
+          ...(useSearchTool ? { tools: [{ googleSearch: {} }] } : {}),
           generationConfig
         }
       : {
           systemInstruction: { parts: [{ text: sysPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          contents,
+          ...(useSearchTool ? { tools: [{ googleSearch: {} }] } : {}),
           safetySettings: GEMINI_CHAT_SAFETY_SETTINGS,
           generationConfig
         };
@@ -7600,8 +7717,15 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
       const apiStatus = data?.error?.status ? ` [${data.error.status}]` : '';
       const apiMsg = data?.error?.message || resp.statusText || rawBody.slice(0, 140) || `HTTP ${resp.status}`;
       const keyErr = isGeminiApiKeyError(resp.status, apiMsg, data);
+      if (useSearchTool && !keyErr && [400, 404, 422, 500].includes(Number(resp.status))) {
+        try {
+          return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useMinimalPayload, { ...options, useSearchTool: false });
+        } catch {
+          // continue to error handling below
+        }
+      }
       if (resp.status === 400 && !useMinimalPayload && !keyErr) {
-        return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true);
+        return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, true, { ...options, useSearchTool: false });
       }
       const extraDetails = formatGeminiApiErrorDetails(data);
       return {
@@ -7620,15 +7744,29 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
       .filter((p) => typeof p?.text === 'string' && !p.thought)
       .map((p) => p.text)
       .join(' ');
-    const text = enforceConciseArabicWords(rawText, 30);
+    const text = enforceConciseArabicWords(rawText, 45);
     if (!text) {
+      if (useSearchTool) {
+        try {
+          return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useMinimalPayload, { ...options, useSearchTool: false });
+        } catch {
+          // fall through
+        }
+      }
       const finish = candidate?.finishReason || 'EMPTY_RESPONSE';
       return { text: null, status: resp.status, errorReason: `${modelName}: استجابة فارغة من Google (${finish})` };
     }
     return { text, status: 200, errorReason: '', model: modelName };
   } catch (err) {
+    if (useSearchTool) {
+      try {
+        return await callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useMinimalPayload, { ...options, useSearchTool: false });
+      } catch {
+        // fall through
+      }
+    }
     const errMsg = err?.name === 'AbortError'
-      ? `${modelName}: انتهت المهلة (12s)`
+      ? `${modelName}: انتهت المهلة (15s)`
       : `${modelName}: ${err?.message || 'فشل الاتصال بشبكة Google'}`;
     return { text: null, status: 0, errorReason: errMsg };
   } finally {
@@ -7636,15 +7774,15 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
   }
 }
 
-async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt) {
+async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, options = {}) {
   try {
     const key = sanitizeApiKeyValue(apiKey);
     if (!key) return { text: null, status: 400, errorReason: 'لا يوجد مفتاح Gemini API محفوظ' };
 
-    let res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false);
+    let res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false, options);
     if (!res?.text && Number(res?.status) === 503) {
       await new Promise((resolve) => setTimeout(resolve, 450));
-      res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false);
+      res = await callWelcomeBotGeminiWithModel(key, GEMINI_PRIMARY_MODEL, sysPrompt, userPrompt, false, options);
     }
     if (res?.text) {
       recordWelcomeBotGeminiStatus({ ok: true, model: res.model || GEMINI_PRIMARY_MODEL, provider: 'gemini' });
@@ -7658,10 +7796,10 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt) {
     const shouldTryFallbackModel = !res?.isKeyError && [0, 400, 404, 503].includes(Number(res?.status));
     if (shouldTryFallbackModel) {
       for (const fallbackModel of GEMINI_FALLBACK_MODELS) {
-        let fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false);
+        let fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false, options);
         if (!fbRes?.text && Number(fbRes?.status) === 503) {
           await new Promise((resolve) => setTimeout(resolve, 450));
-          fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false);
+          fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false, options);
         }
         if (fbRes?.text) {
           recordWelcomeBotGeminiStatus({ ok: true, model: fbRes.model || fallbackModel, provider: 'gemini' });
@@ -7682,8 +7820,11 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt) {
 }
 
 async function callWelcomeBotGemini(apiKey, promptCtx) {
-  const { sysPrompt, userPrompt } = buildUniversalBotPrompts(promptCtx);
-  return await callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt);
+  const { sysPrompt, userPrompt, historyTurns } = buildUniversalBotPrompts(promptCtx);
+  return await callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, {
+    useSearchTool: true,
+    historyTurns
+  });
 }
 
 function isInvalidPublicAiOutput(text) {
@@ -7696,7 +7837,15 @@ function isInvalidPublicAiOutput(text) {
 
 async function callPollinationsKeylessAi(promptCtx) {
   if (typeof fetch !== 'function') return { text: null, errorReason: 'fetch unavailable' };
-  const { sysPrompt, userPrompt } = buildUniversalBotPrompts(promptCtx);
+  const { sysPrompt, userPrompt, historyTurns } = buildUniversalBotPrompts(promptCtx);
+  const messagesPayload = [{ role: 'system', content: sysPrompt }];
+  for (const turn of historyTurns || []) {
+    if (turn?.q && turn?.a) {
+      messagesPayload.push({ role: 'user', content: `${turn.userName}: ${turn.q}` });
+      messagesPayload.push({ role: 'assistant', content: turn.a });
+    }
+  }
+  messagesPayload.push({ role: 'user', content: userPrompt });
   const errors = [];
 
   for (const modelName of KEYLESS_AI_MODELS) {
@@ -7717,12 +7866,9 @@ async function callPollinationsKeylessAi(promptCtx) {
         ...(controller ? { signal: controller.signal } : {}),
         body: JSON.stringify({
           model: modelName,
-          messages: [
-            { role: 'system', content: sysPrompt },
-            { role: 'user', content: userPrompt }
-          ],
+          messages: messagesPayload,
           temperature: 0.7,
-          max_tokens: 180,
+          max_tokens: 200,
           private: true
         })
       });
@@ -7738,7 +7884,7 @@ async function callPollinationsKeylessAi(promptCtx) {
       } catch {
         rawText = rawBody;
       }
-      const cleaned = enforceConciseArabicWords(rawText, 30);
+      const cleaned = enforceConciseArabicWords(rawText, 45);
       if (cleaned && !isInvalidPublicAiOutput(cleaned)) {
         recordWelcomeBotGeminiStatus({ ok: true, model: modelName, provider: 'pollinations' });
         return { text: cleaned, provider: 'pollinations', model: modelName };
@@ -7802,7 +7948,7 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
   return null;
 }
 
-async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null, messageId = null } = {}) {
+async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null, messageId = null, userTimeZone = 'UTC' } = {}) {
   try {
     if (!entry || !roomId || !content) return;
     if (String(entry.key || '').startsWith('system:') || String(entry.key || '').startsWith('virtual:')) return;
@@ -7835,22 +7981,27 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     const cleanQ = stripBotMentionFromQuestion(content, speaker.name, mainBotName);
 
     let reply = null;
+    let shouldSaveMemory = false;
     if (!cleanQ) {
       reply = `أهلاً بك يا ${entry.name}! اكتب سؤالك أو دردش معي مباشرة وسأرد عليك فوراً 💬`;
     } else {
       const exactMath = tryEvalSimpleMathArabic(cleanQ);
       if (exactMath) {
         reply = `${exactMath} (يا ${entry.name})`;
+        shouldSaveMemory = true;
       }
     }
 
+    const roomHistory = getSmartBotRoomHistory(roomId);
     const promptCtx = {
       question: content,
       userName: entry.name,
       roomName,
       speakerName: speaker.name,
       mainBotName,
-      isVirtual: Boolean(speaker.isVirtual)
+      isVirtual: Boolean(speaker.isVirtual),
+      userTimeZone: String(userTimeZone || 'UTC'),
+      roomHistory
     };
 
     if (!reply && apiKey) {
@@ -7863,6 +8014,7 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
       }
       if (gemRes?.text) {
         reply = gemRes.text;
+        shouldSaveMemory = true;
       } else {
         const errDetail = String(gemRes?.errorReason || 'تعذر الاتصال بـ Google Gemini API');
         emitAdminSyncEvent('gemini_error', {
@@ -7878,6 +8030,7 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
       const keylessRes = await callPollinationsKeylessAi(promptCtx);
       if (keylessRes?.text) {
         reply = keylessRes.text;
+        shouldSaveMemory = true;
       } else {
         const errDetail = String(keylessRes?.errorReason || 'لم يتم حفظ مفتاح Gemini API وتعذر الاتصال بالبديل الحر');
         recordWelcomeBotGeminiStatus({ ok: false, model: 'keyless', provider: 'pollinations', error: errDetail });
@@ -7885,6 +8038,10 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
           ? `⚠️ لم يتم حفظ مفتاح Gemini API في لوحة التحكم (${errDetail})`
           : `عذراً يا ${entry.name}، تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً — أعد المحاولة بعد لحظات 🌐`;
       }
+    }
+
+    if (shouldSaveMemory && reply) {
+      pushSmartBotRoomMemory(roomId, entry.name, cleanQ || content, reply);
     }
 
     const stillOnline = [...onlinePresenceMap.values()].some((e) => e.roomId === roomId);
@@ -8512,21 +8669,53 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     if (isOwner && body.welcome_bg_color !== undefined) patch.welcome_bg_color = String(body.welcome_bg_color || '#0f2342');
     if (isOwner && body.welcome_font_size !== undefined) patch.welcome_font_size = String(body.welcome_font_size || 'medium');
     if (isOwner && body.welcome_border_style !== undefined) patch.welcome_border_style = String(body.welcome_border_style || 'gold');
-    if (Array.isArray(body.virtual_members_list)) patch.virtual_members_list = body.virtual_members_list;
+    if (Array.isArray(body.virtual_members_list)) {
+      patch.virtual_members_list = body.virtual_members_list
+        .slice(0, 25)
+        .map((vm, idx) => {
+          const cleanName = db.sanitizePlainText(String(vm?.name || '').trim(), 36);
+          if (!cleanName) return null;
+          const cleanRole = String(vm?.role || 'member').trim() || 'member';
+          const cleanAvatar = String(vm?.avatarUrl || vm?.avatar_url || '').trim().slice(0, 500);
+          const cleanId = String(vm?.id || `vm_${Date.now().toString(36)}_${idx}`).trim().slice(0, 48);
+          return {
+            id: cleanId,
+            name: cleanName,
+            role: cleanRole,
+            avatarUrl: cleanAvatar
+          };
+        })
+        .filter(Boolean);
+    }
 
     const fullUpdated = db.updateSiteSettings(patch);
     const pubSettings = db.getPublicSiteSettings();
     if (io) io.emit('settings', pubSettings);
     startVirtualMembersLoop();
+    broadcastRoomsList();
+    if (io && fullUpdated.welcome_bot_mode === 'virtual_members') {
+      for (const rm of db.getAllRooms()) {
+        if (rm?.id) {
+          io.to(rm.id).emit('room_users', getRoomOnlineUsers(rm.id));
+        }
+      }
+    }
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
       actorRole: actor.role,
       action: 'تحديث إعدادات بوت النظام',
-      details: `الوضع: ${fullUpdated.welcome_bot_mode === 'virtual_members' ? 'أعضاء افتراضيين' : 'بوت النظام الذكي'} • الاسم: ${fullUpdated.welcome_bot_name || 'النظام'} • اللون: ${fullUpdated.welcome_bot_color}`
+      details: `الوضع: ${fullUpdated.welcome_bot_mode === 'virtual_members' ? 'أعضاء افتراضيين' : 'بوت النظام الذكي'} • الاسم: ${fullUpdated.welcome_bot_name || 'النظام'} • الأعضاء: ${(fullUpdated.virtual_members_list || []).length} • اللون: ${fullUpdated.welcome_bot_color}`
     });
     await db.flushWrites();
-    return { status: 200, data: { ok: true, settings: pubSettings } };
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        settings: pubSettings,
+        virtual_members_list: Array.isArray(fullUpdated.virtual_members_list) ? fullUpdated.virtual_members_list : []
+      }
+    };
   }
 
   if (action === 'welcome_bot_test_gemini') {
@@ -10289,7 +10478,12 @@ async function processIncomingChatMessage(entry, payload = {}) {
 
   if (msgType === 'text') {
     checkQuizBotAnswer(entry, content);
-    maybeHandleWelcomeBotMention(entry, targetRoomId, content, { mentionedUserId, messageId: msg?.id }).catch(() => {});
+    const incomingUserTz = String(payload?.userTimeZone || payload?.user_timezone || payload?.timezone || 'UTC').trim().slice(0, 64) || 'UTC';
+    maybeHandleWelcomeBotMention(entry, targetRoomId, content, {
+      mentionedUserId,
+      messageId: msg?.id,
+      userTimeZone: incomingUserTz
+    }).catch(() => {});
   }
 
   if (msgType === 'text' && content && content.length >= 2) {
@@ -11358,6 +11552,7 @@ app.post('/api/mod/set-role', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'ليس لديك صلاحية منح هذه الرتبة المحددة.' });
     }
   }
+  const prevRole = target.role;
   const updated = db.updateUserRole(userId, newRole);
   if (!updated) return res.status(400).json({ error: 'تعذر تحديث الرتبة.' });
   syncUserPresence(userId);
@@ -11371,10 +11566,19 @@ app.post('/api/mod/set-role', requireAuth, async (req, res) => {
     targetName: db.getEffectiveName(updated),
     details: rank.label
   });
-  emitRoomNoticeMessage(
-    roomId,
-    `🎖️ تم ترقية/تعديل رتبة "${db.getEffectiveName(updated)}" إلى (${rank.icon} ${rank.label}) بواسطة ${entry.name}.`
-  );
+  if (prevRole !== newRole) {
+    emitRoomNoticeMessage(
+      roomId,
+      `🎖️ تم ترقية/تعديل رتبة "${db.getEffectiveName(updated)}" إلى (${rank.icon} ${rank.label}) بواسطة ${entry.name}.`
+    );
+    const promoNotif = db.addNotification({
+      targetKey: `user:${userId}`,
+      title: '🌟 ترقية رتبة جديدة',
+      body: `🌟 مبروك! تم ترقية رتبتك إلى ${rank.label}`,
+      category: 'rank_promotion'
+    });
+    if (promoNotif) emitNotificationToUser(null, `user:${userId}`, promoNotif);
+  }
   await db.flushWrites();
   emitAdminSyncEvent('user_role_updated', { userId, newRole });
   return res.json({ ok: true });

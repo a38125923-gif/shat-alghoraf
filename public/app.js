@@ -4151,180 +4151,13 @@
   }
 
   async function attachRankPromotionBroadcastListener() {
-    if (!state.token || !state.user) return;
-    if (rankPromoBroadcastUnsub) return;
-    try {
-      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
-      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
-      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
-      const { doc, onSnapshot } = sdk.mods.fsMod;
-      const ref = doc(sdk.db, 'site_settings', 'latest_rank_promotion');
-      if (!state.token || rankPromoBroadcastUnsub) return;
-      let isInitialSnapshot = true;
-      rankPromoBroadcastUnsub = onSnapshot(ref, (snap) => {
-        if (!state.token || !snap.exists()) {
-          isInitialSnapshot = false;
-          return;
-        }
-        const data = snap.data() || {};
-        const evId = String(data.eventId || '').trim();
-        if (isInitialSnapshot) {
-          isInitialSnapshot = false;
-          if (evId) seenRankPromoEventIds.add(evId);
-          return;
-        }
-        if (!evId || seenRankPromoEventIds.has(evId)) return;
-        const tsMs = parseAlertTimestampMs(data.at ?? data.ts ?? data.created_at_ms ?? data.created_at);
-        if (!shouldShowLiveGlobalAlert({ id: `rank_promo:${evId}`, timestampMs: tsMs })) {
-          seenRankPromoEventIds.add(evId);
-          return;
-        }
-        seenRankPromoEventIds.add(evId);
-        const curRoomId = String(state.currentRoom?.id || '').trim();
-        const roomMessages = data.roomMessages && typeof data.roomMessages === 'object' ? data.roomMessages : {};
-        const msgForRoom = curRoomId ? roomMessages[curRoomId] : null;
-        if (msgForRoom && msgForRoom.content) {
-          appendOrReconcileMessage(msgForRoom);
-          handleIncomingRoomMessageEffects(msgForRoom, true);
-          syncLocalMirror();
-        }
-      }, () => {});
-    } catch {
-      // ignore listener setup error
-    }
+    // Official rank promotion notices are emitted once by server.js as a single system notice.
+    return;
   }
 
-  async function broadcastRankPromotionAcrossAllPublicRooms({
-    targetKey = '',
-    targetName = 'عضو',
-    targetFirebaseUid = '',
-    newRole = '',
-    roomId = '',
-    roomName = ''
-  } = {}) {
-    if (!newRole) return false;
-    const rk = getRank(newRole);
-    const newRoleLabel = String(rk?.label || newRole || 'رتبة جديدة').trim();
-    const memberName = String(targetName || 'عضو').trim() || 'عضو';
-    const resolvedRoomId = String(roomId || state.currentRoom?.id || 'general').trim() || 'general';
-    const matchedRoom = (state.rooms || []).find((r) => String(r?.id) === resolvedRoomId);
-    const originRoomName = String(roomName || matchedRoom?.name || state.currentRoom?.name || 'الغرفة العامة').trim() || 'الغرفة العامة';
-
-    const promoRoomText = `👑 تهانينا! تم ترقية ${memberName} إلى رتبة ${newRoleLabel} في ${originRoomName} 🎉`;
-    const promoNotifBody = `🌟 مبروك! تم ترقية رتبتك إلى ${newRoleLabel}`;
-
-    const eventId = `promo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    seenRankPromoEventIds.add(eventId);
-    const nowIsoStr = new Date().toISOString();
-    const nowMs = Date.now();
-    const baseId = nowMs * 100 + Math.floor(Math.random() * 50);
-
-    let roomsList = [];
-    let sdk = null;
-    try {
-      if (state.firebaseWebConfig?.apiKey && window.AsilRealtime?.ensureFirebaseWebSdk) {
-        sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
-      }
-      if (sdk?.db && sdk?.mods?.fsMod) {
-        const { collection, getDocs } = sdk.mods.fsMod;
-        const roomsSnap = await getDocs(collection(sdk.db, 'rooms'));
-        roomsSnap.forEach((d) => {
-          const rData = d.data() || {};
-          roomsList.push({ id: String(rData.id || d.id), ...rData });
-        });
-      }
-    } catch {
-      // fallback to state.rooms below
-    }
-    if (!roomsList.length) {
-      roomsList = Array.isArray(state.rooms) ? [...state.rooms] : [];
-    }
-    const publicRooms = [];
-    const seenRoomIds = new Set();
-    for (const rm of roomsList) {
-      const rid = String(rm?.id || '').trim();
-      if (!rid || seenRoomIds.has(rid)) continue;
-      const isLocked = Boolean(rm.hasPassword || rm.password_hash || rm.password);
-      if (isLocked) continue;
-      seenRoomIds.add(rid);
-      publicRooms.push(rm);
-    }
-    if (!publicRooms.length && state.currentRoom && !state.currentRoom.hasPassword) {
-      publicRooms.push(state.currentRoom);
-    }
-
-    const roomMessages = {};
-    publicRooms.forEach((rm, idx) => {
-      const rid = String(rm.id);
-      const msgId = baseId + idx + 1;
-      roomMessages[rid] = {
-        id: msgId,
-        room_id: rid,
-        sender_key: 'system:welcomebot',
-        sender_name: 'تهنئة الترقية',
-        sender_role: 'site_owner',
-        avatar_url: '',
-        avatar_frame: 'none',
-        msg_type: 'text',
-        content: promoRoomText,
-        is_welcome_bot: 1,
-        welcome_bg_color: '#1e1b4b',
-        welcome_text_color: '#fef08a',
-        welcome_border_style: 'gold',
-        client_msg_id: `rank_promo:${eventId}:${rid}`,
-        created_at: nowIsoStr,
-        created_at_ms: nowMs,
-        is_rank_promo: true
-      };
-    });
-
-    const curRoomId = String(state.currentRoom?.id || '').trim();
-    if (curRoomId && roomMessages[curRoomId]) {
-      appendOrReconcileMessage(roomMessages[curRoomId]);
-      handleIncomingRoomMessageEffects(roomMessages[curRoomId], true);
-      syncLocalMirror();
-    }
-
-    if (!sdk?.db || !sdk?.mods?.fsMod) return false;
-    const { doc, setDoc } = sdk.mods.fsMod;
-
-    try {
-      const writes = Object.values(roomMessages).map((msgObj) =>
-        setDoc(doc(sdk.db, 'messages', String(msgObj.id)), msgObj)
-      );
-      writes.push(
-        setDoc(doc(sdk.db, 'site_settings', 'latest_rank_promotion'), {
-          eventId,
-          at: nowMs,
-          targetKey: String(targetKey || ''),
-          targetName: memberName,
-          newRole: String(newRole),
-          newRoleLabel,
-          originRoomName,
-          roomMessages
-        })
-      );
-      const resolvedTargetKey = String(targetKey || '').trim();
-      if (resolvedTargetKey) {
-        const notifId = nowMs * 100 + Math.floor(Math.random() * 80);
-        const notifDoc = {
-          id: notifId,
-          target_key: resolvedTargetKey,
-          recipientId: String(targetFirebaseUid || resolvedTargetKey),
-          title: '🌟 ترقية رتبة جديدة',
-          body: promoNotifBody,
-          category: 'rank_promotion',
-          is_read: 0,
-          read_by: [],
-          created_at: nowIsoStr
-        };
-        writes.push(setDoc(doc(sdk.db, 'notifications', String(notifId)), notifDoc));
-      }
-      await Promise.allSettled(writes);
-      return true;
-    } catch {
-      return false;
-    }
+  async function broadcastRankPromotionAcrossAllPublicRooms() {
+    // Disabled duplicate client bot rank promotion message; server.js emits the single official system notice + personal notification.
+    return true;
   }
 
   async function sendProfileLikeNotificationIfFirstTime(targetUser, actorUser) {
@@ -10164,6 +9997,15 @@
     }
 
     try {
+      let userTimeZone = 'UTC';
+      try {
+        const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (detectedTz && typeof detectedTz === 'string') {
+          userTimeZone = detectedTz.trim().slice(0, 64) || 'UTC';
+        }
+      } catch {
+        userTimeZone = 'UTC';
+      }
       const msgPayload = {
         roomId: state.currentRoom.id,
         msgType: 'text',
@@ -10172,7 +10014,8 @@
         isAdminNotice,
         mentionedUserId,
         mentionedUserName,
-        replyTo: replyPayload
+        replyTo: replyPayload,
+        userTimeZone
       };
       const res = typeof window.AsilRealtime?.sendMessage === 'function'
         ? await window.AsilRealtime.sendMessage(msgPayload)
@@ -10933,16 +10776,6 @@
         }
         renderRoomUsers();
         showToast(`تم حفظ رتبة "${u.name}" إلى ${rk.label}`);
-        if (prevRole !== newRole) {
-          broadcastRankPromotionAcrossAllPublicRooms({
-            targetKey: u.key || `user:${targetUserId}`,
-            targetName: u.name || 'عضو',
-            targetFirebaseUid: u.firebaseUid || '',
-            newRole,
-            roomId: state.currentRoom?.id || 'general',
-            roomName: state.currentRoom?.name || 'الغرفة العامة'
-          }).catch(() => {});
-        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -14691,16 +14524,6 @@
           targetUser.role = newRole;
           showToast(`تم تحديث رتبة "${targetUser.name}" إلى ${getRank(newRole).label}`);
           closeModal('rankPickerModal');
-          if (prevRole !== newRole) {
-            broadcastRankPromotionAcrossAllPublicRooms({
-              targetKey: targetUser.key || `user:${targetUserId}`,
-              targetName: targetUser.name || 'عضو',
-              targetFirebaseUid: targetUser.firebaseUid || '',
-              newRole,
-              roomId: state.currentRoom?.id || 'general',
-              roomName: state.currentRoom?.name || 'الغرفة العامة'
-            }).catch(() => {});
-          }
         } catch (err) {
           showToast(err.message, true);
         }

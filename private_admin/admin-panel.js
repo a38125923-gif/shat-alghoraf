@@ -902,7 +902,7 @@
       const normTab = resolveAllowedAdminTab(rawNormTab, isOwner);
       if (!isOwner || !normTab) return renderTab(rawTab);
       if (sub) state.activeAdminSubTab = { ...(state.activeAdminSubTab || {}), [normTab]: sub };
-      return refreshPanel(normTab, null, sub || null, false, normTab === 'quiz_bot');
+      return refreshPanel(normTab, null, sub || null, false, normTab === 'quiz_bot' || normTab === 'welcome_bot');
     }
 
     function syncOwnerTabVisibility() {
@@ -952,6 +952,10 @@
           if (state.currentRoom?.id) {
             state.quizBotState = { ...(state.quizBotState || {}), active: res.activeQuizRooms.includes(state.currentRoom.id) };
           }
+        }
+        if (Array.isArray(res?.virtual_members_list)) {
+          if (state.ownerSuite?.welcomeBotSettings) state.ownerSuite.welcomeBotSettings.virtual_members_list = [...res.virtual_members_list];
+          if (state.adminOverview?.botConfig?.welcomeBotSettings) state.adminOverview.botConfig.welcomeBotSettings.virtual_members_list = [...res.virtual_members_list];
         }
         if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
         if (typeof rawCtx.syncLocalMirror === 'function') rawCtx.syncLocalMirror();
@@ -3204,7 +3208,85 @@
           body.querySelectorAll('.wbot-color-pill').forEach((x) => x.classList.toggle('active', x === btn));
         });
       });
-      $('wbAddVmBtn')?.addEventListener('click', () => {
+      let wbSaveInFlight = false;
+      const persistWelcomeBotNow = async ({ successMsg, includePendingVm = false, triggerBtn = null } = {}) => {
+        if (wbSaveInFlight) return;
+        wbSaveInFlight = true;
+        const prevBtnHtml = triggerBtn ? triggerBtn.innerHTML : '';
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
+        try {
+          syncInputsIntoDraft();
+          if (includePendingVm) {
+            const pendingName = String($('wbNewVmName')?.value || '').trim();
+            if (pendingName) {
+              if (draft.virtualMembers.length >= 25) {
+                showToast('الحد الأقصى للأعضاء الافتراضيين 25 عضواً.', true);
+                return;
+              }
+              const pendingRole = String($('wbNewVmRole')?.value || 'member').trim() || 'member';
+              const pendingAvatar = String($('wbNewVmAvatar')?.value || '').trim();
+              const alreadyExists = draft.virtualMembers.some(
+                (m) => String(m?.name || '').trim() === pendingName && String(m?.role || 'member') === pendingRole
+              );
+              if (!alreadyExists) {
+                draft.virtualMembers.push({
+                  id: `vm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                  name: pendingName,
+                  avatarUrl: pendingAvatar,
+                  role: pendingRole
+                });
+              }
+            }
+          }
+          const savePayload = {
+            action: 'welcome_bot_save',
+            welcome_bot_enabled: draft.enabled,
+            welcome_bot_mode: draft.mode,
+            welcome_bot_name: draft.name || 'النظام',
+            welcome_bot_avatar: draft.avatar,
+            welcome_bot_greeting: draft.greeting,
+            welcome_bot_color: draft.color,
+            virtual_members_list: draft.virtualMembers
+          };
+          if (isOwner) {
+            const cleanGemKey = String(draft.geminiKey || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
+            if (draft.clearGeminiKey) {
+              savePayload.welcome_bot_gemini_key = '';
+            } else if (cleanGemKey) {
+              savePayload.welcome_bot_gemini_key = cleanGemKey;
+            } else if (draft.initialGeminiKey) {
+              savePayload.welcome_bot_gemini_key = '';
+            }
+            savePayload.welcome_position = draft.welcomePosition || 'chat';
+            savePayload.welcome_text_color = draft.welcomeTextColor || '#fef3c7';
+            savePayload.welcome_bg_color = draft.welcomeBgColor || '#0f2342';
+            savePayload.welcome_font_size = draft.welcomeFontSize || 'medium';
+            savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
+          }
+          state.lastGeminiTestResult = null;
+          state.welcomeBotDraft = null;
+          const res = await runBotCmdAction(
+            savePayload,
+            successMsg || 'تم حفظ وتطبيق إعدادات بوت النظام بنجاح!',
+            targetRefreshTab,
+            targetRefreshSub
+          );
+          if (!res) {
+            state.welcomeBotDraft = draft;
+          }
+        } finally {
+          wbSaveInFlight = false;
+          if (triggerBtn && document.body.contains(triggerBtn)) {
+            triggerBtn.disabled = false;
+            triggerBtn.innerHTML = prevBtnHtml;
+          }
+        }
+      };
+
+      $('wbAddVmBtn')?.addEventListener('click', async () => {
         syncInputsIntoDraft();
         const vmName = String($('wbNewVmName')?.value || '').trim();
         if (!vmName) return showToast('يرجى كتابة اسم العضو الافتراضي.', true);
@@ -3213,50 +3295,32 @@
           id: `vm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
           name: vmName,
           avatarUrl: String($('wbNewVmAvatar')?.value || '').trim(),
-          role: String($('wbNewVmRole')?.value || 'member')
+          role: String($('wbNewVmRole')?.value || 'member').trim() || 'member'
         });
-        renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride);
+        await persistWelcomeBotNow({
+          successMsg: `تمت إضافة وحفظ العضو "${vmName}" في قاعدة البيانات بنجاح!`,
+          triggerBtn: $('wbAddVmBtn')
+        });
       });
       body.querySelectorAll('.wb-del-vm-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           syncInputsIntoDraft();
           const idx = Number(btn.dataset.vmIdx);
           if (Number.isInteger(idx) && idx >= 0 && idx < draft.virtualMembers.length) {
             draft.virtualMembers.splice(idx, 1);
-            renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride);
+            await persistWelcomeBotNow({
+              successMsg: 'تم حذف العضو الافتراضي وحفظ القائمة بنجاح.',
+              triggerBtn: btn
+            });
           }
         });
       });
-      $('wbSaveAllBtn')?.addEventListener('click', () => {
-        syncInputsIntoDraft();
-        state.welcomeBotDraft = null;
-        const savePayload = {
-          action: 'welcome_bot_save',
-          welcome_bot_enabled: draft.enabled,
-          welcome_bot_mode: draft.mode,
-          welcome_bot_name: draft.name || 'النظام',
-          welcome_bot_avatar: draft.avatar,
-          welcome_bot_greeting: draft.greeting,
-          welcome_bot_color: draft.color,
-          virtual_members_list: draft.virtualMembers
-        };
-        if (isOwner) {
-          const cleanGemKey = String(draft.geminiKey || '').replace(/[\s\u200B-\u200D\uFEFF"'`]+/g, '');
-          if (draft.clearGeminiKey) {
-            savePayload.welcome_bot_gemini_key = '';
-          } else if (cleanGemKey) {
-            savePayload.welcome_bot_gemini_key = cleanGemKey;
-          } else if (draft.initialGeminiKey) {
-            savePayload.welcome_bot_gemini_key = '';
-          }
-          savePayload.welcome_position = draft.welcomePosition || 'chat';
-          savePayload.welcome_text_color = draft.welcomeTextColor || '#fef3c7';
-          savePayload.welcome_bg_color = draft.welcomeBgColor || '#0f2342';
-          savePayload.welcome_font_size = draft.welcomeFontSize || 'medium';
-          savePayload.welcome_border_style = draft.welcomeBorderStyle || 'gold';
-        }
-        state.lastGeminiTestResult = null;
-        runBotCmdAction(savePayload, 'تم حفظ وتطبيق إعدادات بوت النظام بنجاح!', targetRefreshTab, targetRefreshSub);
+      $('wbSaveAllBtn')?.addEventListener('click', async () => {
+        await persistWelcomeBotNow({
+          successMsg: 'تم حفظ وتطبيق إعدادات بوت النظام وأعضاء البوت بنجاح!',
+          includePendingVm: true,
+          triggerBtn: $('wbSaveAllBtn')
+        });
       });
     }
 
@@ -4015,18 +4079,8 @@
           const prevRole = targetUser?.role;
           const nextRole = sel?.value;
           try {
-            await api(`/api/admin/users/${uid}`, { method: 'PUT', body: { role: nextRole } });
+            await api(`/api/admin/users/${uid}`, { method: 'PUT', body: { role: nextRole, roomId: state.currentRoom?.id || 'general' } });
             showToast('تم تحديث الرتبة!');
-            if (nextRole && prevRole !== nextRole && typeof rawCtx.broadcastRankPromotion === 'function') {
-              rawCtx.broadcastRankPromotion({
-                targetKey: `user:${uid}`,
-                targetName: targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
-                targetFirebaseUid: targetUser?.firebaseUid || '',
-                newRole: nextRole,
-                roomId: state.currentRoom?.id || 'general',
-                roomName: state.currentRoom?.name || 'الغرفة العامة'
-              }).catch(() => {});
-            }
             refreshPanel('members_control', null, 'detector');
           } catch (err) { showToast(err.message, true); }
         });
@@ -4097,18 +4151,8 @@
             const prevRole = targetUser.role;
             const prevCoins = Number(targetUser?.coins || 0);
             try {
-              await api(`/api/admin/users/${uid}`, { method: 'PUT', body: payload });
+              await api(`/api/admin/users/${uid}`, { method: 'PUT', body: { ...payload, roomId: state.currentRoom?.id || 'general' } });
               showToast('تم حفظ جميع بيانات العضو بنجاح!');
-              if (payload.role && prevRole !== payload.role && typeof rawCtx.broadcastRankPromotion === 'function') {
-                rawCtx.broadcastRankPromotion({
-                  targetKey: `user:${uid}`,
-                  targetName: payload.displayName || targetUser?.displayName || targetUser?.name || targetUser?.username || 'عضو',
-                  targetFirebaseUid: targetUser?.firebaseUid || '',
-                  newRole: payload.role,
-                  roomId: state.currentRoom?.id || 'general',
-                  roomName: state.currentRoom?.name || 'الغرفة العامة'
-                }).catch(() => {});
-              }
               const addedRuby = payload.coins !== undefined ? Math.trunc(Number(payload.coins) - prevCoins) : 0;
               if (addedRuby > 0 && typeof rawCtx.broadcastRubyGift === 'function') {
                 rawCtx.broadcastRubyGift({
