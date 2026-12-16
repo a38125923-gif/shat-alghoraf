@@ -613,6 +613,81 @@
     }
   ];
 
+  const CURATED_EXTRA_RADIO_STATIONS = [
+    {
+      id: 'aljazeera_news',
+      name: 'إذاعة الجزيرة الإخبارية',
+      genre: 'أخبار عالمية وعربية',
+      streamUrl: 'https://live-hls-audio-web-aja.getaj.net/AJA/index.m3u8'
+    },
+    {
+      id: 'monte_carlo_doualiya',
+      name: 'إذاعة مونت كارلو الدولية',
+      genre: 'أخبار عالمية ويمنية',
+      streamUrl: 'https://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3'
+    },
+    {
+      id: 'rotana_fm',
+      name: 'إذاعة روتانا FM',
+      genre: 'أغاني خليجية وعربية',
+      streamUrl: 'https://stream.radiojar.com/8s5u5tpdtwzuv'
+    },
+    {
+      id: 'nogoum_fm',
+      name: 'إذاعة نجوم FM',
+      genre: 'أغاني عربية منوعة',
+      streamUrl: 'https://audio.nrpstream.com/listen/nogoumfm/radio.mp3'
+    },
+    {
+      id: 'ufm_sports',
+      name: 'إذاعة UFM الرياضية',
+      genre: 'أخبار الرياضة والمباريات',
+      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
+    }
+  ];
+
+  function normalizeRadioUrlKey(url) {
+    return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  function normalizeRadioNameKey(name) {
+    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function isQuranRadioStation(st) {
+    const hay = `${String(st?.id || '')} ${String(st?.name || '')} ${String(st?.genre || '')}`.toLowerCase();
+    return /quran|قرآن|قران/.test(hay);
+  }
+
+  function mergeRadioStationsWithCuratedPack(rawStations) {
+    const base = Array.isArray(rawStations)
+      ? rawStations.filter((st) => st && String(st.name || '').trim() && /^https?:\/\//i.test(String(st.streamUrl || '').trim()))
+      : [];
+    const quranFirst = [];
+    const otherExisting = [];
+    for (const st of base) {
+      if (isQuranRadioStation(st)) quranFirst.push(st);
+      else otherExisting.push(st);
+    }
+    const merged = [...quranFirst, ...otherExisting];
+    const seenIds = new Set(merged.map((st) => String(st.id || '').trim().toLowerCase()).filter(Boolean));
+    const seenUrls = new Set(merged.map((st) => normalizeRadioUrlKey(st.streamUrl)).filter(Boolean));
+    const seenNames = new Set(merged.map((st) => normalizeRadioNameKey(st.name)).filter(Boolean));
+    for (const extra of CURATED_EXTRA_RADIO_STATIONS) {
+      const idKey = String(extra.id || '').trim().toLowerCase();
+      const urlKey = normalizeRadioUrlKey(extra.streamUrl);
+      const nameKey = normalizeRadioNameKey(extra.name);
+      if ((idKey && seenIds.has(idKey)) || (urlKey && seenUrls.has(urlKey)) || (nameKey && seenNames.has(nameKey))) {
+        continue;
+      }
+      merged.push({ ...extra });
+      if (idKey) seenIds.add(idKey);
+      if (urlKey) seenUrls.add(urlKey);
+      if (nameKey) seenNames.add(nameKey);
+    }
+    return merged;
+  }
+
   const ICE_CONFIG = {
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
@@ -701,6 +776,10 @@
     profileSynthTimer: null,
     activeMusicRef: '',
     radioAudioEl: null,
+    radioHlsInstance: null,
+    radioPlaySeq: 0,
+    radioPausedForProfile: false,
+    radioStationIdBeforeProfile: '',
     radioSynthTimer: null,
     selectedRadioId: DEFAULT_RADIO_STATIONS[0].id,
     radioPlaying: false,
@@ -1466,6 +1545,7 @@
       return false;
     }
     stopProfileMusic();
+    pauseRadioForProfileMusic();
     state.activeMusicRef = ref;
 
     if (ref.startsWith('preset:')) {
@@ -5672,7 +5752,11 @@
       authLogoEl.classList.remove('hidden');
     }
     if (Array.isArray(s.radio_stations) && s.radio_stations.length) {
-      state.shopItems.radioStations = s.radio_stations;
+      const mergedStations = mergeRadioStationsWithCuratedPack(s.radio_stations);
+      state.shopItems.radioStations = mergedStations;
+      if (!state.radioPlaying && mergedStations.length && !mergedStations.some((st) => st.id === state.selectedRadioId)) {
+        state.selectedRadioId = mergedStations[0].id;
+      }
       renderRadioStationsPopover();
     }
     const root = document.documentElement.style;
@@ -7500,15 +7584,87 @@
     }
   }
 
-  function getRadioStations() {
-    return (state.shopItems.radioStations && state.shopItems.radioStations.length)
-      ? state.shopItems.radioStations
-      : DEFAULT_RADIO_STATIONS;
+  function isHlsStreamUrl(url) {
+    return /(?:^|\/|\.)m3u8(?:$|\?|#)/i.test(String(url || '').trim());
   }
 
-  function stopRadioStream() {
+  function ensureHlsJsLoaded() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (window.__asilHlsLoadPromise) return window.__asilHlsLoadPromise;
+    const cdnUrls = [
+      'https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.15/hls.min.js'
+    ];
+    const loadScript = (src) => new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { s.remove(); } catch {}
+        reject(new Error('hls_load_timeout'));
+      }, 12000);
+      s.src = src;
+      s.async = true;
+      s.onload = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (window.Hls) resolve(window.Hls);
+        else {
+          try { s.remove(); } catch {}
+          reject(new Error('hls_global_missing'));
+        }
+      };
+      s.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { s.remove(); } catch {}
+        reject(new Error('hls_script_error'));
+      };
+      document.head.appendChild(s);
+    });
+    window.__asilHlsLoadPromise = (async () => {
+      for (const src of cdnUrls) {
+        try {
+          return await loadScript(src);
+        } catch {
+          // try fallback CDN
+        }
+      }
+      window.__asilHlsLoadPromise = null;
+      throw new Error('تعذر تحميل مشغّل بث HLS مؤقتاً.');
+    })();
+    return window.__asilHlsLoadPromise;
+  }
+
+  function getRadioStations() {
+    const raw = (state.shopItems.radioStations && state.shopItems.radioStations.length)
+      ? state.shopItems.radioStations
+      : DEFAULT_RADIO_STATIONS;
+    return mergeRadioStationsWithCuratedPack(raw);
+  }
+
+  function destroyRadioHlsInstance() {
+    if (state.radioHlsInstance) {
+      try {
+        state.radioHlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      state.radioHlsInstance = null;
+    }
+  }
+
+  function stopRadioStream(opts = {}) {
+    state.radioPlaySeq = (state.radioPlaySeq || 0) + 1;
+    destroyRadioHlsInstance();
     if (state.radioAudioEl) {
       try {
+        state.radioAudioEl.onerror = null;
+        state.radioAudioEl.onplaying = null;
+        state.radioAudioEl.onended = null;
         state.radioAudioEl.pause();
         state.radioAudioEl.removeAttribute('src');
         state.radioAudioEl.load();
@@ -7522,37 +7678,166 @@
       state.radioSynthTimer = null;
     }
     state.radioPlaying = false;
+    if (!opts?.preserveProfilePauseState) {
+      state.radioPausedForProfile = false;
+      state.radioStationIdBeforeProfile = '';
+    }
     $('footerRadioBtn')?.classList.remove('playing');
     const rIco = $('footerRadioBtn')?.querySelector('.fn-ico');
     if (rIco) rIco.innerHTML = '<i class="fa-solid fa-radio"></i>';
+    renderRadioStationsPopover();
   }
 
-  function startRadioStream(stationId = state.selectedRadioId) {
-    stopRadioStream();
+  window.AsilStopChatRadio = () => stopRadioStream();
+
+  function pauseRadioForProfileMusic() {
+    if (state.radioPlaying) {
+      state.radioPausedForProfile = true;
+      state.radioStationIdBeforeProfile = state.selectedRadioId || '';
+      stopRadioStream({ preserveProfilePauseState: true });
+    }
+  }
+
+  function resumeRadioAfterProfileModal() {
+    if (!state.radioPausedForProfile) return;
+    const resumeId = state.radioStationIdBeforeProfile || state.selectedRadioId;
+    state.radioPausedForProfile = false;
+    state.radioStationIdBeforeProfile = '';
+    if (!state.user || state.activeMusicRef) return;
+    try {
+      Promise.resolve(startRadioStream(resumeId, { silentAutoplayError: true, silentToast: true })).catch(() => {});
+    } catch {
+      // ignore autoplay restriction cleanly
+    }
+  }
+
+  async function startRadioStream(stationId = state.selectedRadioId, opts = {}) {
+    const silentAutoplayError = Boolean(opts?.silentAutoplayError);
+    const silentToast = Boolean(opts?.silentToast);
     const stations = getRadioStations();
     const station = stations.find((s) => s.id === stationId) || stations[0];
     if (!station) return;
+    const streamUrl = String(station.streamUrl || '').trim();
+    if (!/^https?:\/\//i.test(streamUrl)) {
+      if (!silentToast) showToast('رابط البث غير صالح لهذه المحطة.', true);
+      return;
+    }
+
+    if (!silentAutoplayError) {
+      stopProfileMusic();
+    }
+    stopRadioStream();
+
+    const mySeq = ++state.radioPlaySeq;
     state.selectedRadioId = station.id;
     state.radioPlaying = true;
     $('footerRadioBtn')?.classList.add('playing');
     const rIco = $('footerRadioBtn')?.querySelector('.fn-ico');
     if (rIco) rIco.innerHTML = '<i class="fa-solid fa-pause"></i>';
     if ($('footerRadioStationName')) $('footerRadioStationName').textContent = station.name.slice(0, 10);
+    renderRadioStationsPopover();
+
+    const failGracefully = (msg, { isAutoplayBlocked = false } = {}) => {
+      if (mySeq !== state.radioPlaySeq) return;
+      stopRadioStream();
+      if (isAutoplayBlocked && silentAutoplayError) return;
+      showToast(msg || `تعذر تشغيل محطة "${station.name}" مؤقتاً، جرّب محطة أخرى.`, true);
+    };
+
+    const triggerAudioPlay = (audioEl) => {
+      try {
+        const playPromise = audioEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((err) => {
+            if (mySeq !== state.radioPlaySeq) return;
+            const errName = String(err?.name || '');
+            if (errName === 'AbortError') return;
+            if (errName === 'NotAllowedError') {
+              failGracefully('اضغط زر الراديو مرة أخرى للسماح بتشغيل الصوت.', { isAutoplayBlocked: true });
+              return;
+            }
+            failGracefully(`تعذر تشغيل محطة "${station.name}" مؤقتاً، جرّب محطة أخرى.`);
+          });
+        }
+      } catch {
+        failGracefully(`تعذر تشغيل محطة "${station.name}" مؤقتاً، جرّب محطة أخرى.`);
+      }
+    };
 
     try {
-      const audio = new Audio(station.streamUrl);
-      audio.crossOrigin = 'anonymous';
+      const audio = new Audio();
+      audio.preload = 'none';
       audio.volume = 0.65;
-      audio.play().catch(() => {
-        // Smooth ambient synth fallback if browser blocks cross-origin radio stream
-        playProfileMusic('preset:royal_oud');
-      });
       state.radioAudioEl = audio;
-      showToast(`تم تشغيل: ${station.name}`);
+
+      if (isHlsStreamUrl(streamUrl)) {
+        const nativeHls = Boolean(
+          audio.canPlayType &&
+          (audio.canPlayType('application/vnd.apple.mpegurl') || audio.canPlayType('application/x-mpegURL'))
+        );
+        if (nativeHls) {
+          audio.onerror = () => failGracefully(`تعذر الاتصال ببث "${station.name}" مؤقتاً، يرجى المحاولة لاحقاً.`);
+          audio.src = streamUrl;
+          triggerAudioPlay(audio);
+          if (!silentToast) showToast(`تم تشغيل: ${station.name}`);
+          return;
+        }
+
+        let HlsLib = null;
+        try {
+          HlsLib = await ensureHlsJsLoaded();
+        } catch {
+          failGracefully(`تعذر تجهيز مشغّل البث المباشر لمحطة "${station.name}" مؤقتاً.`);
+          return;
+        }
+        if (mySeq !== state.radioPlaySeq || !state.radioPlaying || state.radioAudioEl !== audio) return;
+
+        if (!HlsLib || !HlsLib.isSupported()) {
+          failGracefully('متصفحك لا يدعم تشغيل بث HLS المباشر لهذه المحطة.');
+          return;
+        }
+
+        destroyRadioHlsInstance();
+        const hls = new HlsLib({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 20
+        });
+        state.radioHlsInstance = hls;
+
+        let recoveredMediaOnce = false;
+        let recoveredNetworkOnce = false;
+        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+          if (mySeq !== state.radioPlaySeq || state.radioHlsInstance !== hls) return;
+          triggerAudioPlay(audio);
+        });
+        hls.on(HlsLib.Events.ERROR, (_event, data) => {
+          if (mySeq !== state.radioPlaySeq || state.radioHlsInstance !== hls) return;
+          if (!data || !data.fatal) return;
+          if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && !recoveredNetworkOnce) {
+            recoveredNetworkOnce = true;
+            try { hls.startLoad(); return; } catch {}
+          } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && !recoveredMediaOnce) {
+            recoveredMediaOnce = true;
+            try { hls.recoverMediaError(); return; } catch {}
+          }
+          failGracefully(`تعذر الاتصال ببث "${station.name}" مؤقتاً، يرجى المحاولة لاحقاً.`);
+        });
+
+        hls.loadSource(streamUrl);
+        hls.attachMedia(audio);
+        if (!silentToast) showToast(`تم تشغيل: ${station.name}`);
+        return;
+      }
+
+      audio.onerror = () => failGracefully(`تعذر الاتصال ببث "${station.name}" مؤقتاً، جرّب محطة أخرى.`);
+      audio.src = streamUrl;
+      triggerAudioPlay(audio);
+      if (!silentToast) showToast(`تم تشغيل: ${station.name}`);
     } catch {
-      playProfileMusic('preset:royal_oud');
+      failGracefully(`تعذر تشغيل محطة "${station.name}" مؤقتاً، جرّب محطة أخرى.`);
     }
-    renderRadioStationsPopover();
   }
 
   function renderRadioStationsPopover() {
@@ -10207,11 +10492,15 @@
 
   function closeModal(id) {
     $(id)?.classList.add('hidden');
+    if (id === 'adminModal') {
+      try { window.__asilStopAdminRadioPreview?.(); } catch {}
+    }
     if (id === 'quickUserModal') {
       clearOwnerProfileIntroTimers();
     }
     if (id === 'quickUserModal' || id === 'customizeModal') {
       stopProfileMusic();
+      resumeRadioAfterProfileModal();
     }
     if (id === 'quickUserModal' && state.returnToCustomizeFromPreview) {
       state.returnToCustomizeFromPreview = false;

@@ -75,6 +75,310 @@
     { id: 'Rakkas', label: 'Rakkas (رقاص - فني)' }
   ];
 
+  const CURATED_EXTRA_RADIO_STATIONS = [
+    {
+      id: 'aljazeera_news',
+      name: 'إذاعة الجزيرة الإخبارية',
+      genre: 'أخبار عالمية وعربية',
+      streamUrl: 'https://live-hls-audio-web-aja.getaj.net/AJA/index.m3u8'
+    },
+    {
+      id: 'monte_carlo_doualiya',
+      name: 'إذاعة مونت كارلو الدولية',
+      genre: 'أخبار عالمية ويمنية',
+      streamUrl: 'https://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3'
+    },
+    {
+      id: 'rotana_fm',
+      name: 'إذاعة روتانا FM',
+      genre: 'أغاني خليجية وعربية',
+      streamUrl: 'https://stream.radiojar.com/8s5u5tpdtwzuv'
+    },
+    {
+      id: 'nogoum_fm',
+      name: 'إذاعة نجوم FM',
+      genre: 'أغاني عربية منوعة',
+      streamUrl: 'https://audio.nrpstream.com/listen/nogoumfm/radio.mp3'
+    },
+    {
+      id: 'ufm_sports',
+      name: 'إذاعة UFM الرياضية',
+      genre: 'أخبار الرياضة والمباريات',
+      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
+    }
+  ];
+
+  function normalizeAdminRadioUrlKey(url) {
+    return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  function normalizeAdminRadioNameKey(name) {
+    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function isAdminQuranRadioStation(st) {
+    const hay = `${String(st?.id || '')} ${String(st?.name || '')} ${String(st?.genre || '')}`.toLowerCase();
+    return /quran|قرآن|قران/.test(hay);
+  }
+
+  function mergeAdminRadioStationsWithCuratedPack(rawStations) {
+    const base = Array.isArray(rawStations)
+      ? rawStations.filter((st) => st && String(st.name || '').trim() && /^https?:\/\//i.test(String(st.streamUrl || '').trim()))
+      : [];
+    const quranFirst = [];
+    const otherExisting = [];
+    for (const st of base) {
+      if (isAdminQuranRadioStation(st)) quranFirst.push(st);
+      else otherExisting.push(st);
+    }
+    const merged = [...quranFirst, ...otherExisting];
+    const seenIds = new Set(merged.map((st) => String(st.id || '').trim().toLowerCase()).filter(Boolean));
+    const seenUrls = new Set(merged.map((st) => normalizeAdminRadioUrlKey(st.streamUrl)).filter(Boolean));
+    const seenNames = new Set(merged.map((st) => normalizeAdminRadioNameKey(st.name)).filter(Boolean));
+    for (const extra of CURATED_EXTRA_RADIO_STATIONS) {
+      const idKey = String(extra.id || '').trim().toLowerCase();
+      const urlKey = normalizeAdminRadioUrlKey(extra.streamUrl);
+      const nameKey = normalizeAdminRadioNameKey(extra.name);
+      if ((idKey && seenIds.has(idKey)) || (urlKey && seenUrls.has(urlKey)) || (nameKey && seenNames.has(nameKey))) {
+        continue;
+      }
+      merged.push({ ...extra });
+      if (idKey) seenIds.add(idKey);
+      if (urlKey) seenUrls.add(urlKey);
+      if (nameKey) seenNames.add(nameKey);
+    }
+    return merged;
+  }
+
+  function isAdminHlsStreamUrl(url) {
+    return /(?:^|\/|\.)m3u8(?:$|\?|#)/i.test(String(url || '').trim());
+  }
+
+  function ensureAdminHlsJsLoaded() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (window.__asilHlsLoadPromise) return window.__asilHlsLoadPromise;
+    const cdnUrls = [
+      'https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.15/hls.min.js'
+    ];
+    const loadScript = (src) => new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { s.remove(); } catch {}
+        reject(new Error('hls_load_timeout'));
+      }, 12000);
+      s.src = src;
+      s.async = true;
+      s.onload = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (window.Hls) resolve(window.Hls);
+        else {
+          try { s.remove(); } catch {}
+          reject(new Error('hls_global_missing'));
+        }
+      };
+      s.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { s.remove(); } catch {}
+        reject(new Error('hls_script_error'));
+      };
+      document.head.appendChild(s);
+    });
+    window.__asilHlsLoadPromise = (async () => {
+      for (const src of cdnUrls) {
+        try {
+          return await loadScript(src);
+        } catch {
+          // try fallback CDN
+        }
+      }
+      window.__asilHlsLoadPromise = null;
+      throw new Error('تعذر تحميل مشغّل بث HLS مؤقتاً.');
+    })();
+    return window.__asilHlsLoadPromise;
+  }
+
+  const adminRadioPreview = {
+    audio: null,
+    hls: null,
+    seq: 0,
+    activeBtn: null,
+    activeUrl: ''
+  };
+
+  function setAdminRadioTestBtnState(btn, isPlaying) {
+    if (!btn) return;
+    if (isPlaying) {
+      btn.dataset.playing = '1';
+      btn.innerHTML = '<i class="fa-solid fa-stop"></i> إيقاف';
+    } else {
+      btn.dataset.playing = '0';
+      btn.innerHTML = btn.dataset.idleHtml || '<i class="fa-solid fa-play"></i> اختبار';
+    }
+  }
+
+  function stopAdminRadioPreview() {
+    adminRadioPreview.seq += 1;
+    if (adminRadioPreview.hls) {
+      try {
+        adminRadioPreview.hls.destroy();
+      } catch {
+        // ignore
+      }
+      adminRadioPreview.hls = null;
+    }
+    if (adminRadioPreview.audio) {
+      try {
+        adminRadioPreview.audio.onerror = null;
+        adminRadioPreview.audio.onplaying = null;
+        adminRadioPreview.audio.onended = null;
+        adminRadioPreview.audio.pause();
+        adminRadioPreview.audio.removeAttribute('src');
+        adminRadioPreview.audio.load();
+      } catch {
+        // ignore
+      }
+      adminRadioPreview.audio = null;
+    }
+    if (adminRadioPreview.activeBtn) {
+      setAdminRadioTestBtnState(adminRadioPreview.activeBtn, false);
+      adminRadioPreview.activeBtn = null;
+    }
+    adminRadioPreview.activeUrl = '';
+  }
+
+  window.__asilStopAdminRadioPreview = stopAdminRadioPreview;
+
+  async function toggleAdminRadioPreview(rawUrl, stationName, btnEl, toastFn) {
+    const streamUrl = String(rawUrl || '').trim();
+    const label = String(stationName || 'المحطة').trim() || 'المحطة';
+    const notify = typeof toastFn === 'function' ? toastFn : () => {};
+
+    if (btnEl && adminRadioPreview.activeBtn === btnEl && adminRadioPreview.audio) {
+      stopAdminRadioPreview();
+      notify('تم إيقاف اختبار البث.');
+      return;
+    }
+
+    if (!/^https?:\/\//i.test(streamUrl)) {
+      notify('أدخل رابط بث صالح يبدأ بـ https:// أو http:// أولاً.', true);
+      return;
+    }
+
+    try { window.AsilStopChatRadio?.(); } catch {}
+    stopAdminRadioPreview();
+
+    const mySeq = ++adminRadioPreview.seq;
+    adminRadioPreview.activeBtn = btnEl || null;
+    adminRadioPreview.activeUrl = streamUrl;
+    if (btnEl) {
+      if (!btnEl.dataset.idleHtml) btnEl.dataset.idleHtml = btnEl.innerHTML;
+      setAdminRadioTestBtnState(btnEl, true);
+    }
+
+    const failGracefully = (msg) => {
+      if (mySeq !== adminRadioPreview.seq) return;
+      stopAdminRadioPreview();
+      notify(msg || `تعذر تشغيل بث "${label}" مؤقتاً، تأكد من الرابط أو جرّب لاحقاً.`, true);
+    };
+
+    const triggerPlay = (audioEl) => {
+      try {
+        const p = audioEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            if (mySeq !== adminRadioPreview.seq) return;
+            if (String(err?.name || '') === 'AbortError') return;
+            failGracefully(`تعذر تشغيل بث "${label}" مؤقتاً، تأكد من الرابط أو صلاحية الصوت في المتصفح.`);
+          });
+        }
+      } catch {
+        failGracefully(`تعذر تشغيل بث "${label}" مؤقتاً.`);
+      }
+    };
+
+    try {
+      const audio = new Audio();
+      audio.preload = 'none';
+      audio.volume = 0.7;
+      adminRadioPreview.audio = audio;
+
+      if (isAdminHlsStreamUrl(streamUrl)) {
+        const nativeHls = Boolean(
+          audio.canPlayType &&
+          (audio.canPlayType('application/vnd.apple.mpegurl') || audio.canPlayType('application/x-mpegURL'))
+        );
+        if (nativeHls) {
+          audio.onerror = () => failGracefully(`تعذر الاتصال ببث HLS لمحطة "${label}" مؤقتاً.`);
+          audio.src = streamUrl;
+          triggerPlay(audio);
+          notify(`جاري اختبار بث: ${label}`);
+          return;
+        }
+
+        let HlsLib = null;
+        try {
+          HlsLib = await ensureAdminHlsJsLoaded();
+        } catch {
+          failGracefully(`تعذر تحميل مشغّل HLS لاختبار "${label}" مؤقتاً.`);
+          return;
+        }
+        if (mySeq !== adminRadioPreview.seq || adminRadioPreview.audio !== audio) return;
+
+        if (!HlsLib || !HlsLib.isSupported()) {
+          failGracefully('المتصفح الحالي لا يدعم تشغيل بث HLS (.m3u8).');
+          return;
+        }
+
+        const hls = new HlsLib({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 20
+        });
+        adminRadioPreview.hls = hls;
+
+        let recoveredNetworkOnce = false;
+        let recoveredMediaOnce = false;
+        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+          if (mySeq !== adminRadioPreview.seq || adminRadioPreview.hls !== hls) return;
+          triggerPlay(audio);
+        });
+        hls.on(HlsLib.Events.ERROR, (_event, data) => {
+          if (mySeq !== adminRadioPreview.seq || adminRadioPreview.hls !== hls) return;
+          if (!data || !data.fatal) return;
+          if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && !recoveredNetworkOnce) {
+            recoveredNetworkOnce = true;
+            try { hls.startLoad(); return; } catch {}
+          } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && !recoveredMediaOnce) {
+            recoveredMediaOnce = true;
+            try { hls.recoverMediaError(); return; } catch {}
+          }
+          failGracefully(`تعذر الاتصال ببث HLS لمحطة "${label}" مؤقتاً.`);
+        });
+
+        hls.loadSource(streamUrl);
+        hls.attachMedia(audio);
+        notify(`جاري اختبار بث HLS: ${label}`);
+        return;
+      }
+
+      audio.onerror = () => failGracefully(`تعذر الاتصال ببث "${label}" مؤقتاً.`);
+      audio.src = streamUrl;
+      triggerPlay(audio);
+      notify(`جاري اختبار بث: ${label}`);
+    } catch {
+      failGracefully(`تعذر تشغيل بث "${label}" مؤقتاً.`);
+    }
+  }
+
   const ADMIN_ACCORDION_GROUPS = [
     {
       id: 'grp_ranks_mod',
@@ -465,11 +769,13 @@
     document.body.appendChild(modal);
 
     document.getElementById('closeAdminModalBtn')?.addEventListener('click', () => {
+      stopAdminRadioPreview();
       if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
       else modal.classList.add('hidden');
     });
     modal.addEventListener('click', (e) => {
       if (e.target === modal) {
+        stopAdminRadioPreview();
         if (typeof ctx.closeModal === 'function') ctx.closeModal('adminModal');
         else modal.classList.add('hidden');
       }
@@ -969,6 +1275,7 @@
     }
 
     function renderTab(rawTab) {
+      stopAdminRadioPreview();
       const ov = state.adminOverview;
       const body = activeBodyEl;
       if (!ov || !body) return;
@@ -3790,18 +4097,25 @@
                 <button type="button" id="cmsSaveBtn" class="btn-primary btn-sm">💾 حفظ وتحديث المظهر فوراً</button>
               </div>
             ` : ''}
-            ${isOwner ? `
+            ${isOwner ? (() => {
+              const rawRadioList = (Array.isArray(prot.radio_stations) && prot.radio_stations.length
+                ? prot.radio_stations
+                : (Array.isArray(s.radio_stations) ? s.radio_stations : []));
+              const mergedRadioList = mergeAdminRadioStationsWithCuratedPack(rawRadioList);
+              return `
               <div class="owner-suite-section">
-                <h4><i class="fa-solid fa-radio" style="color:#38bdf8;"></i> إدارة محطات الراديو المباشرة (${(Array.isArray(prot.radio_stations) && prot.radio_stations.length ? prot.radio_stations : (Array.isArray(s.radio_stations) ? s.radio_stations : [])).length})</h4>
+                <h4><i class="fa-solid fa-radio" style="color:#38bdf8;"></i> إدارة محطات الراديو المباشرة (${mergedRadioList.length})</h4>
+                <div class="muted" style="font-size:11.5px;margin-bottom:8px;">يدعم جميع صيغ البث المباشر (MP3 / AAC / OGG / HLS .m3u8) مع اختبار فوري قبل الحفظ.</div>
                 <div id="ownerRadioStationsList" class="news-feed-list">
-                  ${(Array.isArray(prot.radio_stations) && prot.radio_stations.length ? prot.radio_stations : (Array.isArray(s.radio_stations) ? s.radio_stations : [])).map((st, idx) => `
+                  ${mergedRadioList.map((st, idx) => `
                     <div class="admin-list-card owner-radio-row" data-ridx="${idx}" data-rid="${escapeHtml(st.id || `radio_${idx}`)}" style="flex-direction:column;align-items:stretch;gap:6px;">
                       <div class="form-grid-2">
                         <input type="text" class="radio-st-name" value="${escapeHtml(st.name || '')}" placeholder="اسم المحطة" />
                         <input type="text" class="radio-st-genre" value="${escapeHtml(st.genre || '')}" placeholder="التصنيف (مثال: طرب أصيل)" />
                       </div>
                       <div class="inline-row" style="flex-wrap:wrap;">
-                        <input type="text" class="radio-st-url" value="${escapeHtml(st.streamUrl || '')}" placeholder="https://..." style="flex:1;min-width:170px;" />
+                        <input type="text" class="radio-st-url" value="${escapeHtml(st.streamUrl || '')}" placeholder="https://... (MP3 / AAC / OGG / .m3u8)" style="flex:1;min-width:170px;" />
+                        <button type="button" class="btn-secondary btn-xs owner-test-radio-btn"><i class="fa-solid fa-play"></i> اختبار</button>
                         <button type="button" class="btn-danger btn-xs owner-del-radio-btn"><i class="fa-solid fa-trash"></i> حذف</button>
                       </div>
                     </div>
@@ -3810,14 +4124,16 @@
                 <div class="form-grid-2" style="margin-top:8px;">
                   <input type="text" id="newRadioName" placeholder="اسم محطة جديدة..." />
                   <input type="text" id="newRadioGenre" placeholder="التصنيف (اختياري)" />
-                  <input type="text" id="newRadioUrl" placeholder="رابط البث المباشر https://..." style="grid-column:1 / -1;" />
+                  <input type="text" id="newRadioUrl" placeholder="رابط البث المباشر https://... (MP3 / AAC / OGG / .m3u8)" style="grid-column:1 / -1;" />
                 </div>
                 <div class="inline-row" style="flex-wrap:wrap;margin-top:6px;">
+                  <button type="button" id="ownerTestNewRadioBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-play"></i> اختبار الرابط</button>
                   <button type="button" id="ownerAddRadioBtn" class="btn-secondary btn-xs"><i class="fa-solid fa-plus"></i> إضافة محطة</button>
                   <button type="button" id="ownerSaveRadiosBtn" class="btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> حفظ وتحديث محطات الراديو للجميع</button>
                 </div>
               </div>
-            ` : ''}
+              `;
+            })() : ''}
             ${isOwner ? `
               <div class="owner-suite-section luxury-fx-panel">
                 <h4><i class="fa-solid fa-wand-magic-sparkles" style="color:#F59E0B;"></i> المؤثرات البصرية الحصرية</h4>
@@ -4515,19 +4831,40 @@
 
       const collectRadioRows = () => {
         const out = [];
+        const seenUrls = new Set();
         body.querySelectorAll('.owner-radio-row').forEach((row, idx) => {
           const name = (row.querySelector('.radio-st-name')?.value || '').trim();
           const genre = (row.querySelector('.radio-st-genre')?.value || '').trim() || 'بث مباشر';
           const streamUrl = (row.querySelector('.radio-st-url')?.value || '').trim();
-          if (name && /^https?:\/\//i.test(streamUrl)) {
+          const normUrl = normalizeAdminRadioUrlKey(streamUrl);
+          if (name && /^https?:\/\//i.test(streamUrl) && !seenUrls.has(normUrl)) {
+            seenUrls.add(normUrl);
             out.push({ id: row.dataset.rid || `radio_${idx}`, name, genre, streamUrl });
           }
         });
         return out;
       };
+      body.querySelectorAll('.owner-test-radio-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const row = btn.closest('.owner-radio-row');
+          const url = (row?.querySelector('.radio-st-url')?.value || '').trim();
+          const name = (row?.querySelector('.radio-st-name')?.value || '').trim() || 'محطة راديو';
+          toggleAdminRadioPreview(url, name, btn, showToast);
+        });
+      });
+      $('ownerTestNewRadioBtn')?.addEventListener('click', () => {
+        const btn = $('ownerTestNewRadioBtn');
+        const url = ($('newRadioUrl')?.value || '').trim();
+        const name = ($('newRadioName')?.value || '').trim() || 'المحطة الجديدة';
+        toggleAdminRadioPreview(url, name, btn, showToast);
+      });
       body.querySelectorAll('.owner-del-radio-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          btn.closest('.owner-radio-row')?.remove();
+          const row = btn.closest('.owner-radio-row');
+          if (row && adminRadioPreview.activeBtn && row.contains(adminRadioPreview.activeBtn)) {
+            stopAdminRadioPreview();
+          }
+          row?.remove();
         });
       });
       $('ownerAddRadioBtn')?.addEventListener('click', () => {
@@ -4538,12 +4875,18 @@
           return showToast('أدخل اسم المحطة ورابط بث صالح يبدأ بـ https:// أو http://.', true);
         }
         const stations = collectRadioRows();
+        const normNewUrl = normalizeAdminRadioUrlKey(streamUrl);
+        if (stations.some((st) => normalizeAdminRadioUrlKey(st.streamUrl) === normNewUrl)) {
+          return showToast('رابط هذه المحطة مضاف مسبقاً في القائمة.', true);
+        }
+        stopAdminRadioPreview();
         stations.push({ id: `radio_${Date.now().toString(36)}`, name, genre, streamUrl });
         runOwnerCmdAction({ action: 'save_radio_stations', stations }, 'تمت إضافة محطة الراديو وحفظها للجميع!', 'members_control', 'appearance');
       });
       $('ownerSaveRadiosBtn')?.addEventListener('click', () => {
         const stations = collectRadioRows();
         if (!stations.length) return showToast('أبقِ محطة راديو واحدة صالحة على الأقل.', true);
+        stopAdminRadioPreview();
         runOwnerCmdAction({ action: 'save_radio_stations', stations }, 'تم حفظ وتحديث محطات الراديو للجميع!', 'members_control', 'appearance');
       });
       $('ownerSaveLuxuryFxBtn')?.addEventListener('click', () => runOwnerCmdAction({
