@@ -7492,8 +7492,11 @@ function enforceConciseArabicWords(rawText, maxWords = 30) {
 }
 
 const SMART_BOT_MAX_ROOMS_MEMORY = 50;
-const SMART_BOT_MAX_TURNS_PER_ROOM = 4;
+const SMART_BOT_MAX_TURNS_PER_ROOM = 6;
 const smartBotRoomMemory = new Map();
+const SMART_BOT_LIVE_CACHE_TTL_MS = 90 * 1000;
+const SMART_BOT_LIVE_CACHE_MAX = 80;
+const smartBotLiveCache = new Map();
 
 function resolveSafeUserTimeContext(rawTimeZone) {
   let timeZone = 'UTC';
@@ -7510,6 +7513,7 @@ function resolveSafeUserTimeContext(rawTimeZone) {
   let localDateAr = '';
   let localTimeAr = '';
   let localIsoLike = '';
+  let localYmd = '';
   try {
     localDateAr = new Intl.DateTimeFormat('ar-EG', {
       timeZone,
@@ -7533,13 +7537,20 @@ function resolveSafeUserTimeContext(rawTimeZone) {
       minute: '2-digit',
       hour12: false
     }).format(now);
+    localYmd = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now).replace(/-/g, '');
   } catch {
     timeZone = 'UTC';
     localDateAr = now.toUTCString();
     localTimeAr = `${now.toISOString().slice(11, 16)} UTC`;
     localIsoLike = now.toISOString().slice(0, 16).replace('T', ' ');
+    localYmd = now.toISOString().slice(0, 10).replace(/-/g, '');
   }
-  return { timeZone, localDateAr, localTimeAr, localIsoLike };
+  return { timeZone, localDateAr, localTimeAr, localIsoLike, localYmd };
 }
 
 function getSmartBotRoomHistory(roomId) {
@@ -7551,13 +7562,22 @@ function getSmartBotRoomHistory(roomId) {
   return Array.isArray(turns) ? turns.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
 }
 
-function pushSmartBotRoomMemory(roomId, userName, questionText, botReplyText) {
+function pushSmartBotRoomMemory(roomId, userName, questionText, botReplyText, userKey = '') {
   const rid = String(roomId || '').trim();
-  const q = String(questionText || '').trim().slice(0, 300);
-  const a = String(botReplyText || '').trim().slice(0, 350);
+  const q = String(questionText || '').trim().slice(0, 320);
+  const a = String(botReplyText || '').trim().slice(0, 420);
   if (!rid || !q || !a) return;
   const prev = smartBotRoomMemory.get(rid) || [];
-  const next = [...prev, { userName: String(userName || 'عضو').slice(0, 40), q, a }].slice(-SMART_BOT_MAX_TURNS_PER_ROOM);
+  const next = [
+    ...prev,
+    {
+      userKey: String(userKey || '').slice(0, 80),
+      userName: String(userName || 'عضو').slice(0, 40),
+      q,
+      a,
+      ts: Date.now()
+    }
+  ].slice(-SMART_BOT_MAX_TURNS_PER_ROOM);
   if (smartBotRoomMemory.has(rid)) smartBotRoomMemory.delete(rid);
   smartBotRoomMemory.set(rid, next);
   while (smartBotRoomMemory.size > SMART_BOT_MAX_ROOMS_MEMORY) {
@@ -7567,17 +7587,448 @@ function pushSmartBotRoomMemory(roomId, userName, questionText, botReplyText) {
   }
 }
 
-function buildUniversalBotPrompts({ question, userName, roomName, speakerName, mainBotName, isVirtual, userTimeZone = 'UTC', roomHistory = [] }) {
+function findUserLastSmartBotTurn(roomHistory, userKey, userName) {
+  const list = Array.isArray(roomHistory) ? roomHistory : [];
+  const uKey = String(userKey || '').trim();
+  const uName = String(userName || '').trim();
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const t = list[i];
+    if (!t) continue;
+    if (uKey && t.userKey && t.userKey === uKey) return t;
+    if (uName && t.userName === uName) return t;
+  }
+  return list.length ? list[list.length - 1] : null;
+}
+
+function getSmartBotLiveCache(cacheKey) {
+  if (!cacheKey || !smartBotLiveCache.has(cacheKey)) return null;
+  const entry = smartBotLiveCache.get(cacheKey);
+  if (!entry || Date.now() - entry.ts > SMART_BOT_LIVE_CACHE_TTL_MS) {
+    smartBotLiveCache.delete(cacheKey);
+    return null;
+  }
+  return entry.val;
+}
+
+function setSmartBotLiveCache(cacheKey, val) {
+  if (!cacheKey || !val) return;
+  if (smartBotLiveCache.has(cacheKey)) smartBotLiveCache.delete(cacheKey);
+  smartBotLiveCache.set(cacheKey, { ts: Date.now(), val });
+  while (smartBotLiveCache.size > SMART_BOT_LIVE_CACHE_MAX) {
+    const oldest = smartBotLiveCache.keys().next().value;
+    if (oldest === undefined) break;
+    smartBotLiveCache.delete(oldest);
+  }
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) ? String.fromCharCode(code) : '';
+    })
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 3500) {
+  if (typeof fetch !== 'function') return null;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  try {
+    if (controller) {
+      timer = setTimeout(() => {
+        try { controller.abort(); } catch {}
+      }, timeoutMs);
+    }
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; ArabChatBot/1.0)',
+        'Accept-Language': 'ar,en;q=0.8'
+      },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    if (!resp.ok) return null;
+    return await resp.text();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function formatLiveTimestampInZone(dateMs, timeZone) {
+  if (!Number.isFinite(dateMs) || dateMs <= 0) return '';
+  try {
+    const d = new Date(dateMs);
+    return new Intl.DateTimeFormat('ar-EG', {
+      timeZone: timeZone || 'UTC',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    }).format(d);
+  } catch {
+    return new Date(dateMs).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+async function fetchGoogleNewsRssContext(query, timeZone, maxItems = 6) {
+  const cleanQuery = String(query || '').trim().slice(0, 140);
+  if (!cleanQuery) return '';
+  const cacheKey = `gnews:${cleanQuery.toLowerCase()}:${timeZone}`;
+  const cached = getSmartBotLiveCache(cacheKey);
+  if (cached !== null) return cached;
+
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=ar&gl=SA&ceid=SA:ar`;
+  const xml = await fetchTextWithTimeout(url, 3500);
+  if (!xml || !xml.includes('<item>')) return '';
+
+  const items = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let m;
+  while ((m = itemRe.exec(xml)) !== null && items.length < 24) {
+    const block = m[1];
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+    const pubMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+    const srcMatch = block.match(/<source[^>]*>([\s\S]*?)<\/source>/i);
+    const title = decodeXmlEntities(titleMatch ? titleMatch[1] : '');
+    const source = decodeXmlEntities(srcMatch ? srcMatch[1] : '');
+    const pubMs = pubMatch ? Date.parse(decodeXmlEntities(pubMatch[1])) : 0;
+    if (title) {
+      items.push({ title: title.slice(0, 180), source: source.slice(0, 48), pubMs: Number.isFinite(pubMs) ? pubMs : 0 });
+    }
+  }
+  if (!items.length) return '';
+
+  items.sort((a, b) => (b.pubMs || 0) - (a.pubMs || 0));
+  const top = items.slice(0, maxItems);
+  const lines = top.map((it) => {
+    const when = it.pubMs ? formatLiveTimestampInZone(it.pubMs, timeZone) : '';
+    const meta = [it.source, when].filter(Boolean).join(' - ');
+    return meta ? `• ${it.title} (${meta})` : `• ${it.title}`;
+  });
+  const formatted = lines.join('\n');
+  setSmartBotLiveCache(cacheKey, formatted);
+  return formatted;
+}
+
+const ESPN_LIVE_SOCCER_LEAGUES = [
+  { slug: 'uefa.champions', ar: 'دوري أبطال أوروبا' },
+  { slug: 'eng.1', ar: 'الدوري الإنجليزي' },
+  { slug: 'esp.1', ar: 'الدوري الإسباني' },
+  { slug: 'ita.1', ar: 'الدوري الإيطالي' },
+  { slug: 'ger.1', ar: 'الدوري الألماني' },
+  { slug: 'fra.1', ar: 'الدوري الفرنسي' },
+  { slug: 'ksa.1', ar: 'الدوري السعودي' },
+  { slug: 'afc.champions', ar: 'دوري أبطال آسيا' },
+  { slug: 'caf.champions', ar: 'دوري أبطال أفريقيا' }
+];
+
+const ARABIC_TO_ESPN_TEAM_HINTS = [
+  [/ريال\s*مدريد|الريال|الملكي/i, 'real madrid'],
+  [/برشلون[ةه]|البرسا|البارسا/i, 'barcelona'],
+  [/اتلتيكو|أتلتيكو/i, 'atletico'],
+  [/الهلال/i, 'al hilal'],
+  [/النصر/i, 'al nassr'],
+  [/الاتحاد/i, 'al ittihad'],
+  [/الاهلي|الأهلي/i, 'al ahli'],
+  [/الشباب/i, 'al shabab'],
+  [/ليفربول/i, 'liverpool'],
+  [/ارسنال|أرسنال/i, 'arsenal'],
+  [/مانشستر\s*سيتي|السيتي/i, 'manchester city'],
+  [/مانشستر\s*يونايتد|اليونايتد/i, 'manchester united'],
+  [/تشيلسي/i, 'chelsea'],
+  [/توتنهام/i, 'tottenham'],
+  [/بايرن/i, 'bayern'],
+  [/دورتموند/i, 'dortmund'],
+  [/باريس|سان\s*جيرمان/i, 'paris'],
+  [/يوفنتوس|اليوفي/i, 'juventus'],
+  [/ميلان/i, 'milan'],
+  [/انتر|إنتر/i, 'inter'],
+  [/نابولي/i, 'napoli'],
+  [/روما/i, 'roma']
+];
+
+function computeYmdWithOffset(timeZone, dayOffset = 0) {
+  const target = new Date(Date.now() + dayOffset * 86400000);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(target).replace(/-/g, '');
+  } catch {
+    return target.toISOString().slice(0, 10).replace(/-/g, '');
+  }
+}
+
+async function fetchEspnLiveMatchesContext(query, timeZone) {
+  const qNorm = normalizeArabicText(query);
+  let dayOffset = 0;
+  if (/(?:غدا|بكرا|بكره|الغد)/i.test(qNorm)) dayOffset = 1;
+  else if (/(?:امس|البارح|البارحه)/i.test(qNorm)) dayOffset = -1;
+
+  const ymd = computeYmdWithOffset(timeZone, dayOffset);
+  const cacheKey = `espn:${ymd}:${timeZone}`;
+  let allMatches = getSmartBotLiveCache(cacheKey);
+
+  if (!allMatches) {
+    const settled = await Promise.allSettled(
+      ESPN_LIVE_SOCCER_LEAGUES.map(async (lg) => {
+        const raw = await fetchTextWithTimeout(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${lg.slug}/scoreboard?dates=${ymd}`,
+          3200
+        );
+        if (!raw) return [];
+        let data = null;
+        try { data = JSON.parse(raw); } catch { return []; }
+        const events = Array.isArray(data?.events) ? data.events : [];
+        return events.map((ev) => {
+          const comp = ev?.competitions?.[0];
+          const competitors = Array.isArray(comp?.competitors) ? comp.competitors : [];
+          const home = competitors.find((c) => c.homeAway === 'home') || competitors[0];
+          const away = competitors.find((c) => c.homeAway === 'away') || competitors[1];
+          const homeName = home?.team?.displayName || home?.team?.shortDisplayName || '';
+          const awayName = away?.team?.displayName || away?.team?.shortDisplayName || '';
+          const homeScore = home?.score ?? '';
+          const awayScore = away?.score ?? '';
+          const state = ev?.status?.type?.state || '';
+          const detail = ev?.status?.type?.shortDetail || ev?.status?.type?.description || '';
+          const kickoffMs = ev?.date ? Date.parse(ev.date) : 0;
+          const kickoffLocal = kickoffMs
+            ? new Intl.DateTimeFormat('ar-EG', {
+                timeZone: timeZone || 'UTC',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: true
+              }).format(new Date(kickoffMs))
+            : '';
+          let statusAr = kickoffLocal ? `الساعة ${kickoffLocal}` : detail;
+          if (state === 'in') statusAr = `مباشر الآن (${homeScore}-${awayScore}) ${detail}`;
+          else if (state === 'post') statusAr = `انتهت (${homeScore}-${awayScore})`;
+          return {
+            leagueAr: lg.ar,
+            slug: lg.slug,
+            searchBlob: `${lg.ar} ${lg.slug} ${homeName} ${awayName}`.toLowerCase(),
+            line: `• [${lg.ar}] ${homeName} × ${awayName} — ${statusAr}`
+          };
+        });
+      })
+    );
+    allMatches = [];
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+        allMatches.push(...s.value);
+      }
+    }
+    if (allMatches.length) setSmartBotLiveCache(cacheKey, allMatches);
+  }
+
+  if (!Array.isArray(allMatches) || !allMatches.length) return '';
+
+  const hints = [];
+  for (const [re, en] of ARABIC_TO_ESPN_TEAM_HINTS) {
+    if (re.test(query) || re.test(qNorm)) hints.push(en);
+  }
+  if (/سعودي|روشن/i.test(qNorm)) hints.push('ksa.1');
+  if (/انجليزي|بريميرليج/i.test(qNorm)) hints.push('eng.1');
+  if (/اسباني|الليجا|لاليجا/i.test(qNorm)) hints.push('esp.1');
+  if (/ايطالي|كالتشيو/i.test(qNorm)) hints.push('ita.1');
+  if (/الماني|بوندسليجا/i.test(qNorm)) hints.push('ger.1');
+  if (/فرنسي/i.test(qNorm)) hints.push('fra.1');
+  if (/ابطال\s*اوروبا|الابطال/i.test(qNorm)) hints.push('uefa.champions');
+  if (/ابطال\s*اسيا/i.test(qNorm)) hints.push('afc.champions');
+  if (/ابطال\s*افريقيا/i.test(qNorm)) hints.push('caf.champions');
+
+  let selected = allMatches;
+  if (hints.length) {
+    const filtered = allMatches.filter((m) => hints.some((h) => m.searchBlob.includes(h)));
+    if (filtered.length) selected = filtered;
+  }
+  return selected.slice(0, 10).map((m) => m.line).join('\n');
+}
+
+function describeOpenMeteoCodeAr(code) {
+  const c = Number(code);
+  if (c === 0) return 'صحو وصافٍ';
+  if (c <= 3) return 'غائم جزئياً';
+  if (c === 45 || c === 48) return 'ضباب';
+  if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return 'ممطر';
+  if (c >= 71 && c <= 77) return 'ثلوج';
+  if (c >= 95) return 'عواصف رعدية';
+  return 'معتدل';
+}
+
+async function fetchOpenMeteoWeatherContext(query) {
+  const cleanedCity = String(query || '')
+    .replace(/(?:ما\s*هو|ما\s*هي|كيف|كم|اخبرني|أخبرني|حالة|حاله|درجة|درجه|الحرارة|الحراره|الطقس|طقس|الجو|جو|اليوم|الآن|الان|حاليا|حالياً|في|بمدينة|مدينة|بـ)\s*/gi, ' ')
+    .replace(/[؟?!.,،:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  if (!cleanedCity || cleanedCity.length < 2) return '';
+
+  const cacheKey = `weather:${cleanedCity.toLowerCase()}`;
+  const cached = getSmartBotLiveCache(cacheKey);
+  if (cached !== null) return cached;
+
+  const geoRaw = await fetchTextWithTimeout(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cleanedCity)}&count=1&language=ar&format=json`,
+    2800
+  );
+  if (!geoRaw) return '';
+  let geo = null;
+  try { geo = JSON.parse(geoRaw); } catch { return ''; }
+  const place = geo?.results?.[0];
+  if (!place || typeof place.latitude !== 'number' || typeof place.longitude !== 'number') return '';
+
+  const wxRaw = await fetchTextWithTimeout(
+    `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`,
+    2800
+  );
+  if (!wxRaw) return '';
+  let wx = null;
+  try { wx = JSON.parse(wxRaw); } catch { return ''; }
+  const cur = wx?.current;
+  if (!cur || typeof cur.temperature_2m !== 'number') return '';
+
+  const placeLabel = [place.name, place.country].filter(Boolean).join(' - ');
+  const summary = `• طقس ${placeLabel} الآن: ${Math.round(cur.temperature_2m)}°C، الحالة: ${describeOpenMeteoCodeAr(cur.weather_code)}، الرطوبة: ${cur.relative_humidity_2m ?? '--'}%، الرياح: ${cur.wind_speed_10m ?? '--'} كم/س.`;
+  setSmartBotLiveCache(cacheKey, summary);
+  return summary;
+}
+
+function buildContextualLiveQuery(cleanQ, roomHistory, userKey, userName, replyTo = null) {
+  const q = String(cleanQ || '').trim();
+  if (!q) return '';
+  const words = q.split(/\s+/).filter(Boolean);
+  const lastTurn = findUserLastSmartBotTurn(roomHistory, userKey, userName);
+  const prevQ = String(lastTurn?.q || '').trim();
+  const replySnippet = String(replyTo?.content || '').trim();
+
+  const isFollowUpCue =
+    words.length <= 4 ||
+    /^(?:و|طيب|طب|ماذا\s*عن|وش\s*عن|ايش\s*عن|إيش\s*عن|طيب\s*و|متى|كم|وين|فين|مين|من\s*فاز|ليش|لماذا|كيف|تفاصيل|اكثر|أكثر|كمل|بعد|غيره|هل\s*فاز|النتيجة|الموعد|القناة|الساعة)/i.test(q);
+
+  if (!isFollowUpCue || (!prevQ && !replySnippet)) return q;
+
+  const anchor = prevQ || replySnippet.slice(0, 120);
+  const anchorNorm = normalizeArabicText(anchor);
+  const strippedFollow = q
+    .replace(/^(?:طيب|طب|وبالنسبة\s*ل|بالنسبة\s*ل|ماذا\s*عن|وش\s*عن|ايش\s*عن|إيش\s*عن|عن|و)\s*/i, '')
+    .replace(/[؟?!.,،]+$/g, '')
+    .trim();
+
+  const isDetailOnly = /^(?:(?:اعطني|أعطني|عطني|هات|ممكن)?\s*(?:تفاصيل|تفصيل|معلومات|اكثر|أكثر|المزيد|كمل|وضح|اشرح|ليش|لماذا|متى|كم|وين|فين|مين|من|كيف|الساعة|القناة|القنوات|النتيجة|الموعد|هل\s*فاز|طيب|بعد|غيره|ماذا\s*حدث|ايش\s*صار|وش\s*صار|عن\s*هذا|بالتفصيل)(?:\s+(?:اكثر|أكثر|عنها|عنه|المباراة|الخبر|الموضوع|اليوم|الآن|الان))?)$/i.test(strippedFollow);
+  if (isDetailOnly) {
+    return `${anchor} ${strippedFollow}`.trim().slice(0, 160);
+  }
+
+  if (/(?:اخبار|خبر|عاجل|مستجدات|احداث)/i.test(anchorNorm) && strippedFollow.length >= 2) {
+    return `آخر أخبار ${strippedFollow}`.slice(0, 160);
+  }
+  if (/(?:مباراة|مباريات|ماتش|دوري|كاس|نتيجة|كورة|كرة)/i.test(anchorNorm) && strippedFollow.length >= 2) {
+    return `مباراة ${strippedFollow} اليوم`.slice(0, 160);
+  }
+  if (/(?:طقس|الجو|درجة\s*الحرارة|الحرارة)/i.test(anchorNorm) && strippedFollow.length >= 2) {
+    return `طقس ${strippedFollow}`.slice(0, 160);
+  }
+  if (/(?:سعر|اسعار|دولار|ذهب|نفط|صرف|عملة)/i.test(anchorNorm) && strippedFollow.length >= 2) {
+    return `سعر ${strippedFollow} اليوم`.slice(0, 160);
+  }
+
+  return `${anchor} ${q}`.trim().slice(0, 160);
+}
+
+function classifyLiveBotIntent(effectiveQuery, cleanQ) {
+  const combined = `${effectiveQuery || ''} ${cleanQ || ''}`.trim();
+  const norm = normalizeArabicText(combined);
+  if (!norm || norm.length < 3) return { skip: true };
+
+  // Pure greetings / social banter / jokes — keep instant with zero web requests
+  const pureSocialRe = /^(?:هلا|اهلا|مرحبا|السلام\s*عليكم|وعليكم\s*السلام|صباح\s*الخير|مساء\s*الخير|مساء\s*النور|كيفك|كيف\s*حالك|شخبارك|اخبارك|وش\s*اخبارك|ايش\s*اخبارك|تمام|الحمد\s*لله|شكرا|يسلمو|تسلم|احبك|منور|منوره|باي|مع\s*السلامة|تصبح\s*على\s*خير|نكته|نكتة|قول\s*نكته|احكي\s*نكته|لغز|حزورة|فزورة|شعر|بيت\s*شعر|غزل|مدح|دعاء|صل\s*على\s*النبي)+$/i;
+  if (pureSocialRe.test(norm)) return { skip: true };
+
+  const isSports = /(?:مباراة|مباريات|ماتش|دوري|كاس|ابطال|ريال\s*مدريد|الريال|برشلون|الهلال|النصر|الاتحاد|الاهلي|الزمالك|ليفربول|ارسنال|سيتي|يونايتد|تشيلسي|بايرن|باريس|يوفنتوس|ميلان|انتر|نتيجة|نتائج|فاز|خسر|هدف|اهداف|تشكيلة|ملعب|منتخب|كورة|كرة\s*القدم|شوط|الترتيب|هداف)/i.test(norm);
+  const isWeather = /(?:طقس|الطقس|الجو|درجة\s*الحرارة|الحرارة|مطر|امطار|رطوبة|رياح)/i.test(norm);
+  const isNewsOrLive = /(?:اخبار|خبر|عاجل|احداث|مستجدات|اليوم|الان|حاليا|اخر|احدث|جديد|سعر|اسعار|دولار|ريال|جنيه|يورو|ذهب|نفط|بيتكوين|عملة|صرف|حرب|غزة|اليمن|السعودية|مصر|سوريا|العراق|لبنان|فلسطين|السودان|الاردن|المغرب|الجزائر|تونس|الكويت|الامارات|قطر|عمان|البحرين|ليبيا|امريكا|ايران|روسيا|اوكرانيا|الصين|اوروبا|ترامب|رئيس|حكومة|زلزال|عاصفة|رمضان|العيد|2025|2026|2027|نتيجة|متى|من\s*هو|من\s*هي|ما\s*هو|ما\s*هي|كم\s*سعر|كم\s*وصل|ايش\s*صار|وش\s*صار|ماذا\s*حدث)/i.test(norm);
+
+  if (!isSports && !isWeather && !isNewsOrLive) {
+    return { skip: true };
+  }
+  return { skip: false, isSports, isWeather, isNewsOrLive };
+}
+
+async function fetchLiveContextForBotQuestion({ cleanQ, effectiveQuery, timeCtx }) {
+  try {
+    const query = String(effectiveQuery || cleanQ || '').trim();
+    if (!query) return '';
+    const intent = classifyLiveBotIntent(query, cleanQ);
+    if (intent.skip) return '';
+
+    const tz = timeCtx?.timeZone || 'UTC';
+    const tasks = [];
+
+    if (intent.isSports) {
+      tasks.push(
+        fetchEspnLiveMatchesContext(query, tz).then((txt) => (txt ? `مباريات ونتائج حية (بتوقيت السائل ${tz}):\n${txt}` : ''))
+      );
+      tasks.push(
+        fetchGoogleNewsRssContext(query, tz, 4).then((txt) => (txt ? `آخر الأخبار الرياضية:\n${txt}` : ''))
+      );
+    } else if (intent.isWeather) {
+      tasks.push(
+        fetchOpenMeteoWeatherContext(query).then((txt) => (txt ? `بيانات الطقس الحية:\n${txt}` : ''))
+      );
+      tasks.push(
+        fetchGoogleNewsRssContext(query, tz, 3).then((txt) => (txt ? `أخبار الطقس:\n${txt}` : ''))
+      );
+    } else {
+      tasks.push(
+        fetchGoogleNewsRssContext(query, tz, 6).then((txt) => (txt ? `أحدث الأخبار والمستجدات الحية الآن:\n${txt}` : ''))
+      );
+    }
+
+    const settled = await Promise.allSettled(tasks);
+    const sections = settled
+      .filter((s) => s.status === 'fulfilled' && s.value)
+      .map((s) => s.value);
+
+    return sections.join('\n\n').slice(0, 2200);
+  } catch {
+    return '';
+  }
+}
+
+function buildUniversalBotPrompts({ question, userName, userKey = '', roomName, speakerName, mainBotName, isVirtual, userTimeZone = 'UTC', roomHistory = [], liveContext = '', replyTo = null }) {
   const cleanQuestion = stripBotMentionFromQuestion(question, speakerName, mainBotName);
   const timeCtx = resolveSafeUserTimeContext(userTimeZone);
   const persona = isVirtual
     ? `أنت عضو عربي ودود وخفيف الظل اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
     : `أنت "${speakerName}"، مساعد دردشة عربي ذكي وودود في غرفة "${roomName}".`;
-  const timeDirective = `الوقت والتاريخ الحاليان حسب جهاز السائل (${timeCtx.timeZone}): ${timeCtx.localDateAr}، الساعة ${timeCtx.localTimeAr} (${timeCtx.localIsoLike}). اعتمد هذه المنطقة الزمنية (${timeCtx.timeZone}) حصراً عند حساب الساعة أو التاريخ أو فرق التوقيت للسائل.`;
-  const sysPrompt = `${persona} ${timeDirective} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات والنكت والأسئلة المفتوحة والمتابعة المرتبطة بالأسئلة السابقة. التزم بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 45 كلمة نهائياً. لا تكتب مقالات ولا قوائم طويلة ولا رموز ماركداون ولا تعتذر.`;
+  const timeDirective = `الوقت والتاريخ الحاليان حسب جهاز السائل (${timeCtx.timeZone}): ${timeCtx.localDateAr}، الساعة ${timeCtx.localTimeAr} (${timeCtx.localIsoLike}). اعتمد هذه المنطقة الزمنية (${timeCtx.timeZone}) حصراً عند ذكر الساعة أو التاريخ أو مواعيد المباريات.`;
+  const contextDirective = `تذكر سياق الحوار السابق بدقة: إذا أرسل السائل "${userName}" سؤالاً متابعاً أو مختصراً (مثل: والسعودية؟ / وبرشلونة؟ / ومتى؟ / تفاصيل أكثر / لماذا؟ / كم؟)، فاربطه مباشرة بآخر سؤال وحوار سابق لنفس السائل أو للغرفة دون نسيان الموضوع.`;
+  const replyDirective = replyTo?.content
+    ? `السائل يرد مباشرة على هذه الرسالة السابقة للبوت: "${String(replyTo.content).slice(0, 160)}". اربط إجابتك بها مباشرة.`
+    : '';
+  const liveDirective = liveContext
+    ? `\n\n[بيانات حية ومحدثة الآن لحظة بلحظة]:\n${liveContext}\n[تعليمات صارمة]: اعتمد على هذه البيانات الحية المرفقة أعلاه لتقديم إجابة دقيقة ومحدثة الآن (الأخبار العاجلة، مواعيد ونتائج المباريات بتوقيت السائل، الطقس، الأسعار)، ولا تعتذر أبداً عن عدم الوصول للإنترنت أو الأخبار الحية ما دامت هذه البيانات أمامك.`
+    : '';
+  const sysPrompt = `${persona} ${timeDirective} ${contextDirective} ${replyDirective} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية وواضحة. التزم بالاختصار المفيد: من سطر إلى 3 أسطر قصيرة وبما لا يتجاوز 70 كلمة كحد أقصى. لا تكتب مقالات طويلة ولا رموز ماركداون.${liveDirective}`.trim();
   const userPrompt = (cleanQuestion || String(question || '').trim()).slice(0, 500);
   const safeHistory = Array.isArray(roomHistory) ? roomHistory.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
-  return { cleanQuestion, sysPrompt, userPrompt, historyTurns: safeHistory, timeCtx };
+  return { cleanQuestion, sysPrompt, userPrompt, userName: String(userName || 'عضو'), userKey: String(userKey || ''), historyTurns: safeHistory, timeCtx };
 }
 
 const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
@@ -7663,9 +8114,11 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
     }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
     const generationConfig = {
-      temperature: 0.7,
-      maxOutputTokens: 450
+      temperature: 0.65,
+      maxOutputTokens: 550
     };
+    const speakerLabel = String(options?.userName || '').trim();
+    const formattedCurrentUserPrompt = speakerLabel ? `${speakerLabel}: ${userPrompt}` : userPrompt;
 
     const contents = [];
     if (useMinimalPayload) {
@@ -7674,7 +8127,7 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
         : '';
       contents.push({
         role: 'user',
-        parts: [{ text: `${sysPrompt}${historyBlock}\n\nرسالة المستخدم: ${userPrompt}` }]
+        parts: [{ text: `${sysPrompt}${historyBlock}\n\nرسالة المستخدم الحالية: ${formattedCurrentUserPrompt}` }]
       });
     } else {
       for (const turn of historyTurns) {
@@ -7683,7 +8136,7 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
           contents.push({ role: 'model', parts: [{ text: turn.a }] });
         }
       }
-      contents.push({ role: 'user', parts: [{ text: userPrompt }] });
+      contents.push({ role: 'user', parts: [{ text: formattedCurrentUserPrompt }] });
     }
 
     const requestPayload = useMinimalPayload
@@ -7743,7 +8196,7 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
       .filter((p) => typeof p?.text === 'string' && !p.thought)
       .map((p) => p.text)
       .join(' ');
-    const text = enforceConciseArabicWords(rawText, 45);
+    const text = enforceConciseArabicWords(rawText, 75);
     if (!text) {
       if (useSearchTool) {
         try {
@@ -7819,9 +8272,10 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, options
 }
 
 async function callWelcomeBotGemini(apiKey, promptCtx) {
-  const { sysPrompt, userPrompt, historyTurns } = buildUniversalBotPrompts(promptCtx);
+  const { sysPrompt, userPrompt, userName, historyTurns } = buildUniversalBotPrompts(promptCtx);
   return await callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, {
     useSearchTool: false,
+    userName,
     historyTurns
   });
 }
@@ -7836,7 +8290,7 @@ function isInvalidPublicAiOutput(text) {
 
 async function callPollinationsKeylessAi(promptCtx) {
   if (typeof fetch !== 'function') return { text: null, errorReason: 'fetch unavailable' };
-  const { sysPrompt, userPrompt, historyTurns } = buildUniversalBotPrompts(promptCtx);
+  const { sysPrompt, userPrompt, userName, historyTurns } = buildUniversalBotPrompts(promptCtx);
   const messagesPayload = [{ role: 'system', content: sysPrompt }];
   for (const turn of historyTurns || []) {
     if (turn?.q && turn?.a) {
@@ -7844,7 +8298,7 @@ async function callPollinationsKeylessAi(promptCtx) {
       messagesPayload.push({ role: 'assistant', content: turn.a });
     }
   }
-  messagesPayload.push({ role: 'user', content: userPrompt });
+  messagesPayload.push({ role: 'user', content: userName ? `${userName}: ${userPrompt}` : userPrompt });
   const errors = [];
 
   for (const modelName of KEYLESS_AI_MODELS) {
@@ -7883,7 +8337,7 @@ async function callPollinationsKeylessAi(promptCtx) {
       } catch {
         rawText = rawBody;
       }
-      const cleaned = enforceConciseArabicWords(rawText, 45);
+      const cleaned = enforceConciseArabicWords(rawText, 75);
       if (cleaned && !isInvalidPublicAiOutput(cleaned)) {
         recordWelcomeBotGeminiStatus({ ok: true, model: modelName, provider: 'pollinations' });
         return { text: cleaned, provider: 'pollinations', model: modelName };
@@ -7910,17 +8364,25 @@ function textContainsNormalizedBotName(content, botName) {
   return re.test(normText);
 }
 
-function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = null) {
+function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = null, replyTo = null) {
   const norm = normalizeArabicText(content);
   if (!norm) return null;
   const mainBotName = String(s.welcome_bot_name || 'النظام').trim();
   const targetMentionId = String(mentionedUserId || '').trim();
+  const replySenderKey = String(replyTo?.senderKey || '').trim();
   const explicitBotRegex = /(?:^|\s|[،.!؟:?؛\-])(?:يا\s*بوت|يابوت|يا\s*مساعد|البوت|المساعد|بوت|@?النظام|@?bot|@?مساعد)(?=$|\s|[،,.!؟:?؛\-ـ])/i;
   const isExplicitBotMention = explicitBotRegex.test(String(content || '')) || explicitBotRegex.test(norm);
 
   if (s.welcome_bot_mode === 'virtual_members') {
     const vms = getActiveVirtualMembersForRooms();
     const sorted = vms.slice().sort((a, b) => (a.roomId === roomId ? -1 : b.roomId === roomId ? 1 : 0));
+    if (replySenderKey.startsWith('virtual:')) {
+      const byReplyVm = sorted.find((v) => v.key === replySenderKey);
+      if (byReplyVm) return byReplyVm;
+    }
+    if (replySenderKey === 'system:welcomebot') {
+      return sorted[0] || { key: 'system:welcomebot', name: mainBotName || 'النظام', avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
+    }
     if (targetMentionId.startsWith('virtual:')) {
       const byId = sorted.find((v) => v.key === targetMentionId);
       if (byId && textContainsNormalizedBotName(content, byId.name)) return byId;
@@ -7935,7 +8397,7 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
     return null;
   }
 
-  if (targetMentionId === 'system:welcomebot') {
+  if (replySenderKey === 'system:welcomebot' || targetMentionId === 'system:welcomebot') {
     return { key: 'system:welcomebot', name: mainBotName || 'النظام', avatarUrl: s.welcome_bot_avatar || '', role: 'vip', isVirtual: false };
   }
   if (mainBotName && textContainsNormalizedBotName(content, mainBotName)) {
@@ -7947,14 +8409,14 @@ function findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId = nu
   return null;
 }
 
-async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null, messageId = null, userTimeZone = 'UTC' } = {}) {
+async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedUserId = null, messageId = null, userTimeZone = 'UTC', replyTo = null } = {}) {
   try {
     if (!entry || !roomId || !content) return;
     if (String(entry.key || '').startsWith('system:') || String(entry.key || '').startsWith('virtual:')) return;
     const s = db.getSiteSettings();
     if (Number(s.welcome_bot_enabled ?? 1) === 0) return;
 
-    const speaker = findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId);
+    const speaker = findAddressedWelcomeBotSpeaker(content, roomId, s, mentionedUserId, replyTo);
     if (!speaker) return;
 
     const now = Date.now();
@@ -7992,15 +8454,30 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     }
 
     const roomHistory = getSmartBotRoomHistory(roomId);
+    const timeCtx = resolveSafeUserTimeContext(userTimeZone);
+    const effectiveLiveQuery = !reply
+      ? buildContextualLiveQuery(cleanQ || content, roomHistory, entry.key, entry.name, replyTo)
+      : '';
+    const liveContext = !reply && effectiveLiveQuery
+      ? await fetchLiveContextForBotQuestion({
+          cleanQ: cleanQ || content,
+          effectiveQuery: effectiveLiveQuery,
+          timeCtx
+        })
+      : '';
+
     const promptCtx = {
       question: content,
       userName: entry.name,
+      userKey: entry.key,
       roomName,
       speakerName: speaker.name,
       mainBotName,
       isVirtual: Boolean(speaker.isVirtual),
-      userTimeZone: String(userTimeZone || 'UTC'),
-      roomHistory
+      userTimeZone: timeCtx.timeZone,
+      roomHistory,
+      liveContext,
+      replyTo
     };
 
     if (!reply && apiKey) {
@@ -8040,7 +8517,10 @@ async function maybeHandleWelcomeBotMention(entry, roomId, content, { mentionedU
     }
 
     if (shouldSaveMemory && reply) {
-      pushSmartBotRoomMemory(roomId, entry.name, cleanQ || content, reply);
+      const storedQuestion = effectiveLiveQuery && effectiveLiveQuery !== (cleanQ || content)
+        ? `${cleanQ || content} (${effectiveLiveQuery})`
+        : (cleanQ || content);
+      pushSmartBotRoomMemory(roomId, entry.name, storedQuestion, reply, entry.key);
     }
 
     const stillOnline = [...onlinePresenceMap.values()].some((e) => e.roomId === roomId);
@@ -10482,7 +10962,8 @@ async function processIncomingChatMessage(entry, payload = {}) {
     maybeHandleWelcomeBotMention(entry, targetRoomId, content, {
       mentionedUserId,
       messageId: msg?.id,
-      userTimeZone: incomingUserTz
+      userTimeZone: incomingUserTz,
+      replyTo
     }).catch(() => {});
   }
 
