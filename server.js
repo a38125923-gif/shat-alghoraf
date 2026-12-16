@@ -7118,10 +7118,21 @@ function checkQuizBotAnswer(entry, content) {
     bot.currentQ = null;
     bot.hintSent = false;
 
+    let winnerNotif = null;
     if (entry.userId) {
       db.adjustUserCoins(entry.userId, earnedPoints);
       db.incrementQuizPoints(entry.userId, earnedPoints);
       syncUserPresence(entry.userId);
+      const winnerTargetKey = String(entry.key || `user:${entry.userId}`).trim();
+      winnerNotif = db.addNotification({
+        targetKey: winnerTargetKey,
+        title: '🏆 جائزة مسابقة الشات',
+        body: `مبروك! لقد ربحت ${earnedPoints} روبي من مسابقة الشات`,
+        category: 'quiz_reward'
+      });
+      if (winnerNotif) {
+        emitNotificationToUser(null, winnerTargetKey, winnerNotif);
+      }
       db.flushWrites().catch(() => {});
     }
 
@@ -7139,7 +7150,8 @@ function checkQuizBotAnswer(entry, content) {
         roundSeq,
         winnerKey: entry.key,
         winnerName: entry.name,
-        points: earnedPoints
+        points: earnedPoints,
+        rewardNotif: winnerNotif || null
       });
     }
     emitQuizBotState(entry.roomId);
@@ -8405,12 +8417,14 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       details: `${durLabel} / ${updated.quiz_reward_coins} روبي (${updated.quiz_card_size || 'medium'})`
     });
     await db.flushWrites();
+    const activeQuizRooms = [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid);
     return {
       status: 200,
       data: {
         ok: true,
+        active: activeQuizRooms.length > 0,
         settings: pubSettings,
-        activeQuizRooms: [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid)
+        activeQuizRooms
       }
     };
   }

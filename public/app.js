@@ -4067,6 +4067,10 @@
       if (notif.body) showToast(notif.body);
       else if (notif.title) showToast(notif.title);
     }
+    const socialModalEl = $('socialModal');
+    if (socialModalEl && !socialModalEl.classList.contains('hidden') && socialModalEl.dataset.mode === 'notifications') {
+      renderNotificationsModalList();
+    }
     return true;
   }
 
@@ -7152,6 +7156,9 @@
 
   async function toggleRoomQuizBot() {
     if (!state.currentRoom || !isExclusiveOwnerObj(state.user)) return;
+    const btn = $('roomQuizToggleBtn');
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       const res = await api('/api/chat/quiz/toggle', {
         method: 'POST',
@@ -7167,6 +7174,8 @@
       renderQuizBotRoomBar();
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      if (btn && document.body.contains(btn)) btn.disabled = false;
     }
   }
 
@@ -7217,14 +7226,23 @@
         toggleBtn.type = 'button';
         toggleBtn.id = 'roomQuizToggleBtn';
         toggleBtn.className = 'quiz-bot-toggle-btn';
-        toggleBtn.innerHTML = '<i class="fa-solid fa-power-off"></i> <span id="roomQuizToggleLbl">تشغيل</span>';
+        toggleBtn.innerHTML = '<i class="fa-solid fa-play"></i> <span id="roomQuizToggleLbl">تشغيل البوت</span>';
         toggleBtn.addEventListener('click', toggleRoomQuizBot);
         bar.appendChild(toggleBtn);
       }
-      toggleBtn.classList.remove('hidden');
-      toggleBtn.classList.toggle('stopped', !isActive);
-      const toggleLbl = $('roomQuizToggleLbl');
-      if (toggleLbl) toggleLbl.textContent = isActive ? 'إيقاف البوت' : 'تشغيل البوت';
+      toggleBtn.classList.remove('hidden', 'stopped');
+      toggleBtn.dataset.active = isActive ? '1' : '0';
+      if (isActive) {
+        toggleBtn.style.background = 'linear-gradient(135deg,#dc2626,#b91c1c)';
+        toggleBtn.style.borderColor = '#ef4444';
+        toggleBtn.style.color = '#ffffff';
+        toggleBtn.innerHTML = '<i class="fa-solid fa-stop"></i> <span id="roomQuizToggleLbl">إيقاف البوت</span>';
+      } else {
+        toggleBtn.style.background = 'linear-gradient(135deg,#16a34a,#15803d)';
+        toggleBtn.style.borderColor = '#22c55e';
+        toggleBtn.style.color = '#ffffff';
+        toggleBtn.innerHTML = '<i class="fa-solid fa-play"></i> <span id="roomQuizToggleLbl">تشغيل البوت</span>';
+      }
     }
   }
 
@@ -14694,7 +14712,24 @@
   // ==========================================
   // SOCIAL MODALS (NOTIFICATIONS, FRIENDS, PM, WALL, REPORTS)
   // ==========================================
+  function renderNotificationsModalList() {
+    const bodyEl = $('socialModalBody');
+    if (!bodyEl) return;
+    const list = (state.social.notifications || []).filter((n) => n && n.category !== 'news');
+    bodyEl.innerHTML = list.length
+      ? list.map((n) => `
+          <div class="admin-list-card" style="flex-direction:column;align-items:flex-start;">
+            <strong>${escapeHtml(n.title)}</strong>
+            <div>${escapeHtml(n.body)}</div>
+            <span class="muted">${new Date(n.created_at).toLocaleString('ar-EG')}</span>
+          </div>
+        `).join('')
+      : '<div class="muted">لا توجد إشعارات جديدة.</div>';
+  }
+
   async function openSocialModal(mode, pmTarget = null) {
+    const modalEl = $('socialModal');
+    if (modalEl) modalEl.dataset.mode = String(mode || '');
     $('socialModalBody').innerHTML = '<div class="muted">جاري التحميل...</div>';
     openModal('socialModal');
     try {
@@ -14713,16 +14748,7 @@
         if (n) n.is_read = 1;
       });
       updateNotificationBadge(0);
-      const list = (state.social.notifications || []).filter((n) => n && n.category !== 'news');
-      $('socialModalBody').innerHTML = list.length
-        ? list.map((n) => `
-            <div class="admin-list-card" style="flex-direction:column;align-items:flex-start;">
-              <strong>${escapeHtml(n.title)}</strong>
-              <div>${escapeHtml(n.body)}</div>
-              <span class="muted">${new Date(n.created_at).toLocaleString('ar-EG')}</span>
-            </div>
-          `).join('')
-        : '<div class="muted">لا توجد إشعارات جديدة.</div>';
+      renderNotificationsModalList();
       return;
     }
 
@@ -16798,6 +16824,25 @@
         onQuizWon(payload) {
           if (payload?.roomId && state.currentRoom?.id && payload.roomId !== state.currentRoom.id) return;
           playNotificationChime('quiz_win', { dedupKey: `quiz_win:${payload?.roundSeq || Date.now()}` });
+          if (payload?.winnerKey && state.user?.key && payload.winnerKey === state.user.key) {
+            const rewardPts = Number(payload?.points) || 0;
+            const notifObj = payload?.rewardNotif && typeof payload.rewardNotif === 'object'
+              ? payload.rewardNotif
+              : (rewardPts > 0
+                ? {
+                    id: `quiz_win_local:${payload?.roomId || ''}:${payload?.roundSeq || Date.now()}`,
+                    target_key: state.user.key,
+                    title: '🏆 جائزة مسابقة الشات',
+                    body: `مبروك! لقد ربحت ${rewardPts} روبي من مسابقة الشات`,
+                    category: 'quiz_reward',
+                    is_read: 0,
+                    created_at: new Date().toISOString()
+                  }
+                : null);
+            if (notifObj) {
+              deliverRealtimeNotificationToUi(notifObj, { showToastAlert: true });
+            }
+          }
         }
       }
     }).catch((err) => {
