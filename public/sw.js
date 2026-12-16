@@ -1,3 +1,5 @@
+const PWA_ICON_CACHE = 'asil-pwa-icon-v1';
+
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
 });
@@ -6,7 +8,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     try {
       const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
+      await Promise.all(keys.filter((k) => k !== PWA_ICON_CACHE).map((k) => caches.delete(k)));
     } catch {
       // ignore cache cleanup errors
     }
@@ -14,11 +16,11 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-// Lightweight navigation-only network pass-through (no CacheStorage, no Socket.io/API interception)
-// Keeps chat updates instant while satisfying Chrome standalone PWA installability.
+// Network-First for PWA manifest & dynamic app icon, plus lightweight navigation pass-through
+// (no Socket.io or general API interception) to keep chat instant and auto-refresh icons.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (!req || req.method !== 'GET' || req.mode !== 'navigate') return;
+  if (!req || req.method !== 'GET') return;
   let url;
   try {
     url = new URL(req.url);
@@ -26,6 +28,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+
+  const isManifestOrAppIcon =
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/api/app-icon.png';
+
+  if (isManifestOrAppIcon) {
+    event.respondWith((async () => {
+      try {
+        const netResp = await fetch(req, { cache: 'no-cache' });
+        if (netResp && netResp.ok) {
+          const clone = netResp.clone();
+          caches.open(PWA_ICON_CACHE).then((cache) => cache.put(req, clone)).catch(() => {});
+        }
+        return netResp;
+      } catch {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        return new Response('', { status: 503, statusText: 'Offline' });
+      }
+    })());
+    return;
+  }
+
+  if (req.mode !== 'navigate') return;
   if (url.pathname.startsWith('/socket.io/') || url.pathname.startsWith('/api/')) return;
 
   event.respondWith(

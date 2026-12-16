@@ -526,9 +526,13 @@ try {
   baseManifestTemplate = null;
 }
 
-app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
-  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
+let cachedIconVersion = 5;
+let cachedManifestJsonStr = '';
+let cachedIndexHtmlBuf = null;
+let cachedIndexHtmlEtag = '';
+
+function buildDynamicManifestJsonString(iconVer) {
+  const safeVer = (Number.isFinite(Number(iconVer)) && Number(iconVer) > 0) ? Math.floor(Number(iconVer)) : 5;
   const base =
     baseManifestTemplate && typeof baseManifestTemplate === 'object'
       ? { ...baseManifestTemplate }
@@ -552,13 +556,20 @@ app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
   base.short_name = 'شات العرب الاصيل';
   base.start_url = '/';
   base.scope = '/';
+  const verIconUrl = `${CANONICAL_SITE_URL}api/app-icon.png?v=${safeVer}`;
   base.icons = [
-    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-    { src: `${CANONICAL_SITE_URL}api/app-icon.png?v=4`, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    { src: verIconUrl, sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: verIconUrl, sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: verIconUrl, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: verIconUrl, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
   ];
-  return res.status(200).send(JSON.stringify(base, null, 2));
+  return JSON.stringify(base, null, 2);
+}
+
+app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.status(200).send(cachedManifestJsonStr || buildDynamicManifestJsonString(cachedIconVersion));
 });
 
 const ASSET_HASH_TARGETS = [
@@ -613,9 +624,21 @@ function renderVersionedHtmlFile(absPath) {
   return Buffer.from(html, 'utf8');
 }
 
-const CACHED_INDEX_HTML = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html'));
-const INDEX_HTML_ETAG = `"idx-${BUILD_ASSET_VERSION}"`;
+const RAW_VERSIONED_INDEX_HTML_STR = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html')).toString('utf8');
 const CACHED_ADMIN_HTML = renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'));
+
+function rebuildCachedIconVersionOutputs(iconUpdatedAt) {
+  const nextVer = (Number.isFinite(Number(iconUpdatedAt)) && Number(iconUpdatedAt) > 0)
+    ? Math.floor(Number(iconUpdatedAt))
+    : 5;
+  cachedIconVersion = nextVer;
+  const renderedHtml = RAW_VERSIONED_INDEX_HTML_STR.replace(/(api\/app-icon\.png)\?v=4\b/g, `$1?v=${nextVer}`);
+  cachedIndexHtmlBuf = Buffer.from(renderedHtml, 'utf8');
+  cachedIndexHtmlEtag = `"idx-${BUILD_ASSET_VERSION}-i${nextVer}"`;
+  cachedManifestJsonStr = buildDynamicManifestJsonString(nextVer);
+}
+
+rebuildCachedIconVersionOutputs(5);
 
 function setNoCacheHeaders(res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -628,13 +651,13 @@ app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.get(['/', '/index.html'], (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-  res.setHeader('ETag', INDEX_HTML_ETAG);
+  res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
-  if (ifNoneMatch && (ifNoneMatch === INDEX_HTML_ETAG || ifNoneMatch === `W/${INDEX_HTML_ETAG}`)) {
+  if (ifNoneMatch && (ifNoneMatch === cachedIndexHtmlEtag || ifNoneMatch === `W/${cachedIndexHtmlEtag}`)) {
     return res.status(304).end();
   }
-  return res.status(200).send(CACHED_INDEX_HTML);
+  return res.status(200).send(cachedIndexHtmlBuf);
 });
 
 app.use('/uploads', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
@@ -772,7 +795,7 @@ app.get('/api/app-icon.png', async (req, res) => {
       const fbBuf = await fs.promises.readFile(fallbackPath);
       const fbEtag = `"fb-${crypto.createHash('sha1').update(fbBuf).digest('hex').slice(0, 12)}"`;
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
       res.setHeader('ETag', fbEtag);
       if (req.headers['if-none-match'] === fbEtag) return res.status(304).end();
       return res.status(200).send(fbBuf);
@@ -794,7 +817,7 @@ app.get('/api/app-icon.png', async (req, res) => {
       nowMs < dynamicAppIconCache.expiresAt
     ) {
       res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
       res.setHeader('ETag', dynamicAppIconCache.etag);
       if (req.headers['if-none-match'] === dynamicAppIconCache.etag) return res.status(304).end();
       return res.status(200).send(dynamicAppIconCache.buf);
@@ -864,7 +887,7 @@ app.get('/api/app-icon.png', async (req, res) => {
     };
 
     res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
     res.setHeader('ETag', etag);
     if (req.headers['if-none-match'] === etag) return res.status(304).end();
     return res.status(200).send(converted.buf);
@@ -5727,10 +5750,18 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
   if (body.site_logo !== undefined) {
     const chk = validateHttpsOrLocalUrl(body.site_logo, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `شعار الموقع: ${chk.error}` });
+    const nextLogoVal = String(chk.value || '').trim();
+    if (nextLogoVal !== prevSiteLogo || body.iconUpdatedAt !== undefined) {
+      body.iconUpdatedAt = Date.now();
+    }
   }
   const updatedSettings = db.updateSiteSettings(body);
-  if (body.site_logo !== undefined && String(updatedSettings?.site_logo || '').trim() !== prevSiteLogo) {
+  const logoOrIconChanged =
+    (body.site_logo !== undefined && String(updatedSettings?.site_logo || '').trim() !== prevSiteLogo) ||
+    body.iconUpdatedAt !== undefined;
+  if (logoOrIconChanged) {
     invalidateDynamicAppIconCache();
+    rebuildCachedIconVersionOutputs(updatedSettings?.iconUpdatedAt || Date.now());
   }
   reconcileQuizBotWithSettings(updatedSettings);
   const pubSettings = db.getPublicSiteSettings();
@@ -12785,6 +12816,11 @@ function start() {
         io.emit('ranks', ranks || db.getAllRanks());
       },
       onSettingsChanged(settings) {
+        const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
+        if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
+          invalidateDynamicAppIconCache();
+          rebuildCachedIconVersionOutputs(syncedIconVer);
+        }
         reconcileQuizBotWithSettings(settings);
         if (!io) return;
         io.emit('settings', db.getPublicSiteSettings(settings));
@@ -12792,6 +12828,10 @@ function start() {
     })
     .then(() => {
       dbReady = true;
+      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
+      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
+        rebuildCachedIconVersionOutputs(bootIconVer);
+      }
 
       // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
       restoreQuizBotOnStartup();

@@ -4425,14 +4425,20 @@
         loadBankUsers('');
       }
 
+      let savedSiteLogoSnapshot = String(s.site_logo || '').trim();
+      let siteLogoTouched = false;
       const updateLogoPrev = (url) => {
         const img = $('cmsSiteLogoPreview');
         if (!img) return;
         if (url) { img.src = url; img.classList.remove('hidden'); }
         else { img.src = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E'; img.classList.add('hidden'); }
       };
-      $('cmsSiteLogo')?.addEventListener('input', (e) => updateLogoPrev(e.target.value.trim()));
+      $('cmsSiteLogo')?.addEventListener('input', (e) => {
+        siteLogoTouched = true;
+        updateLogoPrev(e.target.value.trim());
+      });
       $('cmsSiteLogoClearBtn')?.addEventListener('click', () => {
+        siteLogoTouched = true;
         if ($('cmsSiteLogo')) $('cmsSiteLogo').value = '';
         updateLogoPrev('');
       });
@@ -4445,6 +4451,7 @@
           fd.append('file', processed.file);
           const up = await api('/api/upload/site-logo', { method: 'POST', body: fd });
           if (up?.url) {
+            siteLogoTouched = true;
             if ($('cmsSiteLogo')) $('cmsSiteLogo').value = up.url;
             updateLogoPrev(up.url);
             showToast('تم رفع الشعار! اضغط حفظ وتحديث المظهر لتطبيقه.');
@@ -4468,10 +4475,12 @@
           if (logoUrl && !isSafeHttpsOrLocalUrlClient(logoUrl, true)) {
             return showToast('رابط شعار الموقع يجب أن يبدأ بـ https:// أو يكون رابطاً محلياً.', true);
           }
+          const isLogoUpdated = siteLogoTouched || logoUrl !== savedSiteLogoSnapshot;
           const cmsBody = {
             site_name: ($('cmsSiteName').value || '').trim() || 'شات العرب الاصيل',
             site_description: $('cmsSiteDesc').value,
             site_logo: logoUrl,
+            ...(isLogoUpdated ? { iconUpdatedAt: Date.now() } : {}),
             welcome_message: ($('cmsWelcomeMsg')?.value || '').trim(),
             top_bar_color: $('cmsTopColor').value,
             bottom_bar_color: $('cmsBotColor').value,
@@ -4497,6 +4506,8 @@
             }
           }
           const res = await api('/api/admin/settings', { method: 'PUT', body: cmsBody });
+          savedSiteLogoSnapshot = logoUrl;
+          siteLogoTouched = false;
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
           showToast('تم حفظ إعدادات المظهر والشعار والرسالة الترحيبية!');
         } catch (err) { showToast(err.message, true); }

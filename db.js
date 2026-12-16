@@ -609,6 +609,7 @@ const DEFAULT_SITE_SETTINGS = {
   site_name: 'شات العرب الاصيل',
   site_description: 'دردشة عربية فورية • مايكات صوتية • رتب وإطارات ملكية',
   site_logo: '',
+  iconUpdatedAt: 0,
   welcome_message: '',
   welcome_position: 'chat',
   welcome_text_color: '#fef3c7',
@@ -3732,6 +3733,18 @@ function updateSiteSettings(patch = {}) {
     site_description:
       patch.site_description !== undefined ? sanitizePlainText(patch.site_description, 180) : cur.site_description,
     site_logo: patch.site_logo !== undefined ? sanitizeSafeUrl(patch.site_logo, { maxLen: 500 }) : cur.site_logo,
+    iconUpdatedAt: (() => {
+      if (patch.iconUpdatedAt !== undefined && Number.isFinite(Number(patch.iconUpdatedAt)) && Number(patch.iconUpdatedAt) > 0) {
+        return Math.floor(Number(patch.iconUpdatedAt));
+      }
+      if (patch.site_logo !== undefined) {
+        const nextLogo = sanitizeSafeUrl(patch.site_logo, { maxLen: 500 });
+        if (String(nextLogo || '').trim() !== String(cur.site_logo || '').trim()) {
+          return Date.now();
+        }
+      }
+      return Number(cur.iconUpdatedAt) || 0;
+    })(),
     welcome_message:
       patch.welcome_message !== undefined ? sanitizePlainText(patch.welcome_message, 400) : cur.welcome_message,
     welcome_position: (() => {
