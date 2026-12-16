@@ -5172,30 +5172,136 @@
     const clean = normalizeCleanMentionText(candidateName);
     if (!text || clean.length < 2) return false;
     const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(?:^|[\\s،,.!?؟؛:"'()\\-])${escaped}(?=$|[\\s،,.!?؟؛:"'()\\-])`, 'i');
+    const re = new RegExp(`(?:^|[\\s،,.!?؟؛:"'()\\[\\]{}\\-–—/\\\\])@?${escaped}(?=$|[\\s،,.!?؟؛:"'()\\[\\]{}\\-–—/\\\\])`, 'i');
     return re.test(text);
+  }
+
+  function getCurrentUserMentionNames() {
+    const rawList = [];
+    const normSet = new Set();
+    if (!state.user) return { rawList, normSet };
+    for (const candidate of [state.user.name, state.user.displayName, state.user.username]) {
+      const clean = String(candidate || '').replace(/^@+/, '').trim();
+      const norm = normalizeCleanMentionText(clean);
+      if (norm.length >= 2 && !normSet.has(norm)) {
+        normSet.add(norm);
+        rawList.push(clean);
+      }
+    }
+    return { rawList, normSet };
+  }
+
+  function extractMessageMentionsList(msg) {
+    if (!msg || !Array.isArray(msg.mentions) || !msg.mentions.length) return [];
+    const out = [];
+    for (const entry of msg.mentions) {
+      if (!entry) continue;
+      if (typeof entry === 'string') {
+        const val = entry.replace(/^@+/, '').trim();
+        if (!val) continue;
+        if (/^(?:user|guest|virtual|system):/i.test(val)) {
+          out.push({ key: val, name: '' });
+        } else {
+          out.push({ key: '', name: val });
+        }
+      } else if (typeof entry === 'object') {
+        const key = String(entry.key || entry.id || entry.userId || entry.user_id || '').trim();
+        const names = [entry.name, entry.displayName, entry.username]
+          .map((n) => String(n || '').replace(/^@+/, '').trim())
+          .filter((n) => normalizeCleanMentionText(n).length >= 2);
+        if (names.length) {
+          for (const nm of names) out.push({ key, name: nm });
+        } else if (key) {
+          out.push({ key, name: '' });
+        }
+      }
+    }
+    return out;
+  }
+
+  function isCurrentUserMentionedInMessage(msg) {
+    if (!msg || msg.msg_type !== 'text') return false;
+    const myKey = state.user?.key ? String(state.user.key).trim() : '';
+    if (!myKey || String(msg.sender_key || '').trim() === myKey) return false;
+
+    const { rawList, normSet } = getCurrentUserMentionNames();
+    const explicitId = msg.mentioned_user_id ? String(msg.mentioned_user_id).trim() : '';
+    if (explicitId && explicitId === myKey) return true;
+
+    const explicitNameNorm = normalizeCleanMentionText(msg.mentioned_user_name || '');
+    if (explicitNameNorm && normSet.has(explicitNameNorm)) return true;
+
+    const mentionsArr = extractMessageMentionsList(msg);
+    for (const entry of mentionsArr) {
+      if (entry.key && entry.key === myKey) return true;
+      if (entry.name && normSet.has(normalizeCleanMentionText(entry.name))) return true;
+    }
+
+    const rawContent = String(msg.content || '');
+    if (!rawContent) return false;
+    for (const nm of rawList) {
+      if (doesTextContainName(rawContent, nm)) return true;
+    }
+    return false;
+  }
+
+  function buildFlexibleMentionRegexSource(rawName) {
+    const escapedHtmlName = escapeHtml(String(rawName || '').trim());
+    if (!escapedHtmlName) return '';
+    const parts = escapedHtmlName.split(/(&(?:amp|lt|gt|quot|#39|#x27);)/g);
+    let out = '';
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^&(?:amp|lt|gt|quot|#39|#x27);$/.test(part)) {
+        out += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        continue;
+      }
+      for (let i = 0; i < part.length; i += 1) {
+        const ch = part[i];
+        if (/[\u064B-\u065F\u0670\u200e\u200f\u200b\u200c\u200d]/.test(ch)) {
+          continue;
+        }
+        if (/\s/.test(ch)) {
+          if (!out.endsWith('\\s+')) out += '\\s+';
+        } else if (/[أإآا]/.test(ch)) {
+          out += '[أإآا][\\u064B-\\u065F\\u0670]*';
+        } else if (/[ةه]/.test(ch)) {
+          out += '[ةه][\\u064B-\\u065F\\u0670]*';
+        } else if (/[ىي]/.test(ch)) {
+          out += '[ىي][\\u064B-\\u065F\\u0670]*';
+        } else if (/[\u0621-\u064A]/.test(ch)) {
+          out += `${ch}[\\u064B-\\u065F\\u0670]*`;
+        } else {
+          out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+      }
+    }
+    return out;
   }
 
   function collectKnownUsersForMentions() {
     const knownNames = [];
     const seen = new Set();
-    const pools = [state.roomUsers, state.onlineUsers, state.persistentMembers, state.user ? [state.user] : []];
+    const pools = [state.user ? [state.user] : [], state.roomUsers, state.onlineUsers, state.persistentMembers];
     for (const pool of pools) {
       for (const u of pool || []) {
         for (const nm of [u.name, u.displayName, u.username]) {
-          const clean = String(nm || '').trim();
-          if (clean.length >= 2 && !seen.has(clean.toLowerCase())) {
-            seen.add(clean.toLowerCase());
-            knownNames.push({ name: clean, user: u });
+          const clean = String(nm || '').replace(/^@+/, '').trim();
+          const norm = normalizeCleanMentionText(clean);
+          if (norm.length >= 2 && !seen.has(norm)) {
+            seen.add(norm);
+            knownNames.push({ name: clean, norm, user: u });
           }
         }
       }
     }
     const mainBotName = String(state.settings?.welcome_bot_name || 'النظام').trim();
-    if (mainBotName.length >= 2 && !seen.has(mainBotName.toLowerCase())) {
-      seen.add(mainBotName.toLowerCase());
+    const mainBotNorm = normalizeCleanMentionText(mainBotName);
+    if (mainBotNorm.length >= 2 && !seen.has(mainBotNorm)) {
+      seen.add(mainBotNorm);
       knownNames.push({
         name: mainBotName,
+        norm: mainBotNorm,
         user: { key: 'system:welcomebot', name: mainBotName, nameBgColor: '#1e293b', nameColor: '#fbbf24' }
       });
     }
@@ -5284,41 +5390,76 @@
   function renderMessageTextWithMentions(rawText, msg = null, options = {}) {
     let html = escapeHtml(rawText);
     const knownNames = collectKnownUsersForMentions();
+    const knownNormSet = new Set(knownNames.map((x) => x.norm || normalizeCleanMentionText(x.name)));
     const explicitId = msg?.mentioned_user_id ? String(msg.mentioned_user_id).trim() : '';
     const explicitName = msg?.mentioned_user_name ? String(msg.mentioned_user_name).replace(/^@+/, '').trim() : '';
-    if (explicitId && explicitName && !knownNames.some((x) => x.name.toLowerCase() === explicitName.toLowerCase())) {
-      knownNames.unshift({
+    const explicitNorm = normalizeCleanMentionText(explicitName);
+    if (explicitId && explicitNorm.length >= 2 && !knownNormSet.has(explicitNorm)) {
+      knownNormSet.add(explicitNorm);
+      knownNames.push({
         name: explicitName,
+        norm: explicitNorm,
         user: { key: explicitId, name: explicitName }
       });
     }
+
+    const mentionsEntries = extractMessageMentionsList(msg);
+    for (const entry of mentionsEntries) {
+      const entryNorm = normalizeCleanMentionText(entry.name);
+      if (entryNorm.length >= 2 && !knownNormSet.has(entryNorm)) {
+        knownNormSet.add(entryNorm);
+        knownNames.push({
+          name: entry.name,
+          norm: entryNorm,
+          user: { key: entry.key || '', name: entry.name }
+        });
+      }
+    }
+    knownNames.sort((a, b) => b.name.length - a.name.length);
+
+    const myKey = state.user?.key ? String(state.user.key).trim() : '';
+    const canHighlightForMe = Boolean(myKey && String(msg?.sender_key || '').trim() !== myKey);
+    const myNameNormSet = canHighlightForMe ? getCurrentUserMentionNames().normSet : new Set();
     const tokens = [];
 
     for (const item of knownNames) {
-      const esc = escapeHtml(item.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const itemKey = String(item.user?.key || explicitId || '');
-      const isMeMention = Boolean(
-        state.user?.key &&
-        msg?.sender_key !== state.user.key &&
-        ((explicitId && explicitId === state.user.key && (!explicitName || normalizeCleanMentionText(item.name) === normalizeCleanMentionText(explicitName))) ||
-          (!explicitId && itemKey && itemKey === state.user.key))
+      const pattern = buildFlexibleMentionRegexSource(item.name);
+      if (!pattern) continue;
+      const itemNorm = item.norm || normalizeCleanMentionText(item.name);
+      const itemKey = String(item.user?.key || '').trim();
+      const isMeByKey = Boolean(canHighlightForMe && itemKey && itemKey === myKey);
+      const isMeByName = Boolean(canHighlightForMe && itemNorm && myNameNormSet.has(itemNorm));
+      const isMeByExplicit = Boolean(
+        canHighlightForMe &&
+        explicitId &&
+        explicitId === myKey &&
+        (!explicitNorm || itemNorm === explicitNorm)
       );
-      const isMeRecipient = Boolean(
-        isMeMention &&
-        state.user?.key &&
-        msg?.sender_key !== state.user.key
+      const isMeByMentionsArr = Boolean(
+        canHighlightForMe &&
+        mentionsEntries.some((entry) => {
+          const entryNorm = normalizeCleanMentionText(entry.name);
+          if (entry.key && entry.key === myKey && (!entryNorm || entryNorm === itemNorm)) return true;
+          if (entryNorm && entryNorm === itemNorm && myNameNormSet.has(itemNorm)) return true;
+          return false;
+        })
       );
-      const re = new RegExp(`(^|\\s|>)@?${esc}(?=$|\\s|<|[،,.!?:"'()\\-])`, 'gi');
-      html = html.replace(re, (match, lead, offset) => {
+      const isMeRecipient = Boolean(isMeByKey || isMeByName || isMeByExplicit || isMeByMentionsArr);
+      const resolvedAttrKey = isMeRecipient ? myKey : (itemKey || (explicitNorm && itemNorm === explicitNorm ? explicitId : ''));
+      const re = new RegExp(
+        `(^|[\\s>،,.!?؟؛:()\\[\\]{}\\-–—/\\\\]|&quot;|&#39;)@?(${pattern})(?=$|[\\s<،,.!?؟؛:()\\[\\]{}\\-–—/\\\\]|&quot;|&#39;)`,
+        'gi'
+      );
+      html = html.replace(re, (match, lead, matchedText, offset) => {
         if (/<[^>]*$/.test(html.slice(0, offset))) return match;
         const idx = tokens.length;
         if (isMeRecipient) {
           tokens.push(
-            `<span class="mention-inline-badge mention-is-me" data-mention-name="${escapeHtml(item.name)}" data-mention-key="${escapeHtml(itemKey)}">${escapeHtml(item.name)}</span>`
+            `<span class="mention-inline-badge mention-is-me" style="font-size:1.12em;font-weight:900;padding:2px 9px;" data-mention-name="${escapeHtml(item.name)}" data-mention-key="${escapeHtml(resolvedAttrKey)}">${matchedText}</span>`
           );
         } else {
           tokens.push(
-            `<span class="mention-plain-name" data-mention-name="${escapeHtml(item.name)}" data-mention-key="${escapeHtml(itemKey)}">${escapeHtml(item.name)}</span>`
+            `<span class="mention-plain-name" data-mention-name="${escapeHtml(item.name)}" data-mention-key="${escapeHtml(resolvedAttrKey)}">${matchedText}</span>`
           );
         }
         return `${lead}\u0000MTOK${idx}\u0000`;
@@ -5327,17 +5468,13 @@
 
     // Legacy @token fallback (clean display without @, highlighted only for recipient)
     html = html.replace(
-      /(^|\s)@([^\s<>"'&\u0000]{2,30})/g,
+      /(^|[\s>،,.!?؟؛:()\[\]{}\-–—/\\])@([^\s<>"'&\u0000،,.!?؟؛:()\[\]{}]{2,30})/g,
       (_m, lead, tok) => {
-        const isMeTok = Boolean(
-          state.user?.key &&
-          msg?.sender_key !== state.user.key &&
-          normalizeCleanMentionText(tok) === normalizeCleanMentionText(state.user?.name || state.user?.username || '')
-        );
+        const isMeTok = Boolean(canHighlightForMe && myNameNormSet.has(normalizeCleanMentionText(tok)));
         const idx = tokens.length;
         tokens.push(
           isMeTok
-            ? `<span class="mention-inline-badge mention-is-me" data-mention-name="${tok}">${tok}</span>`
+            ? `<span class="mention-inline-badge mention-is-me" style="font-size:1.12em;font-weight:900;padding:2px 9px;" data-mention-name="${tok}" data-mention-key="${escapeHtml(myKey)}">${tok}</span>`
             : `<span class="mention-plain-name" data-mention-name="${tok}">${tok}</span>`
         );
         return `${lead}\u0000MTOK${idx}\u0000`;
@@ -8674,14 +8811,7 @@
     const isMemberChatMsg =
       !isQuizBotMsg && !isWelcomeBotMsg && !isAdminNotice && !isGift && !isSystemSender && !isVirtualSender;
     const rawContent = String(msg.content || '');
-    const myName = String(state.user?.name || '').trim();
-    const myUser = String(state.user?.username || '').trim();
-    const mentionsMe =
-      msg.msg_type === 'text' &&
-      msg.sender_key !== state.user?.key &&
-      ((msg.mentioned_user_id && state.user?.key && msg.mentioned_user_id === state.user.key) ||
-        doesTextContainName(rawContent, myName) ||
-        doesTextContainName(rawContent, myUser));
+    const mentionsMe = isCurrentUserMentionedInMessage(msg);
 
     const timeStr = formatTimeAgo(msg.created_at_ms || msg.created_at);
     const siteSet = state.settings || {};
@@ -15802,6 +15932,10 @@
   // ==========================================
   // FIREBASE REAL-TIME SYNC (onSnapshot + REST)
   // ==========================================
+  let roomJoinDeferredSeq = 0;
+  let roomJoinDeferredRafId = 0;
+  let roomJoinDeferredTimerId = 0;
+
   function applyRoomJoinPayload(raw) {
     const data = raw?.room ? raw : (raw?.roomState?.room ? raw.roomState : null);
     if (!data || !data.room) return;
@@ -15848,33 +15982,51 @@
     state.quizBotState = data.quizBot || { active: Boolean(data.room.quiz_bot_active) };
     state.typingUsers.clear();
     if (data.activeMute !== undefined) updateMutedStateUI(data.activeMute || null);
-    renderTypingAvatarsBar();
     localStorage.setItem(ROOM_KEY, data.room.id);
-    attachRoomGoldenDiceListener(data.room.id);
+
+    // Paint chat banner and room messages immediately without blocking on secondary panels/listeners
     renderRoomBanner({ force: !isSameRoomResume });
-    renderMics();
-    syncMicsCollapsedUi();
-    syncMicWaveLoop();
     state._suppressDiceAnimForBatch = !isSameRoomResume;
     try {
       renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
     } finally {
       state._suppressDiceAnimForBatch = false;
     }
-    renderRoomUsers();
     renderUserIdentity();
     syncChatComposerLockState();
-    if (data.royalEntrance) {
-      triggerOwnerFireEdgeGlow(data.royalEntrance);
-      if (Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
-        state.lastRoyalEntranceShownAt = Date.now();
-        showCinematicEntrance(data.royalEntrance);
+
+    // Defer secondary UI (mics, room users, typing bar, entrance) and background listeners/storage
+    const joinSeq = ++roomJoinDeferredSeq;
+    const joinedRoomId = data.room.id;
+    const royalEntranceData = data.royalEntrance || null;
+    if (roomJoinDeferredRafId) cancelAnimationFrame(roomJoinDeferredRafId);
+    if (roomJoinDeferredTimerId) clearTimeout(roomJoinDeferredTimerId);
+
+    roomJoinDeferredRafId = requestAnimationFrame(() => {
+      roomJoinDeferredRafId = 0;
+      if (joinSeq !== roomJoinDeferredSeq || state.currentRoom?.id !== joinedRoomId) return;
+      renderTypingAvatarsBar();
+      renderMics();
+      syncMicsCollapsedUi();
+      syncMicWaveLoop();
+      renderRoomUsers();
+      if (royalEntranceData) {
+        triggerOwnerFireEdgeGlow(royalEntranceData);
+        if (Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
+          state.lastRoyalEntranceShownAt = Date.now();
+          showCinematicEntrance(royalEntranceData);
+        }
+      } else if (!isSameRoomResume && state.user && isRankedRoyaltyRole(state.user.role) && !state.user.isStealth && Date.now() - (state.lastRankEntranceShownAt || 0) > 8000) {
+        state.lastRankEntranceShownAt = Date.now();
+        showCinematicEntrance(state.user);
       }
-    } else if (!isSameRoomResume && state.user && isRankedRoyaltyRole(state.user.role) && !state.user.isStealth && Date.now() - (state.lastRankEntranceShownAt || 0) > 8000) {
-      state.lastRankEntranceShownAt = Date.now();
-      showCinematicEntrance(state.user);
-    }
-    syncLocalMirror();
+      roomJoinDeferredTimerId = setTimeout(() => {
+        roomJoinDeferredTimerId = 0;
+        if (joinSeq !== roomJoinDeferredSeq || state.currentRoom?.id !== joinedRoomId) return;
+        attachRoomGoldenDiceListener(joinedRoomId);
+        syncLocalMirror();
+      }, 0);
+    });
   }
 
   async function handleWebRtcSignal(sig) {
@@ -15998,17 +16150,11 @@
 
     if (isSystemCleared) return;
 
-    const rawContent = String(m.content || '');
-    const myName = String(state.user?.name || '').trim();
-    const myUser = String(state.user?.username || '').trim();
     const mentionsMe =
       !isFromMe &&
       !isQuizBotMsg &&
       !isWelcomeBotMsg &&
-      m.msg_type === 'text' &&
-      ((m.mentioned_user_id && state.user?.key && m.mentioned_user_id === state.user.key) ||
-        doesTextContainName(rawContent, myName) ||
-        doesTextContainName(rawContent, myUser));
+      isCurrentUserMentionedInMessage(m);
 
     if (mentionsMe) {
       playNotificationChime('mention', { dedupKey: m.id ? `mention:${m.id}` : undefined });
@@ -16089,21 +16235,23 @@
           const roomPayload = data?.roomState || (data?.room ? data : null);
           if (roomPayload) applyRoomJoinPayload(roomPayload);
           else renderRoomUsers();
-          syncLocalMirror(true);
 
-          updateNewsAndWallRedDots();
-          if (state.token && state.user) {
-            api('/api/social/state').then((socialRes) => {
-              if (!socialRes) return;
-              state.social = {
-                ...state.social,
-                ...socialRes,
-                notifications: (Array.isArray(socialRes.notifications) ? socialRes.notifications : []).filter((n) => n && n.category !== 'news')
-              };
-              updateFriendAndPmBadges();
-              updateNewsAndWallRedDots();
-            }).catch(() => {});
-          }
+          setTimeout(() => {
+            syncLocalMirror(true);
+            updateNewsAndWallRedDots();
+            if (state.token && state.user) {
+              api('/api/social/state').then((socialRes) => {
+                if (!socialRes) return;
+                state.social = {
+                  ...state.social,
+                  ...socialRes,
+                  notifications: (Array.isArray(socialRes.notifications) ? socialRes.notifications : []).filter((n) => n && n.category !== 'news')
+                };
+                updateFriendAndPmBadges();
+                updateNewsAndWallRedDots();
+              }).catch(() => {});
+            }
+          }, 0);
 
           if (!state.deepLinkHandled) {
             state.deepLinkHandled = true;
@@ -16699,21 +16847,30 @@
 
     persistSessionState(state.user, token, state.sessionId);
     ensureChatAppShellMounted();
-    ensureStoreUiMounted();
-    syncConditionalModerationAndRoomUi();
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
-    attachExternalLinksFilterListener();
-    attachEmojiSectionNamesListener();
-    attachRolePermissionsListener();
-    attachQuizExchangeRateListener();
-    attachUserCustomPermissionsListener();
-    attachRoomIconsListener();
-    attachClientNotificationsFirestoreListener();
-    attachRankPromotionBroadcastListener();
-    attachRubyGiftBroadcastListener();
-    captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
+
+    const enterSeq = (state._enterAppRunSeq = (state._enterAppRunSeq || 0) + 1);
+    const enteredUser = state.user;
+    requestAnimationFrame(() => {
+      if (state._enterAppRunSeq !== enterSeq || !state.user || state.user.key !== enteredUser?.key) return;
+      syncConditionalModerationAndRoomUi();
+      ensureStoreUiMounted();
+      setTimeout(() => {
+        if (state._enterAppRunSeq !== enterSeq || !state.user || state.user.key !== enteredUser?.key) return;
+        attachExternalLinksFilterListener();
+        attachEmojiSectionNamesListener();
+        attachRolePermissionsListener();
+        attachQuizExchangeRateListener();
+        attachUserCustomPermissionsListener();
+        attachRoomIconsListener();
+        attachClientNotificationsFirestoreListener();
+        attachRankPromotionBroadcastListener();
+        attachRubyGiftBroadcastListener();
+        captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
+      }, 0);
+    });
 
     if (canStealthUser && savedStealth !== null && savedStealth !== Boolean(user.isStealth || user.isHidden)) {
       applyStealthState(savedStealth, { silent: true });
@@ -17206,7 +17363,7 @@
               <button type="button" id="profileMenuBtn" class="avatar-btn" title="ملفي وحسابي" aria-label="ملفي وحسابي">
                 <span id="topAvatarWrap" class="avatar-wrap frame-none">
                   <span class="avatar-core-circle">
-                    <img id="topAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                    <img id="topAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
                     <span id="topAvatarLetter">ع</span>
                   </span>
                 </span>
@@ -17218,7 +17375,7 @@
                     <div class="drop-header-avatar-box">
                       <span id="dropHeaderAvatarWrap" class="avatar-wrap frame-none">
                         <span class="avatar-core-circle">
-                          <img id="dropHeaderAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                          <img id="dropHeaderAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
                           <span id="dropHeaderAvatarLetter">ع</span>
                         </span>
                       </span>
@@ -17360,7 +17517,7 @@
           </div>
 
           <div id="roomBannerCard" class="room-banner-card hidden">
-            <img id="roomBannerImg" class="room-banner-thumb" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة الغرفة" />
+            <img id="roomBannerImg" class="room-banner-thumb" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة الغرفة" />
             <div class="room-banner-info">
               <div class="room-banner-title-row">
                 <strong id="roomBannerName">الغرفة</strong>
@@ -17614,7 +17771,7 @@
         <div class="modal-card modal-card-md profile-luxury-card" data-has-bg-effect="0">
           <div id="custBgEffectLayer" class="profile-bg-effect-layer bg-effect-none" aria-hidden="true"></div>
           <div id="custCoverHero" class="profile-cover-hero">
-            <img id="custCoverImg" class="profile-cover-img hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="غلاف الحساب" />
+            <img id="custCoverImg" class="profile-cover-img hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="غلاف الحساب" />
             <div class="profile-cover-overlay"></div>
             <div class="profile-cover-top-actions cover-actions-left">
               <button type="button" class="hero-circle-glass-btn" data-close-modal="customizeModal" title="إغلاق" aria-label="إغلاق"><i class="fa-solid fa-xmark"></i></button>
@@ -17629,7 +17786,7 @@
               <div class="profile-avatar-85-stage">
                 <span id="custPreviewAvatarWrap" class="avatar-wrap profile-avatar-85 frame-none">
                   <span class="avatar-core-circle">
-                    <img id="custPreviewAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                    <img id="custPreviewAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
                     <span id="custPreviewAvatarLetter">ع</span>
                   </span>
                 </span>
@@ -19499,9 +19656,11 @@
       });
     });
 
-    ensureStoreUiMounted();
-    syncConditionalModerationAndRoomUi();
-    refreshLucideIcons();
+    requestAnimationFrame(() => {
+      ensureStoreUiMounted();
+      syncConditionalModerationAndRoomUi();
+      refreshLucideIcons();
+    });
   }
 
   let eventsBound = false;
@@ -19945,10 +20104,12 @@
       if (cachedUser && cachedUser.key) {
         state.user = cachedUser;
         ensureChatAppShellMounted();
-        ensureStoreUiMounted();
-        syncConditionalModerationAndRoomUi();
         $('appView')?.classList.remove('hidden');
         renderUserIdentity();
+        requestAnimationFrame(() => {
+          ensureStoreUiMounted();
+          syncConditionalModerationAndRoomUi();
+        });
       }
     }
     let isDeviceBannedOnBoot = false;
@@ -19976,16 +20137,19 @@
           window.AsilRealtime?.ensureFirebaseWebSdk?.(pub.firebaseWebConfig).catch(() => {});
         }
         if (state.token && state.user) {
-          attachExternalLinksFilterListener();
-          attachEmojiSectionNamesListener();
-          attachRolePermissionsListener();
-          attachQuizExchangeRateListener();
-          attachUserCustomPermissionsListener();
-          attachRoomIconsListener();
-          attachClientNotificationsFirestoreListener();
-          attachRankPromotionBroadcastListener();
-          attachRubyGiftBroadcastListener();
-          captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
+          setTimeout(() => {
+            if (!state.token || !state.user) return;
+            attachExternalLinksFilterListener();
+            attachEmojiSectionNamesListener();
+            attachRolePermissionsListener();
+            attachQuizExchangeRateListener();
+            attachUserCustomPermissionsListener();
+            attachRoomIconsListener();
+            attachClientNotificationsFirestoreListener();
+            attachRankPromotionBroadcastListener();
+            attachRubyGiftBroadcastListener();
+            captureAndSyncDeviceTelemetryOnce(state.user).catch(() => {});
+          }, 0);
         }
       }
     } catch {
