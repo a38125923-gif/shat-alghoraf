@@ -10565,7 +10565,8 @@
               ${userWallPosts.length ? userWallPosts.map((p) => `
                 <div class="news-card">
                   <div><strong>${escapeHtml(p.author_name)}</strong></div>
-                  <p style="margin-top:4px;">${escapeHtml(p.content)}</p>
+                  ${p.content ? `<p style="margin-top:4px;">${escapeHtml(p.content)}</p>` : ''}
+                  ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" data-lightbox-src="${escapeHtml(p.image_url)}" class="news-card-img" style="${NEWS_FEED_IMG_INLINE_STYLE}" loading="lazy" decoding="async" alt="صورة المنشور" title="اضغط لعرض الصورة بالحجم الكامل" />` : ''}
                   <span class="muted"><i class="fa-solid fa-heart"></i> ${p.likes_count || 0}</span>
                 </div>
               `).join('') : '<div class="muted" style="text-align:center;padding:12px;">لا توجد منشورات لهذا العضو.</div>'}
@@ -10746,6 +10747,8 @@
         openQuickUserModal(match);
       });
     });
+
+    bindNewsCardImagesForLightbox($('quPane_posts'));
 
     $('quCopyLinkBtn')?.addEventListener('click', async () => {
       const copied = await copyTextWithFallback(profileLink);
@@ -13922,6 +13925,83 @@
     markNewsSeenNow();
   }
 
+  const NEWS_FEED_IMG_INLINE_STYLE = 'width:100%;height:auto;max-height:none;object-fit:contain;display:block;cursor:pointer;border-radius:10px;margin-top:8px;';
+
+  function closeNewsImageLightbox() {
+    const overlay = document.getElementById('newsImageLightboxOverlay');
+    if (!overlay) return;
+    overlay.style.display = 'none';
+    overlay.setAttribute('aria-hidden', 'true');
+  }
+
+  function openNewsImageLightbox(imageSrc, altText = '') {
+    const src = String(imageSrc || '').trim();
+    if (!src) return;
+    let overlay = document.getElementById('newsImageLightboxOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'newsImageLightboxOverlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', 'معاينة الصورة بالحجم الكامل');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.92);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;cursor:zoom-out;';
+
+      const closeBtn = document.createElement('button');
+      closeBtn.id = 'newsImageLightboxCloseBtn';
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'إغلاق الصورة');
+      closeBtn.title = 'إغلاق';
+      closeBtn.style.cssText = 'position:fixed;top:16px;right:16px;z-index:100000;width:44px;height:44px;border-radius:9999px;border:1px solid rgba(255,255,255,0.3);background:rgba(15,23,42,0.88);color:#ffffff;font-size:28px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,0.45);padding:0;';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeNewsImageLightbox();
+      });
+
+      const img = document.createElement('img');
+      img.id = 'newsImageLightboxImg';
+      img.decoding = 'async';
+      img.style.cssText = 'max-width:94vw;max-height:88vh;width:auto;height:auto;object-fit:contain;display:block;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,0.65);cursor:default;';
+      img.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) closeNewsImageLightbox();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && overlay.style.display === 'flex') {
+          closeNewsImageLightbox();
+        }
+      });
+
+      overlay.appendChild(closeBtn);
+      overlay.appendChild(img);
+      document.body.appendChild(overlay);
+    }
+
+    const imgEl = document.getElementById('newsImageLightboxImg');
+    if (imgEl) {
+      imgEl.src = src;
+      imgEl.alt = String(altText || 'صورة بالحجم الكامل');
+    }
+    overlay.style.display = 'flex';
+    overlay.setAttribute('aria-hidden', 'false');
+  }
+
+  function bindNewsCardImagesForLightbox(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('img.news-card-img[data-lightbox-src]').forEach((img) => {
+      if (img.dataset.lbBound === '1') return;
+      img.dataset.lbBound = '1';
+      img.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNewsImageLightbox(img.dataset.lightboxSrc || img.currentSrc || img.src, img.alt || '');
+      });
+    });
+  }
+
   function renderNewsFeed() {
     const listEl = $('newsFeedList');
     if (!listEl) return;
@@ -13978,12 +14058,14 @@
               </div>
               ${n.title ? `<div class="feed-card-title">📰 ${escapeHtml(n.title)}</div>` : ''}
               <p class="feed-card-body">${escapeHtml(n.content || '')}</p>
-              ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
+              ${n.image_url ? `<img src="${escapeHtml(n.image_url)}" data-lightbox-src="${escapeHtml(n.image_url)}" class="news-card-img" style="${NEWS_FEED_IMG_INLINE_STYLE}" loading="lazy" decoding="async" alt="${escapeHtml(n.title || 'صورة الخبر')}" title="اضغط لعرض الصورة بالحجم الكامل" />` : ''}
               ${buildFeedReactionsAndCommentsHtml('news', n, docId, { canInteract: !isGuestUser })}
             </article>
           `;
         }).join('')
       : '<div class="muted" style="text-align:center;padding:16px;">لا توجد أخبار منشورة حالياً.</div>';
+
+    bindNewsCardImagesForLightbox(listEl);
 
     listEl.querySelectorAll('.news-author-avatar').forEach((av) => {
       av.addEventListener('click', () => {
@@ -15364,7 +15446,7 @@
                 ` : ''}
               </div>
               ${p.content ? `<div class="wall-post-content feed-card-body">${escapeHtml(p.content)}</div>` : ''}
-              ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" class="news-card-img" loading="lazy" decoding="async" alt="" />` : ''}
+              ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" data-lightbox-src="${escapeHtml(p.image_url)}" class="news-card-img" style="${NEWS_FEED_IMG_INLINE_STYLE}" loading="lazy" decoding="async" alt="صورة المنشور" title="اضغط لعرض الصورة بالحجم الكامل" />` : ''}
               ${p.invite_room_id ? `
                 <div class="wall-room-invite-card">
                   <div class="wall-invite-meta">
@@ -15379,6 +15461,8 @@
         }).join('') || '<div class="muted" style="text-align:center;padding:16px;">لا توجد منشورات بعد.</div>'}
       </div>
     `;
+
+    bindNewsCardImagesForLightbox(container);
 
     container.querySelector('#wallPostSubmitBtn')?.addEventListener('click', async () => {
       const content = container.querySelector('#wallPostInput')?.value.trim() || '';
