@@ -7573,9 +7573,8 @@ function buildUniversalBotPrompts({ question, userName, roomName, speakerName, m
   const persona = isVirtual
     ? `أنت عضو عربي ودود وخفيف الظل اسمك "${speakerName}" داخل غرفة الدردشة "${roomName}".`
     : `أنت "${speakerName}"، مساعد دردشة عربي ذكي وودود في غرفة "${roomName}".`;
-  const timeDirective = `الوقت والتاريخ الحاليان حسب جهاز السائل (${timeCtx.timeZone}): ${timeCtx.localDateAr}، الساعة ${timeCtx.localTimeAr} (${timeCtx.localIsoLike}). اعتمد هذه المنطقة الزمنية (${timeCtx.timeZone}) حصراً عند حساب الساعة أو التاريخ أو مواعيد المباريات والأحداث للسائل.`;
-  const searchDirective = 'استخدم البحث الحي في Google لجلب مواعيد المباريات الحقيقية ونتائجها وآخر الأخبار اللحظية وأي معلومة عامة أو حديثة بدقة.';
-  const sysPrompt = `${persona} ${timeDirective} ${searchDirective} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات والنكت والأسئلة المفتوحة والمتابعة المرتبطة بالأسئلة السابقة. التزم بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 45 كلمة نهائياً. لا تكتب مقالات ولا قوائم طويلة ولا رموز ماركداون ولا تعتذر.`;
+  const timeDirective = `الوقت والتاريخ الحاليان حسب جهاز السائل (${timeCtx.timeZone}): ${timeCtx.localDateAr}، الساعة ${timeCtx.localTimeAr} (${timeCtx.localIsoLike}). اعتمد هذه المنطقة الزمنية (${timeCtx.timeZone}) حصراً عند حساب الساعة أو التاريخ أو فرق التوقيت للسائل.`;
+  const sysPrompt = `${persona} ${timeDirective} المستخدم "${userName}" يوجه لك رسالة أو سؤالاً. رُد بأسلوب دردشة عربية طبيعية وذكية ولطيفة تناسب التحيات والنكت والأسئلة المفتوحة والمتابعة المرتبطة بالأسئلة السابقة. التزم بالاختصار: سطر واحد أو سطران كحد أقصى وبما لا يتجاوز 45 كلمة نهائياً. لا تكتب مقالات ولا قوائم طويلة ولا رموز ماركداون ولا تعتذر.`;
   const userPrompt = (cleanQuestion || String(question || '').trim()).slice(0, 500);
   const safeHistory = Array.isArray(roomHistory) ? roomHistory.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
   return { cleanQuestion, sysPrompt, userPrompt, historyTurns: safeHistory, timeCtx };
@@ -7645,7 +7644,7 @@ function isGeminiApiKeyError(status, apiMsg, data) {
 }
 
 async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userPrompt, useMinimalPayload = false, options = {}) {
-  const useSearchTool = options?.useSearchTool !== false;
+  const useSearchTool = options?.useSearchTool === true;
   const historyTurns = Array.isArray(options?.historyTurns) ? options.historyTurns.slice(-SMART_BOT_MAX_TURNS_PER_ROOM) : [];
   let timeout = null;
   try {
@@ -7717,7 +7716,7 @@ async function callWelcomeBotGeminiWithModel(rawKey, modelName, sysPrompt, userP
       const apiStatus = data?.error?.status ? ` [${data.error.status}]` : '';
       const apiMsg = data?.error?.message || resp.statusText || rawBody.slice(0, 140) || `HTTP ${resp.status}`;
       const keyErr = isGeminiApiKeyError(resp.status, apiMsg, data);
-      if (useSearchTool && !keyErr && [400, 404, 422, 500].includes(Number(resp.status))) {
+      if (useSearchTool && !keyErr && [400, 404, 422, 429, 500, 503].includes(Number(resp.status))) {
         try {
           return await callWelcomeBotGeminiWithModel(key, modelName, sysPrompt, userPrompt, useMinimalPayload, { ...options, useSearchTool: false });
         } catch {
@@ -7792,8 +7791,8 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, options
     const errors = [];
     if (res?.errorReason) errors.push(res.errorReason);
 
-    // Try fallback model if primary model was unavailable/overloaded/rejected payload (never hide invalid API key/permission/quota errors)
-    const shouldTryFallbackModel = !res?.isKeyError && [0, 400, 404, 503].includes(Number(res?.status));
+    // Try fallback model if primary model was unavailable/overloaded/rate-limited/rejected payload (never hide invalid API key/permission errors)
+    const shouldTryFallbackModel = !res?.isKeyError && [0, 400, 404, 429, 503].includes(Number(res?.status));
     if (shouldTryFallbackModel) {
       for (const fallbackModel of GEMINI_FALLBACK_MODELS) {
         let fbRes = await callWelcomeBotGeminiWithModel(key, fallbackModel, sysPrompt, userPrompt, false, options);
@@ -7822,7 +7821,7 @@ async function callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, options
 async function callWelcomeBotGemini(apiKey, promptCtx) {
   const { sysPrompt, userPrompt, historyTurns } = buildUniversalBotPrompts(promptCtx);
   return await callWelcomeBotGeminiDirect(apiKey, sysPrompt, userPrompt, {
-    useSearchTool: true,
+    useSearchTool: false,
     historyTurns
   });
 }
@@ -8737,7 +8736,8 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     const testRes = await callWelcomeBotGeminiDirect(
       candidateKey,
       'أنت مساعد دردشة عربي ودود ومختصر جداً.',
-      'رد بجملة عربية ترحيبية لطيفة من سطر واحد تؤكد أن الاتصال يعمل بنجاح.'
+      'رد بجملة عربية ترحيبية لطيفة من سطر واحد تؤكد أن الاتصال يعمل بنجاح.',
+      { useSearchTool: false }
     );
     if (testRes?.text) {
       return {
