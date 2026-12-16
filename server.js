@@ -538,6 +538,8 @@ app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
           prefer_related_applications: false
         };
   base.id = '/';
+  base.name = 'شات العرب الاصيل';
+  base.short_name = 'شات العرب الاصيل';
   base.start_url = '/';
   base.scope = '/';
   base.icons = [
