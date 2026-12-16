@@ -1531,6 +1531,144 @@
     }
   }
 
+  async function probeProfileMusicDurationSec(file) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const probe = new Audio();
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        probe.onloadedmetadata = null;
+        probe.ondurationchange = null;
+        probe.onerror = null;
+        try { probe.src = ''; } catch {}
+        URL.revokeObjectURL(objUrl);
+      };
+      const finish = (val, err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => {
+        finish(null, new Error('تعذر قراءة مدة الملف الصوتي. تأكد من أن الملف صوتي سليم بصيغة MP3 أو M4A أو OGG أو WAV.'));
+      }, 8000);
+      const checkReady = () => {
+        const d = Number(probe.duration);
+        if (Number.isFinite(d) && d > 0) {
+          finish(d, null);
+        } else if (d === Infinity) {
+          try {
+            probe.currentTime = 1e7;
+          } catch {
+            finish(null, new Error('تعذر تحديد مدة الملف الصوتي على هذا الجهاز.'));
+          }
+        }
+      };
+      probe.preload = 'metadata';
+      probe.onloadedmetadata = checkReady;
+      probe.ondurationchange = checkReady;
+      probe.onerror = () => {
+        finish(null, new Error('الملف الصوتي غير مدعوم أو تالف. يرجى اختيار ملف MP3 أو M4A أو OGG أو WAV صالح.'));
+      };
+      probe.src = objUrl;
+    });
+  }
+
+  function setProfileMusicUploadUi({ loading = false, message = '', isError = false } = {}) {
+    const btn = $('subUploadMp3Btn');
+    const statusEl = $('subMusicUploadStatus');
+    const inputEl = $('subMusicFileInput');
+    if (btn) {
+      btn.style.pointerEvents = loading ? 'none' : '';
+      btn.style.opacity = loading ? '0.72' : '';
+      btn.innerHTML = loading
+        ? '<i class="fa-solid fa-spinner fa-spin"></i> <span>جاري رفع وحفظ الأغنية...</span>'
+        : '<i class="fa-solid fa-upload"></i> <span>رفع أغنية من الجوال (حتى 60 ثانية • 4MB)</span>';
+    }
+    if (inputEl) inputEl.disabled = Boolean(loading);
+    if (statusEl) {
+      if (!message) {
+        statusEl.classList.add('hidden');
+        statusEl.innerHTML = '';
+      } else {
+        statusEl.classList.remove('hidden');
+        statusEl.style.borderColor = isError ? 'rgba(239,68,68,0.55)' : 'rgba(56,189,248,0.45)';
+        statusEl.style.color = isError ? '#fecaca' : '';
+        const icon = loading
+          ? '<i class="fa-solid fa-spinner fa-spin"></i>'
+          : isError
+            ? '<i class="fa-solid fa-circle-exclamation"></i>'
+            : '<i class="fa-solid fa-circle-check"></i>';
+        statusEl.innerHTML = `${icon}<span>${escapeHtml(message)}</span>`;
+      }
+    }
+  }
+
+  async function handleProfileMusicFileUpload(file) {
+    if (!file) return;
+    if (state.isUploadingProfileMusic) {
+      showToast('جاري رفع أغنية حالياً، يرجى الانتظار لحظات...', true);
+      return;
+    }
+    state.isUploadingProfileMusic = true;
+    try {
+      const MAX_MUSIC_BYTES = 4 * 1024 * 1024;
+      const MAX_MUSIC_SECONDS = 60;
+      const mime = String(file.type || '').toLowerCase();
+      const fileName = String(file.name || '');
+      const isAudio =
+        mime.startsWith('audio/') ||
+        (mime === 'video/mp4' && /\.(m4a|mp4|aac)$/i.test(fileName)) ||
+        /\.(mp3|m4a|aac|ogg|wav|webm|opus)$/i.test(fileName);
+      if (!isAudio) {
+        throw new Error('صيغة الملف غير مدعومة. يرجى اختيار ملف صوتي صالح من الجوال (MP3, M4A, OGG, WAV, AAC).');
+      }
+      if (!file.size || file.size <= 0) {
+        throw new Error('الملف الصوتي المختار فارغ ولا يمكن رفعه.');
+      }
+      if (file.size > MAX_MUSIC_BYTES) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+        throw new Error(`حجم المقطع (${sizeMb} ميجابايت) يتجاوز الحد الأقصى المسموح (4 ميجابايت).`);
+      }
+      setProfileMusicUploadUi({ loading: true, message: 'جاري فحص مدة وصيغة المقطع الصوتي...' });
+      const duration = await probeProfileMusicDurationSec(file);
+      if (!Number.isFinite(duration) || duration <= 0) {
+        throw new Error('ملف صوتي غير صالح أو لا يحتوي على صوت.');
+      }
+      if (duration > MAX_MUSIC_SECONDS + 0.5) {
+        throw new Error(`مدة المقطع (${Math.ceil(duration)} ثانية) تتجاوز الحد الأقصى المسموح (60 ثانية / دقيقة واحدة).`);
+      }
+      setProfileMusicUploadUi({ loading: true, message: `جاري رفع وحفظ الأغنية (${Math.ceil(duration)} ثانية) في قاعدة البيانات...` });
+      showToast('جاري رفع وحفظ أغنية البروفايل...');
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('durationSeconds', String(Math.round(duration * 10) / 10));
+      const res = await api('/api/upload/profile-music', { method: 'POST', body: fd, timeoutMs: 60000 });
+      if (!res?.ok || !res?.url) {
+        throw new Error(res?.error || 'تعذر حفظ أغنية البروفايل في الخادم، يرجى المحاولة مرة أخرى.');
+      }
+      if (res?.user) state.user = res.user;
+      else if (state.user && res?.url) state.user.profileMusic = res.url;
+      persistSessionState(state.user, state.token, state.sessionId);
+      patchUserInLists(state.user);
+      updateCustomizePreview();
+      renderUserIdentity();
+      if (state.activeCustSubEditor === 'addon_profile_music') {
+        openCustomizeSubModal('addon_profile_music');
+      }
+      showToast('تم رفع وحفظ أغنية البروفايل بنجاح!');
+    } catch (err) {
+      const errMsg = err?.message || 'تعذر رفع الأغنية، يرجى التأكد من أن حجمها أقل من 4 ميجابايت ومدتها لا تتجاوز 60 ثانية.';
+      setProfileMusicUploadUi({ loading: false, message: errMsg, isError: true });
+      updateCustomizePreview();
+      showToast(errMsg, true);
+    } finally {
+      state.isUploadingProfileMusic = false;
+    }
+  }
+
   async function api(url, opts = {}) {
     const headers = {
       ...(opts.headers || {}),
@@ -1565,7 +1703,10 @@
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.error || 'حدث خطأ في الاتصال بالخادم.');
+      const fallbackErr = res.status === 413
+        ? 'حجم الملف يتجاوز الحد الأقصى المسموح به للخادم (4 ميجابايت).'
+        : 'حدث خطأ في الاتصال بالخادم.';
+      const err = new Error(data.error || fallbackErr);
       err.status = res.status;
       err.banned = Boolean(data.banned);
       err.bannedBy = data.bannedBy || '';
@@ -13252,14 +13393,20 @@
             <div class="admin-list-card">
               <div>
                 <strong>الموسيقى الحالية</strong>
-                <div class="muted">${activeMusic ? escapeHtml(MUSIC_LABEL_MAP[activeMusic] || 'ملف MP3 مرفوع') : 'لا توجد موسيقى مفعلة'}</div>
+                <div class="muted">${activeMusic ? escapeHtml(MUSIC_LABEL_MAP[activeMusic] || 'أغنية بروفايل مرفوعة') : 'لا توجد موسيقى مفعلة'}</div>
               </div>
               <div style="display:flex;gap:6px;">
                 ${activeMusic ? '<button type="button" id="subMusicPreviewBtn" class="btn-primary btn-xs"><i class="fa-solid fa-play"></i> تجربة</button>' : ''}
                 ${activeMusic ? '<button type="button" id="subMusicDeleteBtn" class="btn-danger btn-xs"><i class="fa-solid fa-trash"></i></button>' : ''}
               </div>
             </div>
-            <button type="button" id="subUploadMp3Btn" class="btn-primary" style="width:100%;"><i class="fa-solid fa-upload"></i> رفع مقطع صوتي من الجوال (MP3 حتى 40 ثانية)</button>
+            <input type="file" id="subMusicFileInput" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav,.mp4,.webm,.opus" style="display:none;" />
+            <label for="subMusicFileInput" id="subUploadMp3Btn" class="btn-primary" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;text-align:center;">
+              <i class="fa-solid fa-upload"></i>
+              <span>رفع أغنية من الجوال (حتى 60 ثانية • 4MB)</span>
+            </label>
+            <div id="subMusicUploadStatus" class="sub-info-banner hidden" style="margin-top:4px;"></div>
+            <div class="muted" style="font-size:11px;text-align:center;">الصيغ المدعومة: MP3, M4A, OGG, WAV, AAC • الحد الأقصى: 60 ثانية و 4 ميجابايت</div>
             <div class="sub-section-head">أو اختر نغمة جاهزة مجانية</div>
             <div class="sub-editor-form" style="gap:6px;">
               ${PROFILE_MUSIC_PRESETS.map((pr) => `
@@ -13273,8 +13420,14 @@
             </div>
           </div>
         `;
-        $('subUploadMp3Btn')?.addEventListener('click', () => {
-          $('custMusicFile')?.click();
+        $('subMusicFileInput')?.addEventListener('change', async (ev) => {
+          const pickedFile = ev.target?.files?.[0];
+          if (!pickedFile) return;
+          try {
+            await handleProfileMusicFileUpload(pickedFile);
+          } finally {
+            if (ev.target) ev.target.value = '';
+          }
         });
         $('subMusicPreviewBtn')?.addEventListener('click', () => {
           if (activeMusic) playProfileMusic(activeMusic);
@@ -13286,6 +13439,7 @@
             if (res?.user) state.user = res.user;
             else if (state.user) state.user.profileMusic = '';
             persistSessionState(state.user, state.token, state.sessionId);
+            patchUserInLists(state.user);
             updateCustomizePreview();
             renderUserIdentity();
             openCustomizeSubModal('addon_profile_music');
@@ -17679,7 +17833,7 @@
             </div>
           </div>
 
-          <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" class="sr-file-input" />
+          <input type="file" id="custMusicFile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav,.mp4,.webm,.opus" class="sr-file-input" />
 
           <div class="profile-lower-dark-stage">
             <div class="cust-tabs-nav classic-four-tabs">
@@ -19467,50 +19621,7 @@
       const file = $('custMusicFile').files?.[0];
       if (!file) return;
       try {
-        const isAudio = String(file.type || '').startsWith('audio/') || /\.(mp3|m4a|aac|ogg|wav)$/i.test(file.name || '');
-        if (!isAudio) {
-          throw new Error('يرجى اختيار ملف صوتي MP3 صالح من الجوال.');
-        }
-        if (file.size > 2 * 1024 * 1024) {
-          throw new Error('حجم المقطع يتجاوز الحد الأقصى المسموح (2MB).');
-        }
-        const duration = await new Promise((resolve, reject) => {
-          const objUrl = URL.createObjectURL(file);
-          const probe = new Audio();
-          probe.preload = 'metadata';
-          probe.onloadedmetadata = () => {
-            const d = Number(probe.duration);
-            URL.revokeObjectURL(objUrl);
-            resolve(d);
-          };
-          probe.onerror = () => {
-            URL.revokeObjectURL(objUrl);
-            reject(new Error('تعذر قراءة مدة الملف الصوتي.'));
-          };
-          probe.src = objUrl;
-        });
-        if (!Number.isFinite(duration) || duration <= 0) {
-          throw new Error('ملف صوتي غير صالح.');
-        }
-        if (duration > 40) {
-          throw new Error(`مدة المقطع (${Math.ceil(duration)} ثانية) تتجاوز الحد الأقصى المسموح (40 ثانية).`);
-        }
-        showToast('جاري رفع وحفظ الأغنية...');
-        const fd = new FormData();
-        fd.append('file', file);
-        const res = await api('/api/upload/profile-music', { method: 'POST', body: fd });
-        if (res?.user) state.user = res.user;
-        else if (state.user && res?.url) state.user.profileMusic = res.url;
-        persistSessionState(state.user, state.token, state.sessionId);
-        updateCustomizePreview();
-        renderUserIdentity();
-        if (state.activeCustSubEditor === 'addon_profile_music') {
-          openCustomizeSubModal('addon_profile_music');
-        }
-        showToast('تم رفع وحفظ أغنية البروفايل بنجاح!');
-      } catch (err) {
-        updateCustomizePreview();
-        showToast(err.message || 'فشل رفع الأغنية.', true);
+        await handleProfileMusicFileUpload(file);
       } finally {
         $('custMusicFile').value = '';
       }

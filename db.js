@@ -7863,21 +7863,49 @@ function getStaffActivityReport(liveOnlineMap = null) {
   return rows;
 }
 
+const LAZY_MUSIC_CACHE_MAX = 3;
+const LAZY_MUSIC_CACHE_TTL_MS = 60 * 1000;
+const lazyMusicMediaCache = new Map();
+
+function getLazyMusicMediaCached(cleanId) {
+  if (!cleanId || !lazyMusicMediaCache.has(cleanId)) return null;
+  const entry = lazyMusicMediaCache.get(cleanId);
+  if (!entry || Date.now() - entry.ts > LAZY_MUSIC_CACHE_TTL_MS) {
+    lazyMusicMediaCache.delete(cleanId);
+    return null;
+  }
+  return entry.record;
+}
+
+function setLazyMusicMediaCached(cleanId, record) {
+  if (!cleanId || !record) return;
+  if (lazyMusicMediaCache.has(cleanId)) lazyMusicMediaCache.delete(cleanId);
+  lazyMusicMediaCache.set(cleanId, { ts: Date.now(), record });
+  while (lazyMusicMediaCache.size > LAZY_MUSIC_CACHE_MAX) {
+    const oldest = lazyMusicMediaCache.keys().next().value;
+    if (oldest === undefined) break;
+    lazyMusicMediaCache.delete(oldest);
+  }
+}
+
 async function deleteProfileMedia(mediaId) {
   const rawId = String(mediaId || '').trim();
   const cleanId = safeDocId(rawId);
   if (!cleanId) return;
-  store.profileMediaById.delete(cleanId);
-  scheduleJsonSnapshot();
+  const hadInStore = store.profileMediaById.delete(cleanId);
+  lazyMusicMediaCache.delete(cleanId);
+  if (hadInStore) scheduleJsonSnapshot();
   const candidateIds = cleanId === rawId ? [cleanId] : [cleanId, rawId];
   for (const docKey of candidateIds) {
     try {
       const existing = await fsGetDoc('profile_media', docKey, { fromServer: true });
       if (existing && existing.isChunked && Number(existing.totalChunks) > 0) {
-        const total = Number(existing.totalChunks);
+        const total = Math.min(32, Number(existing.totalChunks));
+        const delTasks = [];
         for (let idx = 0; idx < total; idx++) {
-          await fsDeleteDoc('profile_media', `${docKey}_chunk_${idx}`).catch(() => {});
+          delTasks.push(fsDeleteDoc('profile_media', `${docKey}_chunk_${idx}`).catch(() => {}));
         }
+        await Promise.all(delTasks);
       }
       if (existing) {
         await fsDeleteDoc('profile_media', docKey);
@@ -8251,30 +8279,36 @@ module.exports = {
   getUnreadNotificationCount,
   markNotificationsRead,
   migrateGuestKeyReferences,
-  async saveProfileMedia(mediaId, { mimeType, dataBase64, kind = 'avatar', userId = null } = {}) {
+  async saveProfileMedia(mediaId, { mimeType, dataBase64, kind = 'avatar', userId = null, durationSeconds = null } = {}) {
     const cleanId = safeDocId(String(mediaId || ''));
     if (!cleanId || !dataBase64) return false;
     const rawB64 = String(dataBase64);
     const allowedKinds = new Set(['avatar', 'cover', 'music', 'sound', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
     const safeKind = allowedKinds.has(String(kind)) ? String(kind) : 'avatar';
-    const chunkSize = 750000;
+    const isLazyMusic = safeKind === 'music';
+    const chunkSize = 700000; // < 750KB per Firestore document
     const fullRecord = {
       id: cleanId,
       rawId: String(mediaId || ''),
-      mimeType: String(mimeType || 'image/jpeg').slice(0, 80),
+      mimeType: String(mimeType || (isLazyMusic ? 'audio/mpeg' : 'image/jpeg')).slice(0, 80),
       dataBase64: rawB64,
       kind: safeKind,
       userId: userId ? Number(userId) : null,
+      ...(Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? { durationSeconds: Math.round(Number(durationSeconds)) } : {}),
       updatedAt: nowIso()
     };
-    store.profileMediaById.set(cleanId, fullRecord);
-    if (store.profileMediaById.size > 250) {
-      const oldestKey = store.profileMediaById.keys().next().value;
-      if (oldestKey) store.profileMediaById.delete(oldestKey);
+    if (!isLazyMusic) {
+      store.profileMediaById.set(cleanId, fullRecord);
+      if (store.profileMediaById.size > 250) {
+        const oldestKey = store.profileMediaById.keys().next().value;
+        if (oldestKey) store.profileMediaById.delete(oldestKey);
+      }
+      scheduleJsonSnapshot();
+    } else {
+      store.profileMediaById.delete(cleanId);
     }
-    scheduleJsonSnapshot();
     try {
-      if (rawB64.length <= chunkSize) {
+      if (!isLazyMusic && rawB64.length <= chunkSize) {
         await fsSetDoc('profile_media', cleanId, fullRecord, false);
         return true;
       }
@@ -8290,17 +8324,28 @@ module.exports = {
         userId: fullRecord.userId,
         isChunked: true,
         totalChunks: chunks.length,
+        ...(fullRecord.durationSeconds ? { durationSeconds: fullRecord.durationSeconds } : {}),
         updatedAt: fullRecord.updatedAt
       };
-      await fsSetDoc('profile_media', cleanId, metaDoc, false);
-      for (let idx = 0; idx < chunks.length; idx++) {
-        await fsSetDoc('profile_media', `${cleanId}_chunk_${idx}`, {
-          parentId: cleanId,
-          chunkIndex: idx,
-          dataBase64: chunks[idx],
-          updatedAt: fullRecord.updatedAt
-        }, false);
+      // Write chunks in parallel batches of 4, then commit metadata doc last so partial uploads are never served
+      const BATCH_CONCURRENCY = 4;
+      for (let start = 0; start < chunks.length; start += BATCH_CONCURRENCY) {
+        const batch = chunks.slice(start, start + BATCH_CONCURRENCY);
+        await Promise.all(
+          batch.map((chunkStr, offset) => {
+            const idx = start + offset;
+            return fsSetDoc('profile_media', `${cleanId}_chunk_${idx}`, {
+              parentId: cleanId,
+              chunkIndex: idx,
+              kind: safeKind,
+              userId: fullRecord.userId,
+              dataBase64: chunkStr,
+              updatedAt: fullRecord.updatedAt
+            }, false);
+          })
+        );
       }
+      await fsSetDoc('profile_media', cleanId, metaDoc, false);
       return true;
     } catch (err) {
       lastFirestoreError = `saveProfileMedia(${cleanId}): ${err?.message || err}`;
@@ -8313,37 +8358,43 @@ module.exports = {
     const cleanId = safeDocId(rawId);
     if (!cleanId) return null;
     if (store.profileMediaById.has(cleanId)) return store.profileMediaById.get(cleanId);
+    const cachedLazyMusic = getLazyMusicMediaCached(cleanId);
+    if (cachedLazyMusic) return cachedLazyMusic;
     const candidateIds = cleanId === rawId ? [cleanId] : [cleanId, rawId];
     for (const docKey of candidateIds) {
       try {
         const docData = await fsGetDoc('profile_media', docKey, { fromServer: true });
         if (!docData) continue;
+        const isLazyMusic = docData.kind === 'music' || cleanId.startsWith('music_');
         if (docData.isChunked && Number(docData.totalChunks) > 0) {
-          const total = Number(docData.totalChunks);
-          const parts = [];
-          let missingChunk = false;
-          for (let idx = 0; idx < total; idx++) {
-            const chDoc = await fsGetDoc('profile_media', `${docKey}_chunk_${idx}`, { fromServer: true });
-            if (!chDoc || !chDoc.dataBase64) {
-              missingChunk = true;
-              break;
+          const total = Math.min(32, Number(docData.totalChunks));
+          const chunkDocs = await Promise.all(
+            Array.from({ length: total }, (_, idx) =>
+              fsGetDoc('profile_media', `${docKey}_chunk_${idx}`, { fromServer: true })
+            )
+          );
+          if (chunkDocs.some((ch) => !ch || !ch.dataBase64)) continue;
+          const reassembled = { ...docData, dataBase64: chunkDocs.map((ch) => String(ch.dataBase64)).join('') };
+          if (isLazyMusic) {
+            setLazyMusicMediaCached(cleanId, reassembled);
+          } else {
+            store.profileMediaById.set(cleanId, reassembled);
+            if (store.profileMediaById.size > 250) {
+              const oldestKey = store.profileMediaById.keys().next().value;
+              if (oldestKey) store.profileMediaById.delete(oldestKey);
             }
-            parts.push(String(chDoc.dataBase64));
-          }
-          if (missingChunk) continue;
-          const reassembled = { ...docData, dataBase64: parts.join('') };
-          store.profileMediaById.set(cleanId, reassembled);
-          if (store.profileMediaById.size > 250) {
-            const oldestKey = store.profileMediaById.keys().next().value;
-            if (oldestKey) store.profileMediaById.delete(oldestKey);
           }
           return reassembled;
         }
         if (docData.dataBase64) {
-          store.profileMediaById.set(cleanId, docData);
-          if (store.profileMediaById.size > 250) {
-            const oldestKey = store.profileMediaById.keys().next().value;
-            if (oldestKey) store.profileMediaById.delete(oldestKey);
+          if (isLazyMusic) {
+            setLazyMusicMediaCached(cleanId, docData);
+          } else {
+            store.profileMediaById.set(cleanId, docData);
+            if (store.profileMediaById.size > 250) {
+              const oldestKey = store.profileMediaById.keys().next().value;
+              if (oldestKey) store.profileMediaById.delete(oldestKey);
+            }
           }
           return docData;
         }

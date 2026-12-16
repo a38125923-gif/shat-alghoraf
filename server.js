@@ -337,6 +337,16 @@ function inspectBinaryMagic(buf, expectedKind = 'image') {
     if (isWebm) return { ok: true, ext: '.webm', mime: 'audio/webm' };
     if (isMp4) return { ok: true, ext: '.m4a', mime: 'audio/mp4' };
     if (isFlac) return { ok: true, ext: '.flac', mime: 'audio/flac' };
+    // Scan first 4KB for padded MP3 ID3/MPEG frame sync (common on mobile-trimmed MP3s)
+    const scanMax = Math.min(buf.length - 2, 4096);
+    for (let off = 1; off <= scanMax; off += 1) {
+      if (off + 2 < buf.length && buf[off] === 0x49 && buf[off + 1] === 0x44 && buf[off + 2] === 0x33) {
+        return { ok: true, ext: '.mp3', mime: 'audio/mpeg' };
+      }
+      if (buf[off] === 0xff && (buf[off + 1] & 0xe0) === 0xe0 && (buf[off + 1] & 0x06) !== 0x00) {
+        return { ok: true, ext: '.mp3', mime: 'audio/mpeg' };
+      }
+    }
     return { ok: false, error: 'الملف الصوتي غير صالح أو تالف (يُسمح بصيغ MP3, M4A, AAC, WAV, OGG).' };
   }
   return { ok: false, error: 'نوع ملف غير مدعوم.' };
@@ -614,7 +624,8 @@ function setNoCacheHeaders(res) {
 }
 
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '8mb' }));
+app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.get(['/', '/index.html'], (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   res.setHeader('ETag', INDEX_HTML_ETAG);
@@ -1657,6 +1668,9 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/wave',
   'audio/vnd.wave',
   'audio/aac',
+  'audio/mpeg3',
+  'audio/x-mpeg-3',
+  'audio/opus',
   'audio/x-aac',
   'audio/flac',
   'audio/x-flac'
@@ -1732,7 +1746,29 @@ const uploadEmoji = makeUploader('emojis', 'image/', 8 * 1024 * 1024);
 const uploadRankIcon = makeUploader('rank_icons', 'image/', 6 * 1024 * 1024);
 const uploadNewsImg = makeUploader('news', 'image/', 12 * 1024 * 1024);
 const uploadFrame = makeUploader('frames', 'image/', 12 * 1024 * 1024);
-const uploadProfileMusic = makeUploader('music', 'audio/', 2 * 1024 * 1024);
+const MAX_PROFILE_MUSIC_BYTES = 4 * 1024 * 1024; // 4MB max for Firestore chunked profile song
+const MAX_PROFILE_MUSIC_SECONDS = 60; // 60 seconds (1 minute) max duration
+const uploadProfileMusic = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_PROFILE_MUSIC_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    const origName = String(file.originalname || '').trim();
+    if (FORBIDDEN_UPLOAD_EXT_RE.test(origName)) {
+      return cb(new Error('امتداد الملف غير مسموح أو محظور أمنياً.'));
+    }
+    if (
+      ALLOWED_AUDIO_MIMES.has(mime) ||
+      mime === '' ||
+      mime === 'application/octet-stream' ||
+      (mime === 'video/mp4' && /\.(m4a|mp4|aac)$/i.test(origName)) ||
+      /\.(mp3|m4a|aac|ogg|wav|webm|opus)$/i.test(origName)
+    ) {
+      return cb(null, true);
+    }
+    return cb(new Error('يُسمح فقط برفع ملفات صوتية صالحة (MP3 / M4A / OGG / WAV / AAC).'));
+  }
+});
 const uploadSound = makeUploader('sounds', 'audio/', MAX_SOUND_UPLOAD_BYTES);
 const uploadOwnerIntroMemory = multer({
   storage: multer.memoryStorage(),
@@ -3351,8 +3387,28 @@ app.get('/api/profile-media/:id', async (req, res) => {
   const media = await db.getProfileMedia(cleanId);
   if (!media || !media.dataBase64) return res.status(404).end();
   const buf = Buffer.from(String(media.dataBase64), 'base64');
-  res.setHeader('Content-Type', media.mimeType || 'image/jpeg');
+  const mimeType = media.mimeType || (cleanId.startsWith('music_') ? 'audio/mpeg' : 'image/jpeg');
+  res.setHeader('Content-Type', mimeType);
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('Accept-Ranges', 'bytes');
+  const rangeHeader = String(req.headers.range || '').trim();
+  if (rangeHeader && /^bytes=/i.test(rangeHeader) && buf.length > 0) {
+    const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/i);
+    if (match) {
+      const start = match[1] !== '' ? Number(match[1]) : 0;
+      const end = match[2] !== '' ? Math.min(buf.length - 1, Number(match[2])) : buf.length - 1;
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < buf.length) {
+        const slice = buf.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+        res.setHeader('Content-Length', String(slice.length));
+        return res.send(slice);
+      }
+      res.setHeader('Content-Range', `bytes */${buf.length}`);
+      return res.status(416).end();
+    }
+  }
+  res.setHeader('Content-Length', String(buf.length));
   return res.send(buf);
 });
 
@@ -3793,60 +3849,106 @@ app.post('/api/upload/profile-music', requireRegistered, (req, res, next) => {
   if (req.authUser.role !== 'site_owner' && (!canDo(req.authUser.role, 'profile_music') || !canPassSettingThreshold(req.authUser, 'min_rank_music', 'member'))) {
     return res.status(403).json({ error: 'رفع أغنية البروفايل غير متاح لرتبتك الحالية.' });
   }
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    return next();
+  }
   return uploadProfileMusic.single('file')(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ error: 'الحد الأقصى لحجم أغنية البروفايل هو 2 ميجابايت.' });
+        return res.status(400).json({ error: 'حجم الملف الصوتي يتجاوز الحد الأقصى المسموح (4 ميجابايت).' });
       }
-      return res.status(400).json({ error: 'تعذر رفع الملف الصوتي.' });
+      return res.status(400).json({ error: err.message || 'تعذر قراءة الملف الصوتي المرفوع. تأكد من اختيار صيغة صوت مدعومة (MP3 / M4A / OGG / WAV).' });
     }
     return next();
   });
 }, async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'audio');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  const mime = String(binChk.mime || req.file.mimetype || 'audio/mpeg').toLowerCase();
-  if ((req.file.size || 0) > 2 * 1024 * 1024) {
-    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'الحد الأقصى لحجم أغنية البروفايل هو 2 ميجابايت.' });
-  }
-  const fallbackUrl = `/uploads/music/${req.file.filename}`;
-  let finalUrl = fallbackUrl;
-  let savedInFirebase = false;
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    const mediaId = `music_${req.authUser.userId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const ok = await db.saveProfileMedia(mediaId, {
-      mimeType: mime || 'audio/mpeg',
-      dataBase64: buf.toString('base64'),
-      kind: 'music',
-      userId: req.authUser.userId
-    });
-    if (ok) {
-      finalUrl = `/api/profile-media/${mediaId}`;
-      savedInFirebase = true;
-      fs.promises.unlink(req.file.path).catch(() => {});
+    let audioBuf = null;
+    let rawMime = '';
+    let durationSeconds = null;
+
+    if (req.file && Buffer.isBuffer(req.file.buffer) && req.file.buffer.length > 0) {
+      audioBuf = req.file.buffer;
+      rawMime = String(req.file.mimetype || '').toLowerCase().split(';')[0].trim();
+      if (req.body?.durationSeconds !== undefined && req.body?.durationSeconds !== '') {
+        durationSeconds = Number(req.body.durationSeconds);
+      }
+    } else if (req.body && (req.body.dataBase64 || req.body.audioBase64)) {
+      let rawB64 = String(req.body.dataBase64 || req.body.audioBase64 || '').trim();
+      const dataUrlMatch = rawB64.match(/^data:([^;]+);base64,([\s\S]+)$/i);
+      if (dataUrlMatch) {
+        rawMime = String(dataUrlMatch[1] || '').toLowerCase().trim();
+        rawB64 = dataUrlMatch[2].trim();
+      } else {
+        rawMime = String(req.body.mimeType || '').toLowerCase().split(';')[0].trim();
+      }
+      if (!rawB64) {
+        return res.status(400).json({ error: 'لم يتم إرفاق بيانات صوتية صالحة.' });
+      }
+      audioBuf = Buffer.from(rawB64, 'base64');
+      if (req.body.durationSeconds !== undefined && req.body.durationSeconds !== '') {
+        durationSeconds = Number(req.body.durationSeconds);
+      }
     }
-  } catch {
-    // fallback
+
+    if (!audioBuf || audioBuf.length === 0) {
+      return res.status(400).json({ error: 'لم يتم إرفاق ملف صوتي.' });
+    }
+    if (audioBuf.length > MAX_PROFILE_MUSIC_BYTES) {
+      const sizeMb = (audioBuf.length / (1024 * 1024)).toFixed(2);
+      return res.status(400).json({ error: `حجم الملف الصوتي (${sizeMb} ميجابايت) يتجاوز الحد الأقصى المسموح (4 ميجابايت).` });
+    }
+    if (durationSeconds !== null && Number.isFinite(durationSeconds)) {
+      if (durationSeconds <= 0) {
+        return res.status(400).json({ error: 'الملف الصوتي غير صالح أو فارغ.' });
+      }
+      if (durationSeconds > MAX_PROFILE_MUSIC_SECONDS + 0.5) {
+        return res.status(400).json({ error: `مدة المقطع (${Math.ceil(durationSeconds)} ثانية) تتجاوز الحد الأقصى المسموح (${MAX_PROFILE_MUSIC_SECONDS} ثانية / دقيقة واحدة).` });
+      }
+    }
+
+    const binChk = inspectBinaryMagic(audioBuf.subarray(0, Math.min(audioBuf.length, 65536)), 'audio');
+    if (!binChk.ok) {
+      return res.status(400).json({ error: binChk.error || 'صيغة الملف الصوتي غير مدعومة (يُسمح بـ MP3, M4A, OGG, WAV, AAC).' });
+    }
+    const mime = String(binChk.mime || rawMime || 'audio/mpeg').toLowerCase();
+    const mediaId = `music_${req.authUser.userId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const savedInFirebase = await db.saveProfileMedia(mediaId, {
+      mimeType: mime,
+      dataBase64: audioBuf.toString('base64'),
+      kind: 'music',
+      userId: req.authUser.userId,
+      durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : null
+    });
+    if (!savedInFirebase) {
+      return res.status(500).json({ error: 'تعذر حفظ أغنية البروفايل في قاعدة البيانات حالياً، يرجى المحاولة مرة أخرى.' });
+    }
+
+    const finalUrl = `/api/profile-media/${mediaId}`;
+    const prevUrl = String(req.authUser.profileMusic || '');
+    if (prevUrl.startsWith('/api/profile-media/')) {
+      const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
+      if (oldMediaId && oldMediaId !== mediaId) {
+        await db.deleteProfileMedia(oldMediaId).catch(() => {});
+      }
+    }
+
+    const updated = db.updateUserCustomization(req.authUser.userId, { profileMusic: finalUrl });
+    syncUserPresence(req.authUser.userId);
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase: true, user: updated ? mapUserRow(updated) : null });
+  } catch (err) {
+    console.error('[upload/profile-music error]', err?.message || err);
+    return res.status(500).json({ error: 'حدث خطأ أثناء معالجة وحفظ أغنية البروفايل، يرجى المحاولة مرة أخرى.' });
   }
-  const prevUrl = String(req.authUser.profileMusic || '');
-  if (prevUrl.startsWith('/api/profile-media/')) {
-    const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
-    if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
-  }
-  const updated = db.updateUserCustomization(req.authUser.userId, { profileMusic: finalUrl });
-  syncUserPresence(req.authUser.userId);
-  await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, savedInFirebase, user: updated ? mapUserRow(updated) : null });
 });
 
 app.delete('/api/profile/music', requireRegistered, async (req, res) => {
   const prevUrl = String(req.authUser.profileMusic || '');
   if (prevUrl.startsWith('/api/profile-media/')) {
     const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
-    if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
+    if (oldMediaId) await db.deleteProfileMedia(oldMediaId).catch(() => {});
   }
   const updated = db.updateUserCustomization(req.authUser.userId, { profileMusic: '' });
   if (!updated) return res.status(404).json({ error: 'الحساب غير موجود.' });
@@ -4491,6 +4593,11 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
   if (profileMusic !== undefined) {
     const chk = validateHttpsOrLocalUrl(profileMusic, { allowPreset: true });
     if (!chk.ok) return res.status(400).json({ error: `موسيقى البروفايل: ${chk.error}` });
+    const prevMusic = String(req.authUser.profileMusic || '');
+    if (prevMusic.startsWith('/api/profile-media/') && prevMusic !== chk.value) {
+      const oldMediaId = prevMusic.replace('/api/profile-media/', '').split('?')[0];
+      if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
+    }
   }
 
   const clampedMsgSize = fontSize !== undefined ? Math.max(13, Math.min(18, Number(fontSize) || 14)) : undefined;

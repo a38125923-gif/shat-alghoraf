@@ -1038,7 +1038,7 @@
         { key: 'publish_news', label: 'نشر الأخبار' },
         { key: 'send_links', label: 'إرسال الروابط' },
         { key: 'change_name', label: 'تغيير الاسم المستعار' },
-        { key: 'profile_music', label: 'رفع أغنية البروفايل 40 ثانية' },
+        { key: 'profile_music', label: 'رفع أغنية البروفايل 60 ثانية' },
         { key: 'manage_ads', label: 'إدارة الإعلانات' },
         { key: 'manage_bot', label: 'إدارة البوت' },
         { key: 'paste_text', label: 'لصق الرسائل' }
