@@ -5579,8 +5579,62 @@
     return applyEmojiWrappingToHtml(escapeHtml(rawText), options);
   }
 
+  function getAllowedOwnChatOrigins() {
+    const origins = ['https://shat-alarab-alasil.onrender.com'];
+    try {
+      const locOrigin = String(window.location?.origin || '').trim().replace(/\/+$/, '');
+      if (
+        /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(locOrigin) &&
+        !origins.some((o) => o.toLowerCase() === locOrigin.toLowerCase())
+      ) {
+        origins.push(locOrigin);
+      }
+    } catch {
+      // ignore
+    }
+    return origins;
+  }
+
+  function isAllowedOwnChatInternalUrl(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(clean)) return false;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.username || parsed.password) return false;
+      const parsedOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+      return getAllowedOwnChatOrigins().some((o) => o.toLowerCase() === parsedOrigin);
+    } catch {
+      return false;
+    }
+  }
+
+  function tokenizeOwnChatInternalLinksInEscapedHtml(escapedHtml) {
+    const linkTokens = [];
+    const htmlWithTokens = String(escapedHtml || '').replace(
+      /https?:\/\/(?:&amp;|[^\s<>"'&\u0000-\u001F])+/gi,
+      (fullMatch) => {
+        const trailingMatch = fullMatch.match(/[.,،؛!?؟)\]}]+$/);
+        const trailing = trailingMatch ? trailingMatch[0] : '';
+        const coreEscaped = trailing ? fullMatch.slice(0, -trailing.length) : fullMatch;
+        if (!coreEscaped) return fullMatch;
+        const decodedUrl = coreEscaped.replace(/&amp;/g, '&');
+        if (!isAllowedOwnChatInternalUrl(decodedUrl)) return fullMatch;
+        const safeUrl = escapeHtml(decodedUrl);
+        const idx = linkTokens.length;
+        linkTokens.push(
+          `<a href="${safeUrl}" data-internal-link="${safeUrl}" class="chat-internal-link" style="color:#38bdf8;text-decoration:underline;text-underline-offset:2px;word-break:break-all;overflow-wrap:anywhere;cursor:pointer;">${safeUrl}</a>`
+        );
+        return `\u0003ILNK${idx}\u0003${trailing}`;
+      }
+    );
+    return { html: htmlWithTokens, linkTokens };
+  }
+
   function renderMessageTextWithMentions(rawText, msg = null, options = {}) {
     let html = escapeHtml(rawText);
+    const tokenizedLinks = tokenizeOwnChatInternalLinksInEscapedHtml(html);
+    html = tokenizedLinks.html;
+    const internalLinkTokens = tokenizedLinks.linkTokens;
     const knownNames = collectKnownUsersForMentions();
     const knownNormSet = new Set(knownNames.map((x) => x.norm || normalizeCleanMentionText(x.name)));
     const explicitId = msg?.mentioned_user_id ? String(msg.mentioned_user_id).trim() : '';
@@ -5675,6 +5729,9 @@
 
     html = applyEmojiWrappingToHtml(html, options);
     html = html.replace(/\u0000MTOK(\d+)\u0000/g, (_m, i) => tokens[Number(i)] || '');
+    if (internalLinkTokens.length) {
+      html = html.replace(/\u0003ILNK(\d+)\u0003/g, (_m, i) => internalLinkTokens[Number(i)] || '');
+    }
     return { html, hasMention: html.includes('mention-is-me') };
   }
 
@@ -19769,6 +19826,21 @@
         e.preventDefault();
         clearTimeout(state.chatYtSearchTimer);
         performChatYoutubeSearch($('chatYtSearchInput')?.value || '');
+      }
+    });
+
+    $('chatFeed')?.addEventListener('click', (e) => {
+      const linkEl = e.target?.closest?.('[data-internal-link]');
+      if (!linkEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const url = String(linkEl.getAttribute('data-internal-link') || '').trim();
+      if (!isAllowedOwnChatInternalUrl(url)) return;
+      if (/Android/i.test(navigator.userAgent)) {
+        const cleanUrl = url.replace(/^https?:\/\//i, '');
+        window.location.href = `intent://${cleanUrl}#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.google.android.googlequicksearchbox;S.browser_fallback_url=${encodeURIComponent(url)};end`;
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
       }
     });
 
