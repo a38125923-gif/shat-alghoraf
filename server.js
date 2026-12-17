@@ -497,15 +497,37 @@ if (typeof compressFn === 'function') {
 // SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
 const CANONICAL_SITE_URL = 'https://shat-alarab-alasil.onrender.com/';
 
+const SITEMAP_XML_FALLBACK = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  '  <url>',
+  '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
+  '    <lastmod>2026-12-16</lastmod>',
+  '    <changefreq>daily</changefreq>',
+  '    <priority>1.0</priority>',
+  '  </url>',
+  '</urlset>'
+].join('\n') + '\n';
+
+let SITEMAP_XML_CONTENT = SITEMAP_XML_FALLBACK;
+try {
+  SITEMAP_XML_CONTENT = fs.readFileSync(path.join(__dirname, 'public', 'sitemap.xml'), 'utf8');
+} catch {
+  SITEMAP_XML_CONTENT = SITEMAP_XML_FALLBACK;
+}
+
 app.get('/sitemap.xml', (_req, res) => {
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
-  return res.sendFile(path.join(__dirname, 'public', 'sitemap.xml'));
+  return res.status(200).send(SITEMAP_XML_CONTENT);
 });
 
 const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
   'Allow: /',
+  'Allow: /sitemap.xml',
+  'Allow: /manifest.json',
+  'Allow: /api/app-icon.png',
   'Disallow: /admin',
   'Disallow: /private_admin/',
   'Disallow: /api/admin/',
@@ -659,15 +681,11 @@ function setNoCacheHeaders(res) {
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
-app.get(['/', '/index.html'], (req, res) => {
+app.get(['/', '/index.html'], (_req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large');
-  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
-  if (ifNoneMatch && (ifNoneMatch === cachedIndexHtmlEtag || ifNoneMatch === `W/${cachedIndexHtmlEtag}`)) {
-    return res.status(304).end();
-  }
   return res.status(200).send(cachedIndexHtmlBuf);
 });
 
@@ -3363,20 +3381,9 @@ app.get('/api/emojis', (_req, res) => {
   res.json({ emojis: db.getAllCustomEmojis() });
 });
 
-function isTrustedSearchOrPreviewCrawler(req) {
-  const ua = String(req.headers?.['user-agent'] || '');
-  return /(?:Googlebot|Google-InspectionTool|GoogleOther|Google-Extended|AdsBot-Google|APIs-Google|Mediapartners-Google|Storebot-Google|FeedFetcher-Google|GoogleReadAloud|DuplexWeb-Google|bingbot|BingPreview|msnbot|adidxbot|MicrosoftPreview|Slurp|DuckDuckBot|DuckDuckGo-Favicons-Bot|YandexBot|YandexImages|YandexMobileBot|YandexAccessibilityBot|YandexRenderResourcesBot|Applebot|Baiduspider|Sogou|Exabot|Qwantify|SeznamBot|PetalBot|ChatGPT-User|OAI-SearchBot|GPTBot|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|Amazonbot|YouBot|facebookexternalhit|Facebot|meta-externalagent|Twitterbot|WhatsApp|TelegramBot|Discordbot|LinkedInBot|Slackbot|Pinterestbot|Viber|Snapchat)/i.test(ua);
-}
-
-function isOfficialGoogleCrawler(req) {
-  return isTrustedSearchOrPreviewCrawler(req);
-}
-
 app.get('/api/settings/public', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const deviceBan = isTrustedSearchOrPreviewCrawler(req)
-    ? null
-    : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  const deviceBan = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   const webApiKey = String(
     process.env.FIREBASE_WEB_API_KEY ||
       process.env.FIREBASE_API_KEY ||
@@ -3412,9 +3419,7 @@ app.get('/api/settings/public', (req, res) => {
 
 app.get('/api/ban-status', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const ban = isTrustedSearchOrPreviewCrawler(req)
-    ? null
-    : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
+  const ban = db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   if (!ban) return res.json({ banned: false });
   return res.json({
     banned: true,
