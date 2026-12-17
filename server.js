@@ -527,7 +527,7 @@ const ROBOTS_TXT_CONTENT = [
   'Allow: /',
   'Allow: /sitemap.xml',
   'Allow: /manifest.json',
-  'Allow: /api/app-icon.png',
+  'Allow: /api/app-icon.png*',
   'Disallow: /admin',
   'Disallow: /private_admin/',
   'Disallow: /api/admin/',
