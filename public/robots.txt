@@ -1,40 +1,7 @@
-User-agent: Googlebot
-Allow: /$
-Allow: /
-Allow: /api/app-icon.png
-Allow: /api/app-icon.png*
-Allow: /sitemap.xml
-Allow: /manifest.json
-Disallow: /admin
-Disallow: /admin-panel.js
-Disallow: /private_admin/
-Disallow: /api/admin/
-Disallow: /api/owner/
-
-User-agent: Googlebot-Image
-Allow: /$
-Allow: /
-Allow: /api/app-icon.png
-Allow: /api/app-icon.png*
-Allow: /sitemap.xml
-Allow: /manifest.json
-Disallow: /admin
-Disallow: /admin-panel.js
-Disallow: /private_admin/
-Disallow: /api/admin/
-Disallow: /api/owner/
-
 User-agent: *
-Allow: /$
 Allow: /
-Allow: /api/app-icon.png
-Allow: /api/app-icon.png*
-Allow: /sitemap.xml
-Allow: /manifest.json
 Disallow: /admin
-Disallow: /admin-panel.js
 Disallow: /private_admin/
 Disallow: /api/admin/
 Disallow: /api/owner/
-
 Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml

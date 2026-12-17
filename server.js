@@ -503,10 +503,20 @@ app.get('/sitemap.xml', (_req, res) => {
   return res.sendFile(path.join(__dirname, 'public', 'sitemap.xml'));
 });
 
+const ROBOTS_TXT_CONTENT = [
+  'User-agent: *',
+  'Allow: /',
+  'Disallow: /admin',
+  'Disallow: /private_admin/',
+  'Disallow: /api/admin/',
+  'Disallow: /api/owner/',
+  'Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml'
+].join('\n') + '\n';
+
 app.get('/robots.txt', (_req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
-  return res.sendFile(path.join(__dirname, 'public', 'robots.txt'));
+  return res.status(200).send(ROBOTS_TXT_CONTENT);
 });
 
 function invalidateDynamicAppIconCache() {
@@ -653,6 +663,7 @@ app.get(['/', '/index.html'], (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large');
   const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
   if (ifNoneMatch && (ifNoneMatch === cachedIndexHtmlEtag || ifNoneMatch === `W/${cachedIndexHtmlEtag}`)) {
     return res.status(304).end();
@@ -1611,14 +1622,21 @@ async function requireBotAccess(req, res, next) {
   }
 }
 
+app.use('/private_admin', (_req, res) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  return res.status(403).type('text/plain; charset=utf-8').send('Forbidden');
+});
+
 app.get('/admin', (_req, res) => {
   setNoCacheHeaders(res);
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(CACHED_ADMIN_HTML);
 });
 
 app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return res.sendFile(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 });
 
@@ -3345,14 +3363,18 @@ app.get('/api/emojis', (_req, res) => {
   res.json({ emojis: db.getAllCustomEmojis() });
 });
 
-function isOfficialGoogleCrawler(req) {
+function isTrustedSearchOrPreviewCrawler(req) {
   const ua = String(req.headers?.['user-agent'] || '');
-  return /(?:Googlebot|Google-InspectionTool|GoogleOther|AdsBot-Google|APIs-Google|Mediapartners-Google)/i.test(ua);
+  return /(?:Googlebot|Google-InspectionTool|GoogleOther|Google-Extended|AdsBot-Google|APIs-Google|Mediapartners-Google|Storebot-Google|FeedFetcher-Google|GoogleReadAloud|DuplexWeb-Google|bingbot|BingPreview|msnbot|adidxbot|MicrosoftPreview|Slurp|DuckDuckBot|DuckDuckGo-Favicons-Bot|YandexBot|YandexImages|YandexMobileBot|YandexAccessibilityBot|YandexRenderResourcesBot|Applebot|Baiduspider|Sogou|Exabot|Qwantify|SeznamBot|PetalBot|ChatGPT-User|OAI-SearchBot|GPTBot|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|Amazonbot|YouBot|facebookexternalhit|Facebot|meta-externalagent|Twitterbot|WhatsApp|TelegramBot|Discordbot|LinkedInBot|Slackbot|Pinterestbot|Viber|Snapchat)/i.test(ua);
+}
+
+function isOfficialGoogleCrawler(req) {
+  return isTrustedSearchOrPreviewCrawler(req);
 }
 
 app.get('/api/settings/public', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const deviceBan = isOfficialGoogleCrawler(req)
+  const deviceBan = isTrustedSearchOrPreviewCrawler(req)
     ? null
     : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   const webApiKey = String(
@@ -3390,7 +3412,7 @@ app.get('/api/settings/public', (req, res) => {
 
 app.get('/api/ban-status', (req, res) => {
   const { ip, deviceId, fingerprint } = getClientTelemetry(req);
-  const ban = isOfficialGoogleCrawler(req)
+  const ban = isTrustedSearchOrPreviewCrawler(req)
     ? null
     : db.isDeviceBannedOnly({ deviceId, fingerprint, ipAddress: ip });
   if (!ban) return res.json({ banned: false });
