@@ -586,34 +586,19 @@
     celestial_halo: '<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="8" rx="8" ry="3" fill="none" stroke="#fde047" stroke-width="2"/><path fill="#a855f7" stroke="#e0e7ff" stroke-width="0.9" d="M12 11l1.6 3.5L17 16l-3.4 1.5L12 21l-1.6-3.5L7 16l3.4-1.5z"/></svg>'
   };
 
-  const DEFAULT_RADIO_STATIONS = [
-    {
-      id: 'arabic_hits',
-      name: 'إذاعة الأغاني العربية المباشرة',
-      genre: 'طرب وموسيقى عربية',
-      streamUrl: 'https://n0e.radiojar.com/8s5u5tpdtwzuv'
-    },
+  const CLEAN_RADIO_STATIONS_V3 = [
     {
       id: 'quran_live',
       name: 'إذاعة القرآن الكريم المباشرة',
       genre: 'تلاوات عطرة على مدار الساعة',
-      streamUrl: 'https://n0a.radiojar.com/0tpy1h0kxtzuv'
+      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
     },
     {
-      id: 'chill_lofi',
-      name: 'موسيقى استرخاء ولوفاي',
-      genre: 'أجواء هادئة للدردشة',
-      streamUrl: 'https://streams.fluxfm.de/Chillhop/mp3-320/audio/'
+      id: 'quran_tarateel',
+      name: 'إذاعة تراتيل القرآن الكريم',
+      genre: 'تلاوات خاشعة 24 ساعة',
+      streamUrl: 'https://backup.qurango.net/radio/tarateel'
     },
-    {
-      id: 'classic_tarab',
-      name: 'سهرة الطرب الأصيل والعود',
-      genre: 'طرب أصيل',
-      streamUrl: 'https://n09.radiojar.com/4wqre23fytzuv'
-    }
-  ];
-
-  const CURATED_EXTRA_RADIO_STATIONS = [
     {
       id: 'aljazeera_news',
       name: 'إذاعة الجزيرة الإخبارية',
@@ -627,65 +612,65 @@
       streamUrl: 'https://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3'
     },
     {
-      id: 'rotana_fm',
-      name: 'إذاعة روتانا FM',
-      genre: 'أغاني خليجية وعربية',
+      id: 'rotana_arabic_hits',
+      name: 'إذاعة الأغاني العربية المباشرة - روتانا',
+      genre: 'طرب وأغاني عربية وخليجية',
       streamUrl: 'https://stream.radiojar.com/8s5u5tpdtwzuv'
     },
     {
       id: 'nogoum_fm',
       name: 'إذاعة نجوم FM',
-      genre: 'أغاني عربية منوعة',
+      genre: 'أغاني عربية وخليجية منوعة',
       streamUrl: 'https://audio.nrpstream.com/listen/nogoumfm/radio.mp3'
     },
     {
-      id: 'ufm_sports',
-      name: 'إذاعة UFM الرياضية',
+      id: 'live_sports_radio',
+      name: 'إذاعة الرياضة المباشرة',
       genre: 'أخبار الرياضة والمباريات',
-      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
+      streamUrl: 'https://stream.zeno.fm/f3wvbbqmdg8uv'
     }
   ];
+
+  const DEFAULT_RADIO_STATIONS = CLEAN_RADIO_STATIONS_V3;
 
   function normalizeRadioUrlKey(url) {
     return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
   }
 
-  function normalizeRadioNameKey(name) {
-    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  function sanitizeRadioStationsList(rawStations) {
+    if (!Array.isArray(rawStations)) return [];
+    const out = [];
+    const seenUrls = new Set();
+    rawStations.forEach((st, idx) => {
+      const name = String(st?.name || '').trim().slice(0, 120);
+      const genre = String(st?.genre || '').trim().slice(0, 80) || 'بث مباشر';
+      const streamUrl = String(st?.streamUrl || '').trim().slice(0, 500);
+      const urlKey = normalizeRadioUrlKey(streamUrl);
+      if (!name || !/^https?:\/\/[^\s"'<>]+$/i.test(streamUrl) || seenUrls.has(urlKey)) return;
+      seenUrls.add(urlKey);
+      out.push({
+        id: String(st?.id || `radio_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `radio_${idx}`,
+        name,
+        genre,
+        streamUrl
+      });
+    });
+    return out;
   }
 
-  function isQuranRadioStation(st) {
-    const hay = `${String(st?.id || '')} ${String(st?.name || '')} ${String(st?.genre || '')}`.toLowerCase();
-    return /quran|قرآن|قران/.test(hay);
-  }
-
-  function mergeRadioStationsWithCuratedPack(rawStations) {
-    const base = Array.isArray(rawStations)
-      ? rawStations.filter((st) => st && String(st.name || '').trim() && /^https?:\/\//i.test(String(st.streamUrl || '').trim()))
-      : [];
-    const quranFirst = [];
-    const otherExisting = [];
-    for (const st of base) {
-      if (isQuranRadioStation(st)) quranFirst.push(st);
-      else otherExisting.push(st);
-    }
-    const merged = [...quranFirst, ...otherExisting];
-    const seenIds = new Set(merged.map((st) => String(st.id || '').trim().toLowerCase()).filter(Boolean));
-    const seenUrls = new Set(merged.map((st) => normalizeRadioUrlKey(st.streamUrl)).filter(Boolean));
-    const seenNames = new Set(merged.map((st) => normalizeRadioNameKey(st.name)).filter(Boolean));
-    for (const extra of CURATED_EXTRA_RADIO_STATIONS) {
-      const idKey = String(extra.id || '').trim().toLowerCase();
-      const urlKey = normalizeRadioUrlKey(extra.streamUrl);
-      const nameKey = normalizeRadioNameKey(extra.name);
-      if ((idKey && seenIds.has(idKey)) || (urlKey && seenUrls.has(urlKey)) || (nameKey && seenNames.has(nameKey))) {
-        continue;
-      }
-      merged.push({ ...extra });
-      if (idKey) seenIds.add(idKey);
-      if (urlKey) seenUrls.add(urlKey);
-      if (nameKey) seenNames.add(nameKey);
-    }
-    return merged;
+  function isLegacyUncleanedRadioList(rawStations) {
+    if (!Array.isArray(rawStations) || !rawStations.length) return true;
+    return rawStations.some((st) => {
+      const u = normalizeRadioUrlKey(st?.streamUrl);
+      const id = String(st?.id || '').trim().toLowerCase();
+      return (
+        u.includes('n0e.radiojar.com/8s5u5tpdtwzuv') ||
+        u.includes('n0a.radiojar.com/0tpy1h0kxtzuv') ||
+        u.includes('n09.radiojar.com/4wqre23fytzuv') ||
+        u.includes('streams.fluxfm.de/chillhop') ||
+        (id === 'ufm_sports' && u.includes('0tpy1h0kxtzuv'))
+      );
+    });
   }
 
   const ICE_CONFIG = {
@@ -780,6 +765,8 @@
     radioPlaySeq: 0,
     radioPausedForProfile: false,
     radioStationIdBeforeProfile: '',
+    radioCleanedV3: null,
+    radioServerSyncedV3: false,
     radioSynthTimer: null,
     selectedRadioId: DEFAULT_RADIO_STATIONS[0].id,
     radioPlaying: false,
@@ -3856,6 +3843,153 @@
     return cleanRate;
   }
 
+  let radioStationsV3Unsub = null;
+  let radioV3ServerSyncInFlight = false;
+
+  function detachRadioStationsV3Listener() {
+    if (typeof radioStationsV3Unsub === 'function') {
+      try { radioStationsV3Unsub(); } catch { /* ignore */ }
+    }
+    radioStationsV3Unsub = null;
+  }
+
+  function applyAuthoritativeRadioStations(stationsList) {
+    const clean = sanitizeRadioStationsList(stationsList);
+    if (!clean.length) return;
+    state.shopItems.radioStations = clean;
+    if (!state.radioPlaying && !clean.some((st) => st.id === state.selectedRadioId)) {
+      state.selectedRadioId = clean[0].id;
+    }
+    renderRadioStationsPopover();
+  }
+
+  async function saveRadioStationsV3ToFirebase(stationsList, extraFields = {}) {
+    const clean = sanitizeRadioStationsList(stationsList);
+    if (!clean.length) return clean;
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      state.radioCleanedV3 = true;
+      applyAuthoritativeRadioStations(clean);
+      return clean;
+    }
+    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+    if (!sdk?.db || !sdk?.mods?.fsMod) {
+      state.radioCleanedV3 = true;
+      applyAuthoritativeRadioStations(clean);
+      return clean;
+    }
+    const { doc, setDoc } = sdk.mods.fsMod;
+    const ref = doc(sdk.db, 'site_settings', 'radio_stations_v3');
+    await setDoc(ref, {
+      radioCleanedV3: true,
+      syncedToServerV3: true,
+      stations: clean,
+      updatedAt: Date.now(),
+      updatedBy: String(state.user?.key || state.user?.name || 'owner'),
+      ...extraFields
+    }, { merge: true });
+    state.radioCleanedV3 = true;
+    state.radioServerSyncedV3 = true;
+    applyAuthoritativeRadioStations(clean);
+    return clean;
+  }
+
+  async function syncCleanedRadioStationsToServerOnce(stationsList, fsRef, setDocFn) {
+    if (radioV3ServerSyncInFlight || !isExclusiveOwnerObj(state.user)) return false;
+    const clean = sanitizeRadioStationsList(stationsList);
+    if (!clean.length) return false;
+    radioV3ServerSyncInFlight = true;
+    try {
+      const res = await api('/api/owner/command', {
+        method: 'POST',
+        body: { action: 'save_radio_stations', stations: clean }
+      });
+      if (res?.ok) {
+        state.radioServerSyncedV3 = true;
+        if (fsRef && typeof setDocFn === 'function') {
+          await setDocFn(fsRef, {
+            radioCleanedV3: true,
+            syncedToServerV3: true,
+            stations: clean,
+            updatedAt: Date.now(),
+            updatedBy: String(state.user?.key || state.user?.name || 'owner')
+          }, { merge: true }).catch(() => {});
+        }
+        return true;
+      }
+    } catch {
+      // ignore transient sync failure; will retry cleanly on next owner session
+    } finally {
+      radioV3ServerSyncInFlight = false;
+    }
+    return false;
+  }
+
+  async function attachRadioStationsV3Listener() {
+    if (!state.token || !state.user) return;
+    if (radioStationsV3Unsub) return;
+    try {
+      if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return;
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
+      if (!sdk?.db || !sdk?.mods?.fsMod || !state.token) return;
+      const { doc, getDoc, setDoc, onSnapshot } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'radio_stations_v3');
+      const isOwner = isExclusiveOwnerObj(state.user);
+
+      try {
+        const snap = await getDoc(ref);
+        const data = snap.exists() ? (snap.data() || {}) : {};
+        const alreadyCleaned = data.radioCleanedV3 === true;
+        const serverSynced = data.syncedToServerV3 === true;
+
+        if (!alreadyCleaned) {
+          const cleanList = CLEAN_RADIO_STATIONS_V3.map((x) => ({ ...x }));
+          state.radioCleanedV3 = true;
+          state.radioServerSyncedV3 = false;
+          applyAuthoritativeRadioStations(cleanList);
+          await setDoc(ref, {
+            radioCleanedV3: true,
+            syncedToServerV3: false,
+            stations: cleanList,
+            cleanedAt: Date.now(),
+            updatedAt: Date.now(),
+            updatedBy: String(state.user?.key || state.user?.name || 'system')
+          }, { merge: true }).catch(() => {});
+          if (isOwner) {
+            await syncCleanedRadioStationsToServerOnce(cleanList, ref, setDoc);
+          }
+        } else {
+          state.radioCleanedV3 = true;
+          state.radioServerSyncedV3 = serverSynced;
+          const savedStations = sanitizeRadioStationsList(data.stations);
+          if (savedStations.length) {
+            applyAuthoritativeRadioStations(savedStations);
+            if (isOwner && !serverSynced) {
+              await syncCleanedRadioStationsToServerOnce(savedStations, ref, setDoc);
+            }
+          }
+        }
+      } catch {
+        // ignore initial read fallback
+      }
+
+      if (!state.token || radioStationsV3Unsub) return;
+      radioStationsV3Unsub = onSnapshot(ref, (snap) => {
+        if (!state.token || !snap.exists()) return;
+        const data = snap.data() || {};
+        if (data.radioCleanedV3 === true) {
+          state.radioCleanedV3 = true;
+          state.radioServerSyncedV3 = data.syncedToServerV3 === true;
+          const savedStations = sanitizeRadioStationsList(data.stations);
+          if (savedStations.length) {
+            applyAuthoritativeRadioStations(savedStations);
+          }
+        }
+      }, () => {});
+    } catch {
+      // ignore listener setup failure
+    }
+  }
+
   function detachUserCustomPermissionsListener() {
     if (typeof userCustomPermsUnsub === 'function') {
       try { userCustomPermsUnsub(); } catch { /* ignore */ }
@@ -5752,12 +5886,16 @@
       authLogoEl.classList.remove('hidden');
     }
     if (Array.isArray(s.radio_stations) && s.radio_stations.length) {
-      const mergedStations = mergeRadioStationsWithCuratedPack(s.radio_stations);
-      state.shopItems.radioStations = mergedStations;
-      if (!state.radioPlaying && mergedStations.length && !mergedStations.some((st) => st.id === state.selectedRadioId)) {
-        state.selectedRadioId = mergedStations[0].id;
+      const incomingClean = sanitizeRadioStationsList(s.radio_stations);
+      const shouldUseServerList = Boolean(
+        incomingClean.length &&
+        (state.radioServerSyncedV3 || !isLegacyUncleanedRadioList(incomingClean))
+      );
+      if (shouldUseServerList) {
+        applyAuthoritativeRadioStations(incomingClean);
+      } else {
+        applyAuthoritativeRadioStations(CLEAN_RADIO_STATIONS_V3);
       }
-      renderRadioStationsPopover();
     }
     const root = document.documentElement.style;
     const normBarColor = (c, fb = '#0f2342') => (!c || c === '#1a45e5' || c === '#0b2239' || c === '#18181b' ? fb : c);
@@ -7640,10 +7778,8 @@
   }
 
   function getRadioStations() {
-    const raw = (state.shopItems.radioStations && state.shopItems.radioStations.length)
-      ? state.shopItems.radioStations
-      : DEFAULT_RADIO_STATIONS;
-    return mergeRadioStationsWithCuratedPack(raw);
+    const raw = sanitizeRadioStationsList(state.shopItems.radioStations);
+    return raw.length ? raw : CLEAN_RADIO_STATIONS_V3;
   }
 
   function destroyRadioHlsInstance() {
@@ -16246,6 +16382,7 @@
         getQuizExchangeRate: () => Math.max(1, Number(state.quizExchangeRate) || 10),
         loadQuizExchangeRateFromFirebase: () => loadQuizExchangeRateFromFirebase(),
         saveQuizExchangeRateToFirebase: (rate) => saveQuizExchangeRateToFirebase(rate),
+        saveRadioStationsV3ToFirebase: (stations, extra) => saveRadioStationsV3ToFirebase(stations, extra),
         compressRoomIconFile: (f) => compressRoomIconFile(f),
         uploadAndCompressRoomIcon: (f, rid) => uploadAndCompressRoomIcon(f, rid),
         saveRoomIconToFirebase: (rid, url) => saveRoomIconToFirebase(rid, url),
@@ -17258,6 +17395,7 @@
         attachEmojiSectionNamesListener();
         attachRolePermissionsListener();
         attachQuizExchangeRateListener();
+        attachRadioStationsV3Listener();
         attachUserCustomPermissionsListener();
         attachRoomIconsListener();
         attachClientNotificationsFirestoreListener();
@@ -17352,6 +17490,7 @@
     detachEmojiSectionNamesListener();
     detachRolePermissionsListener();
     detachQuizExchangeRateListener();
+    detachRadioStationsV3Listener();
     detachUserCustomPermissionsListener();
     detachRoomIconsListener();
     clearOwnerProfileIntroTimers();
@@ -17667,6 +17806,7 @@
     detachEmojiSectionNamesListener();
     detachRolePermissionsListener();
     detachQuizExchangeRateListener();
+    detachRadioStationsV3Listener();
     detachUserCustomPermissionsListener();
     detachRoomIconsListener();
     detachClientNotificationsFirestoreListener();
@@ -20495,6 +20635,7 @@
             attachEmojiSectionNamesListener();
             attachRolePermissionsListener();
             attachQuizExchangeRateListener();
+            attachRadioStationsV3Listener();
             attachUserCustomPermissionsListener();
             attachRoomIconsListener();
             attachClientNotificationsFirestoreListener();

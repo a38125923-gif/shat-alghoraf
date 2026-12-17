@@ -75,7 +75,19 @@
     { id: 'Rakkas', label: 'Rakkas (رقاص - فني)' }
   ];
 
-  const CURATED_EXTRA_RADIO_STATIONS = [
+  const CLEAN_RADIO_STATIONS_V3 = [
+    {
+      id: 'quran_live',
+      name: 'إذاعة القرآن الكريم المباشرة',
+      genre: 'تلاوات عطرة على مدار الساعة',
+      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
+    },
+    {
+      id: 'quran_tarateel',
+      name: 'إذاعة تراتيل القرآن الكريم',
+      genre: 'تلاوات خاشعة 24 ساعة',
+      streamUrl: 'https://backup.qurango.net/radio/tarateel'
+    },
     {
       id: 'aljazeera_news',
       name: 'إذاعة الجزيرة الإخبارية',
@@ -89,22 +101,22 @@
       streamUrl: 'https://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3'
     },
     {
-      id: 'rotana_fm',
-      name: 'إذاعة روتانا FM',
-      genre: 'أغاني خليجية وعربية',
+      id: 'rotana_arabic_hits',
+      name: 'إذاعة الأغاني العربية المباشرة - روتانا',
+      genre: 'طرب وأغاني عربية وخليجية',
       streamUrl: 'https://stream.radiojar.com/8s5u5tpdtwzuv'
     },
     {
       id: 'nogoum_fm',
       name: 'إذاعة نجوم FM',
-      genre: 'أغاني عربية منوعة',
+      genre: 'أغاني عربية وخليجية منوعة',
       streamUrl: 'https://audio.nrpstream.com/listen/nogoumfm/radio.mp3'
     },
     {
-      id: 'ufm_sports',
-      name: 'إذاعة UFM الرياضية',
+      id: 'live_sports_radio',
+      name: 'إذاعة الرياضة المباشرة',
       genre: 'أخبار الرياضة والمباريات',
-      streamUrl: 'https://stream.radiojar.com/0tpy1h0kxtzuv'
+      streamUrl: 'https://stream.zeno.fm/f3wvbbqmdg8uv'
     }
   ];
 
@@ -112,42 +124,156 @@
     return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
   }
 
-  function normalizeAdminRadioNameKey(name) {
-    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  function sanitizeAdminRadioStationsList(rawStations) {
+    if (!Array.isArray(rawStations)) return [];
+    const out = [];
+    const seenUrls = new Set();
+    rawStations.forEach((st, idx) => {
+      const name = String(st?.name || '').trim().slice(0, 120);
+      const genre = String(st?.genre || '').trim().slice(0, 80) || 'بث مباشر';
+      const streamUrl = String(st?.streamUrl || '').trim().slice(0, 500);
+      const urlKey = normalizeAdminRadioUrlKey(streamUrl);
+      if (!name || !/^https?:\/\/[^\s"'<>]+$/i.test(streamUrl) || seenUrls.has(urlKey)) return;
+      seenUrls.add(urlKey);
+      out.push({
+        id: String(st?.id || `radio_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `radio_${idx}`,
+        name,
+        genre,
+        streamUrl
+      });
+    });
+    return out;
   }
 
-  function isAdminQuranRadioStation(st) {
-    const hay = `${String(st?.id || '')} ${String(st?.name || '')} ${String(st?.genre || '')}`.toLowerCase();
-    return /quran|قرآن|قران/.test(hay);
+  function isLegacyUncleanedAdminRadioList(rawStations) {
+    if (!Array.isArray(rawStations) || !rawStations.length) return true;
+    return rawStations.some((st) => {
+      const u = normalizeAdminRadioUrlKey(st?.streamUrl);
+      const id = String(st?.id || '').trim().toLowerCase();
+      return (
+        u.includes('n0e.radiojar.com/8s5u5tpdtwzuv') ||
+        u.includes('n0a.radiojar.com/0tpy1h0kxtzuv') ||
+        u.includes('n09.radiojar.com/4wqre23fytzuv') ||
+        u.includes('streams.fluxfm.de/chillhop') ||
+        (id === 'ufm_sports' && u.includes('0tpy1h0kxtzuv'))
+      );
+    });
   }
 
-  function mergeAdminRadioStationsWithCuratedPack(rawStations) {
-    const base = Array.isArray(rawStations)
-      ? rawStations.filter((st) => st && String(st.name || '').trim() && /^https?:\/\//i.test(String(st.streamUrl || '').trim()))
-      : [];
-    const quranFirst = [];
-    const otherExisting = [];
-    for (const st of base) {
-      if (isAdminQuranRadioStation(st)) quranFirst.push(st);
-      else otherExisting.push(st);
-    }
-    const merged = [...quranFirst, ...otherExisting];
-    const seenIds = new Set(merged.map((st) => String(st.id || '').trim().toLowerCase()).filter(Boolean));
-    const seenUrls = new Set(merged.map((st) => normalizeAdminRadioUrlKey(st.streamUrl)).filter(Boolean));
-    const seenNames = new Set(merged.map((st) => normalizeAdminRadioNameKey(st.name)).filter(Boolean));
-    for (const extra of CURATED_EXTRA_RADIO_STATIONS) {
-      const idKey = String(extra.id || '').trim().toLowerCase();
-      const urlKey = normalizeAdminRadioUrlKey(extra.streamUrl);
-      const nameKey = normalizeAdminRadioNameKey(extra.name);
-      if ((idKey && seenIds.has(idKey)) || (urlKey && seenUrls.has(urlKey)) || (nameKey && seenNames.has(nameKey))) {
-        continue;
+  async function resolveAdminFirebaseSdkForRadio(rawCtx, apiFn) {
+    let cfg = rawCtx?.state?.firebaseWebConfig;
+    if (!cfg?.apiKey && typeof apiFn === 'function') {
+      try {
+        const pub = await apiFn('/api/settings/public', { cache: 'no-store' });
+        cfg = pub?.firebaseWebConfig || null;
+        if (cfg && rawCtx?.state) rawCtx.state.firebaseWebConfig = cfg;
+      } catch {
+        // ignore
       }
-      merged.push({ ...extra });
-      if (idKey) seenIds.add(idKey);
-      if (urlKey) seenUrls.add(urlKey);
-      if (nameKey) seenNames.add(nameKey);
     }
-    return merged;
+    if (!cfg?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) return null;
+    try {
+      const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(cfg);
+      return (sdk?.db && sdk?.mods?.fsMod) ? sdk : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveAdminRadioStationsToFirebaseV3(stationsList, rawCtx, apiFn) {
+    const clean = sanitizeAdminRadioStationsList(stationsList);
+    if (!clean.length) return clean;
+    if (typeof rawCtx?.saveRadioStationsV3ToFirebase === 'function') {
+      try {
+        return await rawCtx.saveRadioStationsV3ToFirebase(clean);
+      } catch {
+        // fall through to direct SDK write
+      }
+    }
+    const sdk = await resolveAdminFirebaseSdkForRadio(rawCtx, apiFn);
+    if (!sdk) return clean;
+    const { doc, setDoc } = sdk.mods.fsMod;
+    await setDoc(doc(sdk.db, 'site_settings', 'radio_stations_v3'), {
+      radioCleanedV3: true,
+      syncedToServerV3: true,
+      stations: clean,
+      updatedAt: Date.now(),
+      updatedBy: String(rawCtx?.state?.user?.key || rawCtx?.state?.user?.name || 'owner')
+    }, { merge: true });
+    if (rawCtx?.state) {
+      rawCtx.state.radioCleanedV3 = true;
+      rawCtx.state.radioServerSyncedV3 = true;
+    }
+    return clean;
+  }
+
+  let adminRadioCleanupV3Checked = false;
+
+  async function ensureAdminRadioCleanedV3Once(rawCtx, apiFn, ov, suite, onUpdated) {
+    if (adminRadioCleanupV3Checked) return;
+    adminRadioCleanupV3Checked = true;
+    try {
+      const sdk = await resolveAdminFirebaseSdkForRadio(rawCtx, apiFn);
+      if (!sdk) return;
+      const { doc, getDoc, setDoc } = sdk.mods.fsMod;
+      const ref = doc(sdk.db, 'site_settings', 'radio_stations_v3');
+      const snap = await getDoc(ref);
+      const data = snap.exists() ? (snap.data() || {}) : {};
+      const alreadyCleaned = data.radioCleanedV3 === true;
+      const serverSynced = data.syncedToServerV3 === true;
+
+      if (!alreadyCleaned) {
+        const cleanList = CLEAN_RADIO_STATIONS_V3.map((x) => ({ ...x }));
+        const res = await apiFn('/api/owner/command', {
+          method: 'POST',
+          body: { action: 'save_radio_stations', stations: cleanList }
+        }).catch(() => null);
+        await setDoc(ref, {
+          radioCleanedV3: true,
+          syncedToServerV3: Boolean(res?.ok),
+          stations: cleanList,
+          cleanedAt: Date.now(),
+          updatedAt: Date.now(),
+          updatedBy: String(rawCtx?.state?.user?.key || rawCtx?.state?.user?.name || 'owner')
+        }, { merge: true }).catch(() => {});
+        if (rawCtx?.state) {
+          rawCtx.state.radioCleanedV3 = true;
+          rawCtx.state.radioServerSyncedV3 = Boolean(res?.ok);
+        }
+        if (ov?.settings) ov.settings.radio_stations = cleanList;
+        if (suite?.protections) suite.protections.radio_stations = cleanList;
+        if (res?.settings && typeof rawCtx?.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+        if (typeof onUpdated === 'function') onUpdated(cleanList);
+      } else {
+        if (rawCtx?.state) {
+          rawCtx.state.radioCleanedV3 = true;
+          rawCtx.state.radioServerSyncedV3 = serverSynced;
+        }
+        const savedStations = sanitizeAdminRadioStationsList(data.stations);
+        if (!serverSynced && savedStations.length) {
+          const res = await apiFn('/api/owner/command', {
+            method: 'POST',
+            body: { action: 'save_radio_stations', stations: savedStations }
+          }).catch(() => null);
+          if (res?.ok) {
+            await setDoc(ref, {
+              radioCleanedV3: true,
+              syncedToServerV3: true,
+              stations: savedStations,
+              updatedAt: Date.now(),
+              updatedBy: String(rawCtx?.state?.user?.key || rawCtx?.state?.user?.name || 'owner')
+            }, { merge: true }).catch(() => {});
+            if (rawCtx?.state) rawCtx.state.radioServerSyncedV3 = true;
+            if (ov?.settings) ov.settings.radio_stations = savedStations;
+            if (suite?.protections) suite.protections.radio_stations = savedStations;
+            if (res?.settings && typeof rawCtx?.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
+            if (typeof onUpdated === 'function') onUpdated(savedStations);
+          }
+        }
+      }
+    } catch {
+      adminRadioCleanupV3Checked = false;
+    }
   }
 
   function isAdminHlsStreamUrl(url) {
@@ -4098,16 +4224,26 @@
               </div>
             ` : ''}
             ${isOwner ? (() => {
-              const rawRadioList = (Array.isArray(prot.radio_stations) && prot.radio_stations.length
-                ? prot.radio_stations
-                : (Array.isArray(s.radio_stations) ? s.radio_stations : []));
-              const mergedRadioList = mergeAdminRadioStationsWithCuratedPack(rawRadioList);
+              const rawRadioList = (
+                state.radioCleanedV3 === true && !state.radioServerSyncedV3 && Array.isArray(state.shopItems?.radioStations) && state.shopItems.radioStations.length
+                  ? state.shopItems.radioStations
+                  : (Array.isArray(prot.radio_stations) && prot.radio_stations.length
+                    ? prot.radio_stations
+                    : (Array.isArray(s.radio_stations) ? s.radio_stations : []))
+              );
+              const cleanServerList = sanitizeAdminRadioStationsList(rawRadioList);
+              const displayedRadioList = (
+                cleanServerList.length &&
+                (state.radioCleanedV3 === true || !isLegacyUncleanedAdminRadioList(cleanServerList))
+              )
+                ? cleanServerList
+                : CLEAN_RADIO_STATIONS_V3;
               return `
               <div class="owner-suite-section">
-                <h4><i class="fa-solid fa-radio" style="color:#38bdf8;"></i> إدارة محطات الراديو المباشرة (${mergedRadioList.length})</h4>
+                <h4><i class="fa-solid fa-radio" style="color:#38bdf8;"></i> إدارة محطات الراديو المباشرة (${displayedRadioList.length})</h4>
                 <div class="muted" style="font-size:11.5px;margin-bottom:8px;">يدعم جميع صيغ البث المباشر (MP3 / AAC / OGG / HLS .m3u8) مع اختبار فوري قبل الحفظ.</div>
                 <div id="ownerRadioStationsList" class="news-feed-list">
-                  ${mergedRadioList.map((st, idx) => `
+                  ${displayedRadioList.map((st, idx) => `
                     <div class="admin-list-card owner-radio-row" data-ridx="${idx}" data-rid="${escapeHtml(st.id || `radio_${idx}`)}" style="flex-direction:column;align-items:stretch;gap:6px;">
                       <div class="form-grid-2">
                         <input type="text" class="radio-st-name" value="${escapeHtml(st.name || '')}" placeholder="اسم المحطة" />
@@ -4867,7 +5003,7 @@
           row?.remove();
         });
       });
-      $('ownerAddRadioBtn')?.addEventListener('click', () => {
+      $('ownerAddRadioBtn')?.addEventListener('click', async () => {
         const name = ($('newRadioName')?.value || '').trim();
         const genre = ($('newRadioGenre')?.value || '').trim() || 'بث مباشر';
         const streamUrl = ($('newRadioUrl')?.value || '').trim();
@@ -4881,14 +5017,23 @@
         }
         stopAdminRadioPreview();
         stations.push({ id: `radio_${Date.now().toString(36)}`, name, genre, streamUrl });
+        await saveAdminRadioStationsToFirebaseV3(stations, rawCtx, api).catch(() => {});
         runOwnerCmdAction({ action: 'save_radio_stations', stations }, 'تمت إضافة محطة الراديو وحفظها للجميع!', 'members_control', 'appearance');
       });
-      $('ownerSaveRadiosBtn')?.addEventListener('click', () => {
+      $('ownerSaveRadiosBtn')?.addEventListener('click', async () => {
         const stations = collectRadioRows();
         if (!stations.length) return showToast('أبقِ محطة راديو واحدة صالحة على الأقل.', true);
         stopAdminRadioPreview();
+        await saveAdminRadioStationsToFirebaseV3(stations, rawCtx, api).catch(() => {});
         runOwnerCmdAction({ action: 'save_radio_stations', stations }, 'تم حفظ وتحديث محطات الراديو للجميع!', 'members_control', 'appearance');
       });
+      if (isOwner) {
+        ensureAdminRadioCleanedV3Once(rawCtx, api, ov, suite, () => {
+          if (state.activeAdminTab === 'members_control' && (state.activeAdminSubTab?.members_control || 'appearance') === 'appearance') {
+            renderTab('members_control');
+          }
+        }).catch(() => {});
+      }
       $('ownerSaveLuxuryFxBtn')?.addEventListener('click', () => runOwnerCmdAction({
         action: 'update_protections',
         protections: {
