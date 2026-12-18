@@ -4395,8 +4395,8 @@
 
   function deliverRealtimeNotificationToUi(notif, opts = {}) {
     if (!notif || notif.category === 'news') return false;
-    const isMultiAccountSecAlert = notif.category === 'security_multi_account';
-    if (isMultiAccountSecAlert && !isExclusiveOwnerObj(state.user)) return false;
+    const isOwnerOnlySecAlert = notif.category === 'security_multi_account' || notif.category === 'security_alert';
+    if (isOwnerOnlySecAlert && !isExclusiveOwnerObj(state.user)) return false;
     const idStr = notif.id != null ? String(notif.id) : '';
     const tsMs = parseAlertTimestampMs(notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
     const alertDedupeId = idStr
@@ -4412,7 +4412,7 @@
       return false;
     }
     if (idStr) seenClientNotifIds.add(idStr);
-    playNotificationChime(isMultiAccountSecAlert ? 'admin_notice' : 'notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
+    playNotificationChime(isOwnerOnlySecAlert ? 'admin_notice' : 'notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
     const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
     if (!idStr || !cur.some((n) => String(n?.id || '') === idStr)) {
       state.social.notifications = [notif, ...cur].slice(0, 50);
@@ -4422,8 +4422,8 @@
       updateNotificationBadge(lastSeenNotifCount);
     }
     if (opts.showToastAlert !== false) {
-      if (notif.body) showToast(notif.body, isMultiAccountSecAlert);
-      else if (notif.title) showToast(notif.title, isMultiAccountSecAlert);
+      if (notif.body) showToast(notif.body, isOwnerOnlySecAlert);
+      else if (notif.title) showToast(notif.title, isOwnerOnlySecAlert);
     }
     const socialModalEl = $('socialModal');
     if (socialModalEl && !socialModalEl.classList.contains('hidden') && socialModalEl.dataset.mode === 'notifications') {
@@ -4462,7 +4462,7 @@
             const nid = String(data.id ?? d.id ?? '');
             if (nid) seenClientNotifIds.add(nid);
             if (data.category !== 'news' && data.category !== 'pm') {
-              if (data.category === 'security_multi_account' && !isExclusiveOwnerObj(state.user)) return;
+              if ((data.category === 'security_multi_account' || data.category === 'security_alert') && !isExclusiveOwnerObj(state.user)) return;
               bootList.push({ id: Number(nid) || nid, ...data });
             }
           });
@@ -4482,7 +4482,7 @@
           if (ch.type !== 'added') continue;
           const data = ch.doc.data() || {};
           if (data.category === 'news' || data.category === 'pm') continue;
-          if (data.category === 'security_multi_account' && !isExclusiveOwnerObj(state.user)) continue;
+          if ((data.category === 'security_multi_account' || data.category === 'security_alert') && !isExclusiveOwnerObj(state.user)) continue;
           const nid = data.id != null ? data.id : (Number(ch.doc.id) || ch.doc.id);
           const nidStr = String(nid);
           const tsMs = parseAlertTimestampMs(data.created_at_ms ?? data.createdAt ?? data.at ?? data.ts ?? data.created_at);
@@ -5088,29 +5088,31 @@
     return false;
   }
 
-  function checkTextAgainstChatProtections(rawText, userObj = state.user) {
+  function checkTextAgainstChatProtections(rawText, userObj = state.user, opts = {}) {
     const text = String(rawText || '').trim();
     if (!text) return { blocked: false };
     if (isModerationBypassOwner(userObj)) {
       return { blocked: false, bypassed: true };
     }
 
-    const rawBanned = state.settings?.banned_words;
-    const bannedList = Array.isArray(rawBanned)
-      ? rawBanned
-      : (typeof rawBanned === 'string' ? rawBanned.split(/[\r\n,،]+/) : []);
+    if (!opts.skipBannedWords) {
+      const rawBanned = state.settings?.banned_words;
+      const bannedList = Array.isArray(rawBanned)
+        ? rawBanned
+        : (typeof rawBanned === 'string' ? rawBanned.split(/[\r\n,،]+/) : []);
 
-    const normalizedText = normalizeModerationPhrase(text);
-    if (normalizedText && bannedList.length > 0) {
-      for (const entry of bannedList) {
-        const normPhrase = normalizeModerationPhrase(entry);
-        if (!normPhrase) continue;
-        if (normalizedText.includes(normPhrase)) {
-          return {
-            blocked: true,
-            type: 'banned_word',
-            reason: '⚠️ عذراً، يحتوي النص على عبارة أو رابط محظور في الشات'
-          };
+      const normalizedText = normalizeModerationPhrase(text);
+      if (normalizedText && bannedList.length > 0) {
+        for (const entry of bannedList) {
+          const normPhrase = normalizeModerationPhrase(entry);
+          if (!normPhrase) continue;
+          if (normalizedText.includes(normPhrase)) {
+            return {
+              blocked: true,
+              type: 'banned_word',
+              reason: '⚠️ عذراً، يحتوي النص على عبارة أو رابط محظور في الشات'
+            };
+          }
         }
       }
     }
@@ -11006,7 +11008,7 @@
       return false;
     }
 
-    const protCheck = checkTextAgainstChatProtections(text, state.user);
+    const protCheck = checkTextAgainstChatProtections(text, state.user, { skipBannedWords: true });
     if (protCheck.blocked) {
       showToast(protCheck.reason, true);
       return false;
@@ -15735,15 +15737,18 @@
     if (!bodyEl) return;
     const isOwnerViewer = isExclusiveOwnerObj(state.user);
     const list = (state.social.notifications || []).filter(
-      (n) => n && n.category !== 'news' && (isOwnerViewer || n.category !== 'security_multi_account')
+      (n) =>
+        n &&
+        n.category !== 'news' &&
+        (isOwnerViewer || (n.category !== 'security_multi_account' && n.category !== 'security_alert'))
     );
     bodyEl.innerHTML = list.length
       ? list.map((n) => {
-          const isSecMulti = n.category === 'security_multi_account';
-          const cardStyle = isSecMulti
+          const isSecAlert = n.category === 'security_multi_account' || n.category === 'security_alert';
+          const cardStyle = isSecAlert
             ? 'flex-direction:column;align-items:flex-start;border:1px solid rgba(239,68,68,0.52);border-right:4px solid #ef4444;background:rgba(239,68,68,0.12);gap:4px;'
             : 'flex-direction:column;align-items:flex-start;';
-          const titleStyle = isSecMulti ? 'style="color:#fca5a5;"' : '';
+          const titleStyle = isSecAlert ? 'style="color:#fca5a5;"' : '';
           return `
           <div class="admin-list-card" style="${cardStyle}">
             <strong ${titleStyle}>${escapeHtml(n.title)}</strong>
@@ -15993,7 +15998,7 @@
       const inpEl = $('pmComposeInput');
       const val = inpEl?.value.trim();
       if (!val) return;
-      const pmCheck = checkTextAgainstChatProtections(val, state.user);
+      const pmCheck = checkTextAgainstChatProtections(val, state.user, { skipBannedWords: true });
       if (pmCheck.blocked) {
         showToast(pmCheck.reason, true);
         return;

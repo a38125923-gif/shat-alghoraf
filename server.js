@@ -1999,37 +1999,226 @@ function buildArabicFlexibleRegex(word) {
   }
 }
 
-function containsBannedWord(text) {
-  const words = db.getSiteSettings().banned_words || [];
-  if (!words.length || !text) return null;
-  const normalized = normalizeArabicText(text);
-  for (const w of words) {
-    const cleanW = normalizeArabicText(w);
-    if (cleanW && normalized.includes(cleanW)) return w;
+const ANTI_BYPASS_STRIP_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u0640]/;
+const ANTI_BYPASS_SEP_RE = /[.\-_*\/\\,،;؛:!?~+|•·'"`«»()\[\]{}<>@#$%^&=`\u060C\u061B\u061F\u066A-\u066D]/;
+const ANTI_BYPASS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+
+function normalizeAntiBypassChar(ch) {
+  if (!ch) return '';
+  if (ch === 'أ' || ch === 'إ' || ch === 'آ' || ch === 'ٱ') return 'ا';
+  if (ch === 'ة') return 'ه';
+  if (ch === 'ى') return 'ي';
+  return ch.toLowerCase();
+}
+
+function buildAntiBypassIndexMap(rawInput) {
+  const raw = String(rawInput || '');
+  const tokens = [];
+  let curToken = [];
+  for (let i = 0; i < raw.length; ) {
+    const cp = raw.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    const step = ch.length;
+    if (/\s/.test(ch)) {
+      if (curToken.length) {
+        tokens.push(curToken);
+        curToken = [];
+      }
+    } else if (ANTI_BYPASS_STRIP_RE.test(ch) || ANTI_BYPASS_SEP_RE.test(ch)) {
+      // Transparent noise inside tokens (diacritics, tatweel, dots, dashes, symbols)
+    } else {
+      const normCh = normalizeAntiBypassChar(ch);
+      if (normCh) {
+        curToken.push({ ch: normCh, start: i, end: i + step });
+      }
+    }
+    i += step;
   }
-  return null;
+  if (curToken.length) tokens.push(curToken);
+
+  // Merge space-separated single-letter sequences ONLY when 3 or more consecutive single letters appear
+  // (e.g. "ش ا ت" -> "شات"), NEVER a single letter before a full word (e.g. "و انت" stays "و انت").
+  const mergedTokens = [];
+  for (let i = 0; i < tokens.length; ) {
+    const isSingleCharToken = (tok) => tok.length === 1 && ANTI_BYPASS_LETTER_OR_DIGIT_RE.test(tok[0].ch);
+    if (isSingleCharToken(tokens[i])) {
+      let j = i;
+      while (j < tokens.length && isSingleCharToken(tokens[j])) j += 1;
+      const runLen = j - i;
+      if (runLen >= 3) {
+        const combined = [];
+        for (let k = i; k < j; k += 1) combined.push(tokens[k][0]);
+        mergedTokens.push(combined);
+      } else {
+        for (let k = i; k < j; k += 1) mergedTokens.push(tokens[k]);
+      }
+      i = j;
+    } else {
+      mergedTokens.push(tokens[i]);
+      i += 1;
+    }
+  }
+
+  // Flatten tokens with single space delimiters and collapse repeated consecutive characters (e.g. "شااااات" -> "شات")
+  const mapped = [];
+  for (let tIdx = 0; tIdx < mergedTokens.length; tIdx += 1) {
+    if (tIdx > 0 && mapped.length) {
+      mapped.push({ ch: ' ', start: -1, end: -1 });
+    }
+    const tok = mergedTokens[tIdx];
+    for (const item of tok) {
+      const prev = mapped.length ? mapped[mapped.length - 1] : null;
+      if (prev && prev.ch !== ' ' && prev.ch === item.ch) {
+        prev.end = item.end;
+      } else {
+        mapped.push({ ch: item.ch, start: item.start, end: item.end });
+      }
+    }
+  }
+
+  const normalized = mapped.map((m) => m.ch).join('');
+  return { raw, mapped, normalized };
+}
+
+function normalizeAntiBypassText(text) {
+  if (!text) return '';
+  return buildAntiBypassIndexMap(text).normalized;
+}
+
+const EXEMPT_BANNED_PHRASES_NORM = Array.from(
+  new Set(
+    ['شات العرب الاصيل', 'شات العرب الأصيل']
+      .map((p) => normalizeAntiBypassText(p))
+      .filter(Boolean)
+  )
+);
+
+function findExemptNormalizedRanges(normalized) {
+  const ranges = [];
+  if (!normalized) return ranges;
+  for (const phrase of EXEMPT_BANNED_PHRASES_NORM) {
+    if (!phrase) continue;
+    let pos = 0;
+    while (pos <= normalized.length - phrase.length) {
+      const idx = normalized.indexOf(phrase, pos);
+      if (idx === -1) break;
+      ranges.push([idx, idx + phrase.length]);
+      pos = idx + phrase.length;
+    }
+  }
+  return ranges;
+}
+
+function isRangeInsideExempt(startIdx, endIdx, exemptRanges) {
+  for (const [exStart, exEnd] of exemptRanges) {
+    if (startIdx >= exStart && endIdx <= exEnd) return true;
+    if (startIdx < exEnd && endIdx > exStart) return true;
+  }
+  return false;
+}
+
+function expandSpanTrailingMarks(raw, endIdx) {
+  let idx = endIdx;
+  while (idx < raw.length) {
+    const cp = raw.codePointAt(idx);
+    const ch = String.fromCodePoint(cp);
+    if (ANTI_BYPASS_STRIP_RE.test(ch)) {
+      idx += ch.length;
+    } else {
+      break;
+    }
+  }
+  return idx;
+}
+
+function containsBannedWord(text) {
+  const res = maskBannedWords(text);
+  return res.matchedWord || null;
 }
 
 function maskBannedWords(text) {
-  const words = db.getSiteSettings().banned_words || [];
+  const rawWords = db.getSiteSettings().banned_words || [];
+  const words = Array.isArray(rawWords)
+    ? rawWords
+    : typeof rawWords === 'string'
+      ? rawWords.split(/[\r\n,،]+/)
+      : [];
   const raw = String(text || '');
-  if (!words.length || !raw) return { maskedText: raw, matchedWord: null };
-  let masked = raw;
-  let matchedWord = null;
+  if (!words.length || !raw) {
+    return { maskedText: raw, matchedWord: null, ruleWord: null };
+  }
+
+  const { mapped, normalized } = buildAntiBypassIndexMap(raw);
+  if (!normalized) {
+    return { maskedText: raw, matchedWord: null, ruleWord: null };
+  }
+
+  const exemptRanges = findExemptNormalizedRanges(normalized);
+  const intervals = [];
+  let firstWrittenMatch = null;
+  let firstRuleWord = null;
+
   for (const w of words) {
     const rawW = String(w || '').trim();
     if (!rawW) continue;
-    const flexRe = buildArabicFlexibleRegex(rawW);
-    if (flexRe && flexRe.test(masked)) {
-      if (!matchedWord) matchedWord = rawW;
-      masked = masked.replace(flexRe, '***');
-    } else if (normalizeArabicText(masked).includes(normalizeArabicText(rawW))) {
-      if (!matchedWord) matchedWord = rawW;
-      const litRe = new RegExp(escapeRegexChars(rawW), 'gi');
-      masked = litRe.test(masked) ? masked.replace(litRe, '***') : '***';
+    const normW = normalizeAntiBypassText(rawW);
+    if (!normW) continue;
+
+    let searchPos = 0;
+    while (searchPos <= normalized.length - normW.length) {
+      const idx = normalized.indexOf(normW, searchPos);
+      if (idx === -1) break;
+      const endNormIdx = idx + normW.length;
+      if (!isRangeInsideExempt(idx, endNormIdx, exemptRanges)) {
+        let origStart = -1;
+        let origEnd = -1;
+        for (let k = idx; k < endNormIdx; k += 1) {
+          if (mapped[k] && mapped[k].start >= 0) {
+            if (origStart === -1) origStart = mapped[k].start;
+            origEnd = Math.max(origEnd, mapped[k].end);
+          }
+        }
+        if (origStart >= 0 && origEnd > origStart) {
+          origEnd = expandSpanTrailingMarks(raw, origEnd);
+          intervals.push([origStart, origEnd]);
+          if (!firstWrittenMatch) {
+            firstWrittenMatch = raw.slice(origStart, origEnd).trim() || rawW;
+            firstRuleWord = rawW;
+          }
+        }
+      }
+      searchPos = endNormIdx;
     }
   }
-  return { maskedText: masked, matchedWord };
+
+  if (!intervals.length) {
+    return { maskedText: raw, matchedWord: null, ruleWord: null };
+  }
+
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const iv of intervals) {
+    if (!merged.length || iv[0] > merged[merged.length - 1][1]) {
+      merged.push([iv[0], iv[1]]);
+    } else if (iv[1] > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = iv[1];
+    }
+  }
+
+  let masked = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) masked += raw.slice(cursor, s);
+    masked += '***';
+    cursor = e;
+  }
+  if (cursor < raw.length) masked += raw.slice(cursor);
+
+  return {
+    maskedText: masked,
+    matchedWord: firstWrittenMatch,
+    ruleWord: firstRuleWord
+  };
 }
 
 function containsUrl(text) {
@@ -3013,8 +3202,8 @@ function notifyOwnersModerationEvent({
   let title = '🛡️ تنبيه رقابي فوري للمالك';
   let body = '';
   if (actionType === 'banned_word_mute') {
-    title = `🚫 كتم تلقائي: كلمة محظورة من "${targetName}"`;
-    body = `تم كتم "${targetName}" تلقائياً في (${roomName}) لمدة ${durationMins} د — السبب: ${cleanReason} • الكلمة: "${violatingWord}" • المنفّذ: ${actorName}`;
+    title = '⚠️ تنبيه أمني: كتم تلقائي بكلمة محظورة';
+    body = `⚠️ تم كتم ${targetName} تلقائياً — الكلمة المحظورة: ${violatingWord}`;
   } else if (actionType === 'blocked_link_mute') {
     title = `🔗 كتم تلقائي: رابط غير مسموح من "${targetName}"`;
     body = `تم كتم "${targetName}" تلقائياً في (${roomName}) لمدة ${durationMins} د — السبب: ${cleanReason} • الرابط: "${violatingWord}" • المنفّذ: ${actorName}`;
@@ -5141,7 +5330,7 @@ app.get('/api/social/state', requireAuth, (req, res) => {
   const rawNotifs = db.getNotificationsForUser(key) || [];
   const notifications = isOwnerViewer
     ? rawNotifs
-    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account');
+    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account' && n.category !== 'security_alert');
   const unreadNotifCount = isOwnerViewer
     ? db.getUnreadNotificationCount(key)
     : notifications.filter((n) => Number(n.is_read) === 0 && n.category !== 'news').length;
@@ -9491,7 +9680,7 @@ app.get('/api/owner/suite', requireOwner, (req, res) => {
       antiflood_max_msgs: Number(settings.antiflood_max_msgs) || 6,
       antiflood_window_sec: Number(settings.antiflood_window_sec) || 10,
       antiflood_mute_mins: Number(settings.antiflood_mute_mins) || 5,
-      banned_word_mute_mins: Number(settings.banned_word_mute_mins) || 10,
+      banned_word_mute_mins: Number(settings.banned_word_mute_mins) || 60,
       online_boost: Number(settings.online_boost) || 0,
       lucky_box_enabled: settings.lucky_box_enabled === 0 ? 0 : 1,
       lucky_box_min: Number(settings.lucky_box_min) || 50,
@@ -11541,10 +11730,12 @@ async function processIncomingChatMessage(entry, payload = {}) {
   }
 
   let matchedBannedWord = null;
-  if (msgType === 'text' && entry.role !== 'site_owner') {
+  let matchedBannedRuleWord = null;
+  if (msgType === 'text' && !isSenderOwner) {
     const maskedRes = maskBannedWords(content);
     if (maskedRes.matchedWord) {
       matchedBannedWord = maskedRes.matchedWord;
+      matchedBannedRuleWord = maskedRes.ruleWord || maskedRes.matchedWord;
       content = maskedRes.maskedText.trim() || '***';
     }
   }
@@ -11623,7 +11814,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
   }
 
   if (matchedBannedWord) {
-    const banWordMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 10);
+    const banWordMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 60);
     const safeGenericReason = 'مخالفة قواعد الدردشة التلقائية';
     db.setMute(entry.key, targetRoomId, banWordMuteMins * 60 * 1000, 'نظام الحماية التلقائي', safeGenericReason, {
       targetName: entry.name,
@@ -11643,6 +11834,9 @@ async function processIncomingChatMessage(entry, payload = {}) {
       violatingDetail: matchedBannedWord,
       roomId: targetRoomId
     });
+    const ruleHint = matchedBannedRuleWord && matchedBannedRuleWord !== matchedBannedWord
+      ? ` (المطابقة: "${matchedBannedRuleWord}")`
+      : '';
     db.addAdminLog({
       actorKey: 'system:wordfilter',
       actorName: '🛡️ فلتر الكلمات المحظورة',
@@ -11650,7 +11844,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
       action: 'تشفير كلمة محظورة + كتم تلقائي',
       targetKey: entry.key,
       targetName: entry.name,
-      details: `كتم ${banWordMuteMins} دقيقة • الكلمة: "${matchedBannedWord}" • الغرفة: ${targetRoomId}`
+      details: `كتم ${banWordMuteMins} دقيقة • الكلمة: "${matchedBannedWord}"${ruleHint} • الغرفة: ${targetRoomId}`
     });
     notifyOwnersModerationEvent({
       actorName: '🛡️ فلتر الكلمات المحظورة',
@@ -11663,6 +11857,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
       roomId: targetRoomId,
       violatingWord: matchedBannedWord
     });
+    db.flushWrites().catch(() => {});
     return { status: 200, data: { ok: true, id: msg.id, message: msg, autoMuted: true, muteMins: banWordMuteMins } };
   }
 
@@ -12260,7 +12455,7 @@ app.post('/api/pm/send', requireAuth, async (req, res) => {
     await db.flushWrites();
     return res.status(403).json({ error: `إرسال الروابط في الرسائل الخاصة غير مسموح لرتبتك. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.` });
   }
-  if (entry.role !== 'site_owner' && containsBannedWord(clean)) {
+  if (!isOwnerEntryOrEmail(entry) && containsBannedWord(clean)) {
     const matched = maskBannedWords(clean).matchedWord || 'كلمة محظورة';
     db.addViolationLog({
       offenderKey: entry.key,
