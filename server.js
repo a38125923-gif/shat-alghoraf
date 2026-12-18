@@ -679,7 +679,18 @@ app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.get(['/', '/index.html'], (_req, res) => {
-  res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+  res.removeHeader('X-Frame-Options');
+  const existingCsp = res.getHeader('Content-Security-Policy');
+  if (typeof existingCsp === 'string' && /frame-ancestors/i.test(existingCsp)) {
+    const cleanedCsp = existingCsp
+      .split(';')
+      .map((part) => part.trim())
+      .filter((part) => part && !/^frame-ancestors\b/i.test(part))
+      .join('; ');
+    if (cleanedCsp) res.setHeader('Content-Security-Policy', cleanedCsp);
+    else res.removeHeader('Content-Security-Policy');
+  }
+  res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
   res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large');
@@ -1638,12 +1649,14 @@ async function requireBotAccess(req, res, next) {
 }
 
 app.use('/private_admin', (_req, res) => {
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return res.status(403).type('text/plain; charset=utf-8').send('Forbidden');
 });
 
 app.get('/admin', (_req, res) => {
   setNoCacheHeaders(res);
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(CACHED_ADMIN_HTML);
@@ -1651,6 +1664,7 @@ app.get('/admin', (_req, res) => {
 
 app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return res.sendFile(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 });
