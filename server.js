@@ -6580,12 +6580,88 @@ app.post('/api/admin/unmute', requirePanelAccess, async (req, res) => {
 // ==========================================
 // DAILY LUCKY BOX & ULTIMATE OWNER SUITE
 // ==========================================
+const DAILY_LUCKY_BOX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const DAILY_LUCKY_BOX_REWARD = 100;
+const luckyBoxClaimInFlight = new Set();
+
 app.post('/api/lucky-box/claim', requireRegistered, async (req, res) => {
-  const result = db.claimLuckyBox(req.authUser.userId);
-  if (result.error) return res.status(400).json({ error: result.error });
-  syncUserPresence(req.authUser.userId);
-  await db.flushWrites();
-  return res.json({ ok: true, prize: result.prize, user: mapUserRow(result.user) });
+  const userId = Number(req.authUser?.userId);
+  if (!userId || req.authUser?.isGuest) {
+    return res.status(403).json({ error: 'صندوق الحظ اليومي متاح للأعضاء المسجلين فقط.' });
+  }
+  if (luckyBoxClaimInFlight.has(userId)) {
+    return res.status(429).json({ error: 'جاري فتح صندوق الحظ اليومي، يرجى الانتظار لحظة...' });
+  }
+  luckyBoxClaimInFlight.add(userId);
+  try {
+    const settings = db.getSiteSettings();
+    if (settings.lucky_box_enabled === 0) {
+      return res.status(400).json({ error: 'صندوق الحظ مغلق حالياً من المالك.' });
+    }
+    const freshUser =
+      (await db.refreshUserFromDb(userId, { force: true })) ||
+      (await db.ensureUserLoadedById(userId)) ||
+      db.findUserById(userId);
+    if (!freshUser) {
+      return res.status(404).json({ error: 'الحساب غير موجود.' });
+    }
+    const now = Date.now();
+    const lastClaimAt = Number(freshUser.last_lucky_box_at) || 0;
+    const remainingMs = DAILY_LUCKY_BOX_COOLDOWN_MS - (now - lastClaimAt);
+    if (lastClaimAt > 0 && remainingMs > 0) {
+      const totalMinsLeft = Math.max(1, Math.ceil(remainingMs / 60000));
+      const hoursLeft = Math.floor(totalMinsLeft / 60);
+      const minsLeft = totalMinsLeft % 60;
+      const timeText = hoursLeft > 0
+        ? (minsLeft > 0 ? `${hoursLeft} ساعة و ${minsLeft} دقيقة` : `${hoursLeft} ساعة`)
+        : `${minsLeft} دقيقة`;
+      return res.status(400).json({
+        ok: false,
+        cooldown: true,
+        remainingMs,
+        hoursLeft,
+        minsLeft,
+        lastLuckyBoxAt: lastClaimAt,
+        nextClaimAt: lastClaimAt + DAILY_LUCKY_BOX_COOLDOWN_MS,
+        error: `🎁 لقد فتحت صندوق الحظ اليومي بالفعل! المتبقي للفتح القادم: ${timeText}.`
+      });
+    }
+
+    const result = db.claimLuckyBox(userId);
+    if (result.error) {
+      return res.status(400).json({ error: result.error });
+    }
+    const prizeDelta = DAILY_LUCKY_BOX_REWARD - Number(result.prize || 0);
+    if (prizeDelta !== 0) {
+      db.adjustUserCoins(userId, prizeDelta);
+    }
+    const finalUser = db.findUserById(userId) || result.user;
+    syncUserPresence(userId);
+    if (finalUser) db.syncUserStateDoc(finalUser);
+    const targetKey = `user:${userId}`;
+    const notif = db.addNotification({
+      targetKey,
+      title: '🎁 صندوق الحظ اليومي',
+      body: `مبروك! حصلت على +${DAILY_LUCKY_BOX_REWARD} روبي من صندوق الحظ اليومي 💎`,
+      category: 'lucky_box'
+    });
+    if (notif) {
+      emitNotificationToUser(null, targetKey, notif);
+    }
+    await db.flushWrites();
+    return res.json({
+      ok: true,
+      prize: DAILY_LUCKY_BOX_REWARD,
+      lastLuckyBoxAt: Number(finalUser?.last_lucky_box_at || now),
+      nextClaimAt: Number(finalUser?.last_lucky_box_at || now) + DAILY_LUCKY_BOX_COOLDOWN_MS,
+      user: mapUserRow(finalUser)
+    });
+  } catch (err) {
+    console.error('[LuckyBox Claim Error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر فتح صندوق الحظ حالياً، حاول مرة أخرى.' });
+  } finally {
+    luckyBoxClaimInFlight.delete(userId);
+  }
 });
 
 let quizBotWatchdogInterval = null;

@@ -1775,6 +1775,7 @@
         : 'حدث خطأ في الاتصال بالخادم.';
       const err = new Error(data.error || fallbackErr);
       err.status = res.status;
+      err.data = data;
       err.banned = Boolean(data.banned);
       err.bannedBy = data.bannedBy || '';
       err.banReason = data.reason || '';
@@ -6311,7 +6312,476 @@
     return hr >= 18 || hr < 6;
   }
 
+  const USER_ROOM_THEME_STORAGE_KEY = 'asil_user_room_theme_v1';
+  const USER_ROOM_THEME_PRESETS = {
+    dark: {
+      id: 'dark',
+      label: 'الوضع الليلي الافتراضي',
+      bg: '#0b1120',
+      barBg: '#0f172a',
+      accent: '#38bdf8'
+    },
+    light: {
+      id: 'light',
+      label: 'الوضع النهاري الفاتح',
+      bg: '#f8fafc',
+      barBg: '#ffffff',
+      accent: '#2563eb'
+    },
+    blue: {
+      id: 'blue',
+      label: 'الأزرق الملكي',
+      bg: '#0c2444',
+      barBg: '#091b34',
+      accent: '#38bdf8'
+    },
+    green: {
+      id: 'green',
+      label: 'الأخضر الزمردي',
+      bg: '#062c22',
+      barBg: '#042018',
+      accent: '#34d399'
+    },
+    purple: {
+      id: 'purple',
+      label: 'البنفسجي الفاخر',
+      bg: '#241242',
+      barBg: '#1a0c31',
+      accent: '#c084fc'
+    }
+  };
+
+  function parseRoomThemeHexRgb(hex) {
+    const clean = String(hex || '').trim().replace(/^#/, '');
+    if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16)
+    };
+  }
+
+  function computeRoomThemeLuminance(hex) {
+    const rgb = parseRoomThemeHexRgb(hex);
+    if (!rgb) return 0;
+    return (rgb.r * 299 + rgb.g * 587 + rgb.b * 114) / 1000;
+  }
+
+  function shiftRoomThemeHex(hex, delta) {
+    const rgb = parseRoomThemeHexRgb(hex);
+    if (!rgb) return '#0f172a';
+    const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    const toH = (v) => clamp(v).toString(16).padStart(2, '0');
+    return `#${toH(rgb.r + delta)}${toH(rgb.g + delta)}${toH(rgb.b + delta)}`;
+  }
+
+  function loadUserRoomThemePref() {
+    try {
+      const raw = localStorage.getItem(USER_ROOM_THEME_STORAGE_KEY);
+      if (!raw) return { mode: 'default', customColor: '#1e293b' };
+      const parsed = JSON.parse(raw);
+      const mode = String(parsed?.mode || 'default');
+      const customColor = /^#[0-9a-f]{6}$/i.test(String(parsed?.customColor || '')) ? String(parsed.customColor) : '#1e293b';
+      if (mode === 'default' || mode === 'custom' || USER_ROOM_THEME_PRESETS[mode]) {
+        return { mode, customColor };
+      }
+      return { mode: 'default', customColor: '#1e293b' };
+    } catch {
+      return { mode: 'default', customColor: '#1e293b' };
+    }
+  }
+
+  function saveUserRoomThemePref(pref) {
+    try {
+      if (!pref || pref.mode === 'default') {
+        localStorage.removeItem(USER_ROOM_THEME_STORAGE_KEY);
+      } else {
+        localStorage.setItem(USER_ROOM_THEME_STORAGE_KEY, JSON.stringify({
+          mode: pref.mode,
+          customColor: pref.customColor || '#1e293b'
+        }));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function resolveActiveUserRoomTheme(pref = null) {
+    const p = pref || state.userRoomTheme || loadUserRoomThemePref();
+    if (!p || !p.mode || p.mode === 'default') return null;
+    if (p.mode === 'custom') {
+      const bg = /^#[0-9a-f]{6}$/i.test(String(p.customColor || '')) ? String(p.customColor) : '#1e293b';
+      const lum = computeRoomThemeLuminance(bg);
+      const isDark = lum < 152;
+      const barBg = isDark ? shiftRoomThemeHex(bg, -12) : shiftRoomThemeHex(bg, -14);
+      const accent = isDark ? shiftRoomThemeHex(bg, 72) : shiftRoomThemeHex(bg, -72);
+      return { mode: 'custom', bg, barBg, accent, isDark, lum };
+    }
+    const preset = USER_ROOM_THEME_PRESETS[p.mode];
+    if (!preset) return null;
+    const lum = computeRoomThemeLuminance(preset.bg);
+    const isDark = lum < 152;
+    return { mode: preset.id, bg: preset.bg, barBg: preset.barBg, accent: preset.accent, isDark, lum };
+  }
+
+  function ensureBatch1UiStyles() {
+    if (document.getElementById('asilBatch1UiStyles')) return;
+    const style = document.createElement('style');
+    style.id = 'asilBatch1UiStyles';
+    style.textContent = `
+      .room-theme-switcher-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+      .room-theme-trigger-btn .room-theme-emoji {
+        font-size: 16px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .room-theme-trigger-btn.is-theme-active {
+        box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.7);
+      }
+      .room-theme-popover {
+        position: fixed;
+        top: 58px;
+        right: 12px;
+        width: 266px;
+        max-width: calc(100vw - 24px);
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        border-radius: 16px;
+        padding: 12px;
+        box-shadow: 0 18px 42px rgba(2, 6, 23, 0.52);
+        z-index: 12500;
+        direction: rtl;
+        font-family: Cairo, sans-serif;
+      }
+      .room-theme-popover.hidden {
+        display: none !important;
+      }
+      .room-theme-pop-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 8px;
+        margin-bottom: 10px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+        font-size: 13.5px;
+        font-weight: 800;
+      }
+      .room-theme-close-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        cursor: pointer;
+        font-size: 13px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .room-theme-presets-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+        margin-bottom: 10px;
+      }
+      .room-theme-preset-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+        padding: 8px 4px;
+        border-radius: 11px;
+        border: 1.5px solid rgba(148, 163, 184, 0.22);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f1f5f9;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+      }
+      .room-theme-preset-btn:hover {
+        transform: translateY(-1px);
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .room-theme-preset-btn.is-selected {
+        border-color: #fbbf24;
+        background: rgba(251, 191, 36, 0.16);
+        color: #fde68a;
+      }
+      .rt-swatch {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.45);
+        display: inline-block;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+      }
+      .room-theme-picker-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 10px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        margin-bottom: 10px;
+      }
+      .room-theme-picker-label {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        cursor: pointer;
+        font-size: 12.5px;
+        font-weight: 700;
+      }
+      .room-theme-picker-label small {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #94a3b8;
+      }
+      .room-theme-color-input {
+        width: 42px;
+        height: 32px;
+        padding: 2px;
+        border-radius: 9px;
+        border: 1.5px solid rgba(255, 255, 255, 0.35);
+        background: transparent;
+        cursor: pointer;
+      }
+      .room-theme-pop-footer {
+        display: flex;
+        justify-content: stretch;
+      }
+      .room-theme-reset-btn {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid rgba(248, 113, 113, 0.36);
+        background: rgba(239, 68, 68, 0.14);
+        color: #fecaca;
+        font-size: 12.5px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .room-theme-reset-btn:hover {
+        background: rgba(239, 68, 68, 0.24);
+      }
+      .daily-lucky-tool-btn {
+        position: relative;
+        font-size: 16px !important;
+      }
+      .daily-lucky-ready-dot {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #22c55e;
+        box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.85), 0 0 8px #22c55e;
+      }
+      .daily-lucky-ready-dot.hidden {
+        display: none !important;
+      }
+      #appView.user-custom-theme-active {
+        background: var(--user-theme-bg) !important;
+        color: var(--user-theme-text) !important;
+      }
+      #appView.user-custom-theme-active .cody-topbar,
+      #appView.user-custom-theme-active .room-topic-subbar,
+      #appView.user-custom-theme-active .cody-bottom-bar,
+      #appView.user-custom-theme-active .cody-footerbar,
+      #appView.user-custom-theme-active .mics-and-room-strip,
+      #appView.user-custom-theme-active .users-side-panel {
+        background: var(--user-theme-bar-bg) !important;
+        color: var(--user-theme-text) !important;
+        border-color: var(--user-theme-border) !important;
+      }
+      #appView.user-custom-theme-active #chatStage {
+        background: var(--user-theme-bg) !important;
+        background-image: none !important;
+        color: var(--user-theme-text) !important;
+      }
+      #appView.user-custom-theme-active .cody-topbar .top-icon-btn,
+      #appView.user-custom-theme-active .cody-footerbar .footer-nav-btn,
+      #appView.user-custom-theme-active .room-topic-subbar .top-room-name-btn,
+      #appView.user-custom-theme-active .room-topic-subbar .subbar-mics-toggle-btn,
+      #appView.user-custom-theme-active .room-topic-subbar .topic-banner-bar,
+      #appView.user-custom-theme-active .users-side-panel .users-panel-head,
+      #appView.user-custom-theme-active .users-side-panel .users-panel-head strong,
+      #appView.user-custom-theme-active .users-side-panel .muted,
+      #appView.user-custom-theme-active .cody-bottom-bar .input-tool-btn {
+        color: var(--user-theme-text) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn:not(.gold-tint) {
+        background: rgba(15, 23, 42, 0.06) !important;
+        border-color: rgba(15, 23, 42, 0.14) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn.gold-tint {
+        color: #92400e !important;
+        background: rgba(245, 158, 11, 0.16) !important;
+        border-color: rgba(217, 119, 6, 0.35) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .input-pill-wrap {
+        background: rgba(255, 255, 255, 0.92) !important;
+        border-color: rgba(15, 23, 42, 0.18) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light #messageInput {
+        color: #0f172a !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light #messageInput::placeholder {
+        color: #64748b !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) {
+        background: rgba(255, 255, 255, 0.78) !important;
+        color: #0f172a !important;
+        border-bottom-color: rgba(15, 23, 42, 0.12) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color {
+        color: #0f172a !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-light .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-time,
+      #appView.user-custom-theme-active.user-theme-is-light .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-dots-btn {
+        color: #475569 !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark .input-pill-wrap {
+        background: rgba(15, 23, 42, 0.62) !important;
+        border-color: rgba(255, 255, 255, 0.16) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark #messageInput {
+        color: #f8fafc !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark #messageInput::placeholder {
+        color: #94a3b8 !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) {
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #f8fafc !important;
+        border-bottom-color: rgba(255, 255, 255, 0.1) !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color {
+        color: #f1f5f9 !important;
+      }
+      #appView.user-custom-theme-active.user-theme-is-dark .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-time,
+      #appView.user-custom-theme-active.user-theme-is-dark .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-dots-btn {
+        color: #cbd5e1 !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function positionRoomThemePopover() {
+    const btn = $('roomThemeSwitcherBtn');
+    const pop = $('roomThemePopover');
+    if (!btn || !pop || pop.classList.contains('hidden')) return;
+    const rect = btn.getBoundingClientRect();
+    const popW = Math.min(266, window.innerWidth - 20);
+    let left = rect.right - popW;
+    if (left < 10) left = 10;
+    if (left + popW > window.innerWidth - 10) left = Math.max(10, window.innerWidth - popW - 10);
+    pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.right = 'auto';
+  }
+
+  function syncRoomThemePopoverUi(pref = null) {
+    const p = pref || state.userRoomTheme || loadUserRoomThemePref();
+    const active = resolveActiveUserRoomTheme(p);
+    const triggerBtn = $('roomThemeSwitcherBtn');
+    if (triggerBtn) {
+      triggerBtn.classList.toggle('is-theme-active', Boolean(active));
+    }
+    const pop = $('roomThemePopover');
+    if (pop) {
+      pop.querySelectorAll('.room-theme-preset-btn[data-user-theme]').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn.dataset.userTheme === p.mode);
+      });
+    }
+    const picker = $('roomThemeColorPicker');
+    if (picker && /^#[0-9a-f]{6}$/i.test(String(p.customColor || ''))) {
+      picker.value = p.customColor;
+    }
+    const hint = $('roomThemeContrastHint');
+    if (hint) {
+      if (!active) {
+        hint.textContent = 'تباين تلقائي ذكي';
+      } else {
+        hint.textContent = active.isDark ? 'خلفية داكنة • نص فاتح تلقائياً' : 'خلفية فاتحة • نص داكن تلقائياً';
+      }
+    }
+  }
+
+  function applyUserRoomThemePref(opts = {}) {
+    ensureBatch1UiStyles();
+    const prevDark = isCurrentStageDark();
+    if (!state.userRoomTheme) {
+      state.userRoomTheme = loadUserRoomThemePref();
+    }
+    if (opts.pref) {
+      state.userRoomTheme = opts.pref;
+      if (opts.save !== false) saveUserRoomThemePref(state.userRoomTheme);
+    }
+    const active = resolveActiveUserRoomTheme(state.userRoomTheme);
+    const appView = $('appView');
+    const stage = $('chatStage');
+
+    if (!active) {
+      if (appView) {
+        appView.classList.remove('user-custom-theme-active', 'user-theme-is-light', 'user-theme-is-dark');
+        appView.style.removeProperty('--user-theme-bg');
+        appView.style.removeProperty('--user-theme-bar-bg');
+        appView.style.removeProperty('--user-theme-border');
+        appView.style.removeProperty('--user-theme-text');
+        appView.style.removeProperty('--user-theme-muted');
+        appView.style.removeProperty('--user-theme-accent');
+      }
+      if (!opts.fromBanner && state.currentRoom) {
+        _lastRoomBannerSig = '';
+        renderRoomBanner();
+      }
+    } else {
+      const isDark = active.isDark;
+      if (appView) {
+        appView.style.setProperty('--user-theme-bg', active.bg);
+        appView.style.setProperty('--user-theme-bar-bg', active.barBg);
+        appView.style.setProperty('--user-theme-border', isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.14)');
+        appView.style.setProperty('--user-theme-text', isDark ? '#f8fafc' : '#0f172a');
+        appView.style.setProperty('--user-theme-muted', isDark ? '#cbd5e1' : '#475569');
+        appView.style.setProperty('--user-theme-accent', active.accent);
+        appView.classList.add('user-custom-theme-active');
+        appView.classList.toggle('user-theme-is-dark', isDark);
+        appView.classList.toggle('user-theme-is-light', !isDark);
+        appView.classList.toggle('app-dark-mode', isDark);
+        appView.classList.toggle('app-light-mode', !isDark);
+      }
+      if (stage) {
+        stage.classList.toggle('is-dark-stage', isDark);
+        stage.classList.toggle('is-light-stage', !isDark);
+        stage.style.backgroundImage = 'none';
+        stage.style.background = active.bg;
+      }
+    }
+
+    syncRoomThemePopoverUi(state.userRoomTheme);
+    const nextDark = isCurrentStageDark();
+    if (!opts.skipRenderMessages && prevDark !== nextDark && Array.isArray(state.messages) && state.messages.length > 0 && $('chatFeed')) {
+      renderMessages();
+    }
+  }
+
   function isCurrentStageDark() {
+    const activeUserTheme = resolveActiveUserRoomTheme();
+    if (activeUserTheme) return activeUserTheme.isDark;
     const r = state.currentRoom || {};
     const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
     return Boolean(nightOn || r.bg_theme === 'royal_night' || r.wallpaper_url || r.bg_custom);
@@ -7037,6 +7507,7 @@
       u.nameAnimSpeed || '',
       u.neonColor || '',
       u.coins ?? '',
+      u.lastLuckyBoxAt || 0,
       u.quizPoints ?? '',
       u.activityPoints ?? '',
       cf.presence_status || '',
@@ -7172,6 +7643,7 @@
     $('custGuestUpgradeCard')?.classList.toggle('hidden', !isGuestUser);
     $('custAccountRegisteredList')?.classList.toggle('hidden', isGuestUser);
     $('dropGuestRegisterBtn')?.classList.toggle('hidden', !isGuestUser);
+    syncDailyLuckyBoxButtonsUi();
 
     if (isOwner || isGuestUser || ranksReady) {
       const pmOn = Number(s.feat_pm ?? 1) !== 0 && (isOwner || (passesSettingRankThreshold('min_rank_pm') && hasPerm('pm')));
@@ -7405,6 +7877,7 @@
 
     renderRoomYoutubeBar();
     renderQuizBotRoomBar();
+    applyUserRoomThemePref({ fromBanner: true, skipRenderMessages: true });
   }
 
   async function toggleRoomQuizBot() {
@@ -16481,21 +16954,74 @@
     setTimeout(() => overlay.remove(), 3800);
   }
 
+  function syncDailyLuckyBoxButtonsUi() {
+    const u = state.user;
+    const isRegistered = Boolean(u && !u.isGuest);
+    const dropBtn = $('dropDailyLuckyBoxBtn');
+    const quickBtn = $('quickDailyLuckyBoxBtn');
+    const dropBadge = $('dropDailyLuckyBoxBadge');
+    const quickDot = $('quickDailyLuckyBoxDot');
+
+    if (dropBtn) dropBtn.classList.toggle('hidden', !isRegistered);
+    if (quickBtn) quickBtn.classList.toggle('hidden', !isRegistered);
+    if (!isRegistered) return;
+
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    const lastAt = Number(u.lastLuckyBoxAt) || 0;
+    const remainingMs = lastAt > 0 ? Math.max(0, cooldownMs - (Date.now() - lastAt)) : 0;
+    const isReady = remainingMs <= 0;
+
+    if (quickDot) quickDot.classList.toggle('hidden', !isReady);
+    if (dropBadge) {
+      if (isReady) {
+        dropBadge.classList.add('is-on');
+        dropBadge.textContent = '+100 💎';
+      } else {
+        const totalMins = Math.max(1, Math.ceil(remainingMs / 60000));
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        dropBadge.classList.remove('is-on');
+        dropBadge.textContent = hrs > 0 ? `${hrs}س ${mins}د` : `${mins}د`;
+      }
+    }
+    if (quickBtn) {
+      if (isReady) {
+        quickBtn.title = 'صندوق الحظ اليومي — جاهز (+100 روبي 💎)';
+      } else {
+        const totalMins = Math.max(1, Math.ceil(remainingMs / 60000));
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        quickBtn.title = `صندوق الحظ اليومي — المتبقي ${hrs > 0 ? `${hrs} ساعة و ${mins} دقيقة` : `${mins} دقيقة`}`;
+      }
+    }
+  }
+
   async function claimDailyLuckyBox() {
     if (!state.user || state.user.isGuest) {
       return showToast('صندوق الحظ اليومي متاح للأعضاء المسجلين فقط.', true);
     }
+    if (state.luckyBoxClaiming) return;
+    state.luckyBoxClaiming = true;
     try {
       const res = await api('/api/lucky-box/claim', { method: 'POST' });
       if (res?.user) {
         state.user = res.user;
-        renderUserIdentity();
+        renderUserIdentity({ force: true });
+      } else {
+        syncDailyLuckyBoxButtonsUi();
       }
       playNotificationChime('gift');
       triggerGoldRainAnimation();
-      showToast(`🎁 مبروك! فتحت صندوق الحظ اليومي وحصلت على +${res.prize} عملة ذهبية!`);
+      const awarded = Number(res?.prize) || 100;
+      showToast(`🎁 مبروك! فتحت صندوق الحظ اليومي وتمت إضافة +${awarded} روبي إلى رصيدك! 💎`);
     } catch (err) {
+      if (err?.data?.lastLuckyBoxAt && state.user) {
+        state.user.lastLuckyBoxAt = Number(err.data.lastLuckyBoxAt) || state.user.lastLuckyBoxAt;
+        syncDailyLuckyBoxButtonsUi();
+      }
       showToast(err.message, true);
+    } finally {
+      state.luckyBoxClaiming = false;
     }
   }
 
@@ -17991,6 +18517,10 @@
                   <button type="button" id="dropRubyWalletBtn" class="drop-item">
                     <span class="drop-item-main"><i class="fa-solid fa-wallet" style="color:#f43f5e;"></i><span>محفظة</span></span>
                   </button>
+                  <button type="button" id="dropDailyLuckyBoxBtn" class="drop-item hidden">
+                    <span class="drop-item-main"><span aria-hidden="true">🎁</span><span>صندوق الحظ اليومي</span></span>
+                    <span id="dropDailyLuckyBoxBadge" class="drop-state-pill is-on">+100 💎</span>
+                  </button>
                   <button type="button" id="dropProfileBtn" class="drop-item">
                     <span class="drop-item-main"><i class="fa-solid fa-user-pen" style="color:#2563eb;"></i><span>تحرير الملف الشخصي</span></span>
                   </button>
@@ -18020,6 +18550,50 @@
               <i class="fa-solid fa-crown ti-ico"></i>
               <span class="ti-lbl">الكبار</span>
             </button>
+            <div id="roomThemeSwitcherWrap" class="room-theme-switcher-wrap">
+              <button type="button" id="roomThemeSwitcherBtn" class="top-icon-btn room-theme-trigger-btn" title="مبدّل الألوان والسمات" aria-label="الألوان والسمات" aria-expanded="false">
+                <span class="ti-ico room-theme-emoji" aria-hidden="true">🎨</span>
+                <span class="ti-lbl">السمات</span>
+              </button>
+              <div id="roomThemePopover" class="room-theme-popover hidden" role="menu" aria-label="مبدّل الألوان والسمات">
+                <div class="room-theme-pop-head">
+                  <span>🎨 الألوان والسمات</span>
+                  <button type="button" id="roomThemeCloseBtn" class="room-theme-close-btn" aria-label="إغلاق">✕</button>
+                </div>
+                <div class="room-theme-presets-grid">
+                  <button type="button" class="room-theme-preset-btn" data-user-theme="dark">
+                    <span class="rt-swatch" style="background:linear-gradient(135deg,#0b1120,#1e293b);"></span>
+                    <span>ليلي</span>
+                  </button>
+                  <button type="button" class="room-theme-preset-btn" data-user-theme="light">
+                    <span class="rt-swatch" style="background:linear-gradient(135deg,#ffffff,#cbd5e1);"></span>
+                    <span>نهاري</span>
+                  </button>
+                  <button type="button" class="room-theme-preset-btn" data-user-theme="blue">
+                    <span class="rt-swatch" style="background:linear-gradient(135deg,#0c2444,#2563eb);"></span>
+                    <span>أزرق</span>
+                  </button>
+                  <button type="button" class="room-theme-preset-btn" data-user-theme="green">
+                    <span class="rt-swatch" style="background:linear-gradient(135deg,#062c22,#059669);"></span>
+                    <span>أخضر</span>
+                  </button>
+                  <button type="button" class="room-theme-preset-btn" data-user-theme="purple">
+                    <span class="rt-swatch" style="background:linear-gradient(135deg,#241242,#7c3aed);"></span>
+                    <span>بنفسجي</span>
+                  </button>
+                </div>
+                <div class="room-theme-picker-row">
+                  <label for="roomThemeColorPicker" class="room-theme-picker-label">
+                    <span>🎨 منتقي ألوان حر</span>
+                    <small id="roomThemeContrastHint">تباين تلقائي ذكي</small>
+                  </label>
+                  <input type="color" id="roomThemeColorPicker" class="room-theme-color-input" value="#1e293b" title="اختر أي لون للغرفة" />
+                </div>
+                <div class="room-theme-pop-footer">
+                  <button type="button" id="roomThemeResetBtn" class="room-theme-reset-btn">↺ إعادة الافتراضي</button>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="topbar-spacer"></div>
           <div class="topbar-left">
@@ -18235,6 +18809,10 @@
               </button>
             </div>
             <div class="input-left-tools">
+              <button type="button" id="quickDailyLuckyBoxBtn" class="input-tool-btn daily-lucky-tool-btn hidden" title="صندوق الحظ اليومي (+100 روبي)" aria-label="صندوق الحظ اليومي">
+                <span aria-hidden="true">🎁</span>
+                <span id="quickDailyLuckyBoxDot" class="daily-lucky-ready-dot hidden" aria-hidden="true"></span>
+              </button>
               <button type="button" id="quickTextStyleBtn" class="input-tool-btn" title="لون وحجم الخط" aria-label="تنسيق الخط"><i class="fa-solid fa-palette"></i></button>
               <div id="chatPlusWrap" class="plus-menu-wrap">
                 <button type="button" id="chatPlusMenuBtn" class="input-tool-btn" title="المرفقات واليوتيوب" aria-label="إضافة مرفق" aria-expanded="false">
@@ -18833,7 +19411,10 @@
       </div>
     `;
 
+    ensureBatch1UiStyles();
     bindChatShellEvents();
+    applyUserRoomThemePref({ skipRenderMessages: true });
+    syncDailyLuckyBoxButtonsUi();
     syncMicsCollapsedUi();
     if (state.settings && Object.keys(state.settings).length) {
       renderDynamicDrawerSections(state.settings);
@@ -19149,6 +19730,17 @@
       openRubyWalletModal();
     });
 
+    $('dropDailyLuckyBoxBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('profileDropdown')?.classList.add('hidden');
+      claimDailyLuckyBox();
+    });
+
+    $('quickDailyLuckyBoxBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      claimDailyLuckyBox();
+    });
+
     $('dropProfileBtn')?.addEventListener('click', () => {
       $('profileDropdown')?.classList.add('hidden');
       openCustomizeModal('info');
@@ -19239,6 +19831,76 @@
     $('topPmBtn')?.addEventListener('click', () => openSlideSheetDrawer('pm'));
     $('goldRichBtn')?.addEventListener('click', () => openLeaderboardsModal('rich', { standalone: true }));
     $('goldVipsBtn')?.addEventListener('click', () => openLeaderboardsModal('vips', { standalone: true }));
+
+    // Independent Room Theme & Free Color Switcher (🎨)
+    const closeRoomThemePopover = () => {
+      const pop = $('roomThemePopover');
+      const trig = $('roomThemeSwitcherBtn');
+      if (pop) pop.classList.add('hidden');
+      if (trig) trig.setAttribute('aria-expanded', 'false');
+    };
+    $('roomThemeSwitcherBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = $('roomThemePopover');
+      const trig = $('roomThemeSwitcherBtn');
+      if (!pop) return;
+      const willOpen = pop.classList.contains('hidden');
+      $('profileDropdown')?.classList.add('hidden');
+      pop.classList.toggle('hidden', !willOpen);
+      if (trig) trig.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (willOpen) {
+        syncRoomThemePopoverUi();
+        positionRoomThemePopover();
+      }
+    });
+    $('roomThemeCloseBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeRoomThemePopover();
+    });
+    $('roomThemePopover')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const presetBtn = e.target.closest('.room-theme-preset-btn[data-user-theme]');
+      if (presetBtn) {
+        const mode = String(presetBtn.dataset.userTheme || 'dark');
+        const cur = state.userRoomTheme || loadUserRoomThemePref();
+        applyUserRoomThemePref({
+          pref: { mode, customColor: cur.customColor || '#1e293b' },
+          save: true
+        });
+      }
+    });
+    const handleFreeRoomColorPick = (e) => {
+      const hex = String(e.target?.value || '').trim();
+      if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
+      applyUserRoomThemePref({
+        pref: { mode: 'custom', customColor: hex },
+        save: true
+      });
+    };
+    $('roomThemeColorPicker')?.addEventListener('input', handleFreeRoomColorPick);
+    $('roomThemeColorPicker')?.addEventListener('change', handleFreeRoomColorPick);
+    $('roomThemeResetBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyUserRoomThemePref({
+        pref: { mode: 'default', customColor: '#1e293b' },
+        save: true
+      });
+      closeRoomThemePopover();
+      showToast('🎨 تمت إعادة مظهر الغرفة إلى الوضع الافتراضي.');
+    });
+    if (!window.__asilRoomThemeDocCloseBound) {
+      window.__asilRoomThemeDocCloseBound = true;
+      document.addEventListener('click', (ev) => {
+        const wrap = $('roomThemeSwitcherWrap');
+        if (wrap && !wrap.contains(ev.target)) {
+          closeRoomThemePopover();
+        }
+      });
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') closeRoomThemePopover();
+      });
+      window.addEventListener('resize', () => positionRoomThemePopover());
+    }
 
     // Sidebar & Slide-Over Drawers
     $('toggleUsersDrawerBtn')?.addEventListener('click', () => {
