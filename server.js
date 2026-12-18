@@ -502,7 +502,7 @@ const SITEMAP_XML_FALLBACK = [
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   '  <url>',
   '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-16</lastmod>',
+  '    <lastmod>2026-12-18</lastmod>',
   '    <changefreq>daily</changefreq>',
   '    <priority>1.0</priority>',
   '  </url>',
@@ -525,9 +525,6 @@ app.get('/sitemap.xml', (_req, res) => {
 const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
   'Allow: /',
-  'Allow: /api/app-icon.png*',
-  'Allow: /sitemap.xml',
-  'Allow: /manifest.json',
   'Disallow: /admin',
   'Disallow: /private_admin/',
   'Disallow: /api/admin/',
