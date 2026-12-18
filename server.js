@@ -4560,21 +4560,110 @@ app.get('/api/radio/stations', (_req, res) => {
   res.json({ stations: getActiveRadioStations() });
 });
 
+const INVALID_YT_COUNTRY_CODES = new Set(['XX', 'T1', 'ZZ', '00']);
+
+function normalizeIsoCountryCode(rawVal) {
+  const code = String(rawVal || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return '';
+  if (INVALID_YT_COUNTRY_CODES.has(code)) return '';
+  return code;
+}
+
+function extractCountryFromAcceptLanguage(headerVal) {
+  const raw = String(headerVal || '').trim();
+  if (!raw) return '';
+  const parts = raw
+    .split(',')
+    .map((entry, idx) => {
+      const [tagPart, ...params] = entry.split(';').map((s) => s.trim());
+      let q = 1;
+      for (const p of params) {
+        const m = p.match(/^q=([0-9.]+)$/i);
+        if (m) {
+          const parsedQ = parseFloat(m[1]);
+          if (Number.isFinite(parsedQ)) q = parsedQ;
+        }
+      }
+      return { tag: tagPart || '', q, idx };
+    })
+    .filter((x) => x.tag && x.q > 0)
+    .sort((a, b) => (b.q - a.q) || (a.idx - b.idx));
+
+  for (const item of parts) {
+    const m = item.tag.match(/^[a-z]{2,3}[-_]([a-z]{2})(?:[-_]|$)/i);
+    if (m && m[1]) {
+      const code = normalizeIsoCountryCode(m[1]);
+      if (code) return code;
+    }
+  }
+  return '';
+}
+
+function resolveYoutubeSearchCountryCode(req) {
+  const headers = req?.headers || {};
+  const presenceCountry = req?.authUser?.key ? onlinePresenceMap.get(req.authUser.key)?.country : '';
+  const candidates = [
+    req?.authUser?.country,
+    presenceCountry,
+    headers['cf-ipcountry'],
+    headers['x-country-code'],
+    headers['x-appengine-country'],
+    headers['x-vercel-ip-country'],
+    extractCountryFromAcceptLanguage(headers['accept-language'])
+  ];
+  for (const candidate of candidates) {
+    const code = normalizeIsoCountryCode(candidate);
+    if (code) return code;
+  }
+  return 'YE';
+}
+
+const YOUTUBE_SKIP_CONTAINER_KEYS = new Set([
+  'adSlotRenderer',
+  'promotedVideoRenderer',
+  'promotedSparklesWebRenderer',
+  'promotedSparklesTextSearchRenderer',
+  'searchPyvRenderer',
+  'displayAdRenderer',
+  'compactPromotedVideoRenderer',
+  'inFeedAdLayoutRenderer',
+  'playlistRenderer',
+  'radioRenderer',
+  'mixRenderer',
+  'channelRenderer',
+  'shelfRenderer'
+]);
+
+function isPromotedYoutubeVideoRenderer(vr) {
+  if (!vr || typeof vr !== 'object') return false;
+  if (vr.isAd || vr.promoted || vr.adMetadata) return true;
+  if (Array.isArray(vr.badges)) {
+    for (const b of vr.badges) {
+      const label = String(b?.metadataBadgeRenderer?.label || '').trim().toLowerCase();
+      if (label === 'ad' || label === 'sponsored' || label === 'إعلان' || label === 'ممول') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function collectYoutubeVideoRenderers(node, out = [], seen = new Set()) {
   if (!node || typeof node !== 'object' || out.length >= 14) return out;
   if (node.videoRenderer && node.videoRenderer.videoId) {
     const vr = node.videoRenderer;
-    if (!seen.has(vr.videoId)) {
-      seen.add(vr.videoId);
+    const vid = String(vr.videoId || '').trim();
+    if (/^[a-zA-Z0-9_-]{11}$/.test(vid) && !isPromotedYoutubeVideoRenderer(vr) && !seen.has(vid)) {
+      seen.add(vid);
       const title = (vr.title?.runs || []).map((r) => r.text).join('') || vr.title?.simpleText || '';
       const author = (vr.ownerText?.runs || []).map((r) => r.text).join('') || (vr.longBylineText?.runs || []).map((r) => r.text).join('') || 'YouTube';
       const duration = vr.lengthText?.simpleText || vr.thumbnailOverlays?.find((o) => o?.thumbnailOverlayTimeStatusRenderer)?.thumbnailOverlayTimeStatusRenderer?.text?.simpleText || 'فيديو';
       out.push({
-        videoId: vr.videoId,
+        videoId: vid,
         title: (title || 'فيديو يوتيوب').slice(0, 120),
         author: author.slice(0, 60),
         duration,
-        thumbnail: `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`
+        thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
       });
     }
     return out;
@@ -4585,7 +4674,8 @@ function collectYoutubeVideoRenderers(node, out = [], seen = new Set()) {
       if (out.length >= 14) break;
     }
   } else {
-    for (const val of Object.values(node)) {
+    for (const [key, val] of Object.entries(node)) {
+      if (YOUTUBE_SKIP_CONTAINER_KEYS.has(key)) continue;
       if (val && typeof val === 'object') {
         collectYoutubeVideoRenderers(val, out, seen);
         if (out.length >= 14) break;
@@ -4614,18 +4704,26 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
   const q = String(req.query?.q || '').trim().slice(0, 120);
   if (!q) return res.status(400).json({ error: 'أدخل كلمة البحث عن أغنية أو فيديو يوتيوب.' });
 
+  const countryCode = resolveYoutubeSearchCountryCode(req);
+  const ytSearchParams = new URLSearchParams({
+    search_query: q,
+    gl: countryCode,
+    hl: 'ar',
+    sp: 'EgIQAQ=='
+  });
+
   const results = [];
-  // 1. Direct YouTube search HTML parse
+  // 1. Direct YouTube search HTML parse localized to member's country (videos only, no ads/playlists)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5500);
     const ytRes = await fetch(
-      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+      `https://www.youtube.com/results?${ytSearchParams.toString()}`,
       {
         signal: controller.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
-          'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8'
+          'Accept-Language': `ar-${countryCode},ar;q=0.9,en-US;q=0.7,en;q=0.5`
         }
       }
     );
@@ -4637,7 +4735,7 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
       collectYoutubeVideoRenderers(parsed, results);
     }
   } catch {
-    // ignore primary scrape error and try Piped/Invidious fallback
+    // ignore primary scrape error and try Piped fallback
   }
 
   // 2. Fallback to Piped public JSON API if YouTube HTML returned nothing
@@ -4646,15 +4744,19 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3500);
-        const pRes = await fetch(`${apiBase}/search?q=${encodeURIComponent(q)}&filter=videos`, {
+        const pRes = await fetch(`${apiBase}/search?q=${encodeURIComponent(q)}&filter=videos&region=${encodeURIComponent(countryCode)}`, {
           signal: controller.signal,
-          headers: { Accept: 'application/json' }
+          headers: {
+            Accept: 'application/json',
+            'Accept-Language': `ar-${countryCode},ar;q=0.9`
+          }
         });
         clearTimeout(timer);
         if (!pRes.ok) continue;
         const pData = await pRes.json();
         const items = Array.isArray(pData?.items) ? pData.items : [];
         for (const it of items) {
+          if (it.type && String(it.type).toLowerCase() !== 'stream') continue;
           const vid = extractYouTubeId(it.url || '');
           if (!vid) continue;
           const durSec = Number(it.duration) || 0;
