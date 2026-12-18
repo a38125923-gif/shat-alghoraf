@@ -1,8 +1,8 @@
 User-agent: *
 Allow: /
+Allow: /api/app-icon.png*
 Allow: /sitemap.xml
 Allow: /manifest.json
-Allow: /api/app-icon.png*
 Disallow: /admin
 Disallow: /private_admin/
 Disallow: /api/admin/

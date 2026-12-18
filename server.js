@@ -525,9 +525,9 @@ app.get('/sitemap.xml', (_req, res) => {
 const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
   'Allow: /',
+  'Allow: /api/app-icon.png*',
   'Allow: /sitemap.xml',
   'Allow: /manifest.json',
-  'Allow: /api/app-icon.png*',
   'Disallow: /admin',
   'Disallow: /private_admin/',
   'Disallow: /api/admin/',
@@ -664,7 +664,7 @@ function rebuildCachedIconVersionOutputs(iconUpdatedAt) {
     ? Math.floor(Number(iconUpdatedAt))
     : 5;
   cachedIconVersion = nextVer;
-  const renderedHtml = RAW_VERSIONED_INDEX_HTML_STR.replace(/(api\/app-icon\.png)\?v=4\b/g, `$1?v=${nextVer}`);
+  const renderedHtml = RAW_VERSIONED_INDEX_HTML_STR.replace(/(api\/app-icon\.png)\?v=\d+\b/g, `$1?v=${nextVer}`);
   cachedIndexHtmlBuf = Buffer.from(renderedHtml, 'utf8');
   cachedIndexHtmlEtag = `"idx-${BUILD_ASSET_VERSION}-i${nextVer}"`;
   cachedManifestJsonStr = buildDynamicManifestJsonString(nextVer);
