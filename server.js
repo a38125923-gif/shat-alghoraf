@@ -10362,7 +10362,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
-app.post('/api/owner/action', requireOwner, async (req, res) => {
+async function handleOwnerAction(req, res) {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
@@ -10903,7 +10903,10 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   }
 
   return res.status(400).json({ error: 'إجراء غير معروف.' });
-});
+}
+
+app.post('/api/owner/action', requireOwner, handleOwnerAction);
+app.post('/api/owner/command', requireOwner, handleOwnerAction);
 
 app.get('/api/owner/backup', requireOwner, async (_req, res) => {
   try {
@@ -11484,9 +11487,33 @@ function startScheduledMessagesLoop() {
   if (typeof scheduledMessagesTimer.unref === 'function') scheduledMessagesTimer.unref();
 }
 
+function ensureDefaultRoomExists() {
+  let rooms = db.getAllRooms();
+  if (!rooms.length) {
+    try {
+      db.createRoom({
+        id: 'general',
+        name: 'الغرفة العامة',
+        description: 'الغرفة الرئيسية للتعارف والدردشة المباشرة للجميع',
+        icon: '💬',
+        imageUrl: '/assets/rooms/general.svg',
+        bgTheme: 'classic_light',
+        createdBy: 'system'
+      });
+      roomsListSeq += 1;
+      rooms = db.getAllRooms();
+      if (io) io.emit('rooms', buildRoomsPayload(false));
+    } catch (err) {
+      console.warn('[ensureDefaultRoomExists] failed:', err?.message || err);
+      rooms = db.getAllRooms();
+    }
+  }
+  return rooms;
+}
+
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   try {
-    const allRooms = db.getAllRooms();
+    const allRooms = ensureDefaultRoomExists();
     const telemetry = getClientTelemetry(req);
     const requestedRoom = String(req.query?.roomId || '').trim();
     const initialRoomId = requestedRoom && db.getRoomById(requestedRoom)
@@ -11515,6 +11542,8 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
 
     const currentRoomId = joined?.room?.id || allRooms[0]?.id || initialRoomId;
     const activeMute = db.getActiveMute(entry.key, currentRoomId);
+    const pmsForUser = db.getPrivateMessagesForUser(entry.key) || [];
+    const unreadPmCount = pmsForUser.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
 
     const viewerIsOwner = isViewerSupremeOwner(entry);
     return res.json({
@@ -11529,6 +11558,7 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
       roomsSeq: roomsListSeq,
       roomUsersSeq: getRoomUsersSeq(currentRoomId),
       unreadNotifCount: db.getUnreadNotificationCount(entry.key),
+      unreadPmCount,
       news: db.getAllNews(),
       giftsCatalog: db.getGiftsCatalog(),
       framesCatalog: getEffectiveFramesCatalog(),
@@ -11630,6 +11660,9 @@ app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'حسابك مجمد مؤقتاً من قبل المالك ولا يمكنك التنقل بين الغرف.' });
     }
     const roomId = String(req.params.roomId || '').trim();
+    if (roomId === 'general' || !db.getAllRooms().length) {
+      ensureDefaultRoomExists();
+    }
     const room = db.getRoomById(roomId);
     if (!room) {
       return res.status(404).json({ error: 'الغرفة غير موجودة.' });
@@ -12422,7 +12455,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
-app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
+function handleMicSpeakingLevel(req, res) {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.json({ ok: true });
@@ -12435,6 +12468,25 @@ app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
     syncRoomMicsToFirestore(roomId);
   }
   return res.json({ ok: true });
+}
+
+app.post('/api/chat/mics/speaking', requireAuth, handleMicSpeakingLevel);
+app.post('/api/chat/mics/speaking-level', requireAuth, handleMicSpeakingLevel);
+
+app.post('/api/chat/webrtc/signal/ack', requireAuth, (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.slice(0, 50) : [];
+  let acked = 0;
+  for (const rawId of ids) {
+    const cleanId = String(rawId || '').trim().slice(0, 128);
+    if (!cleanId) continue;
+    try {
+      db.deleteWebRtcSignalDoc(cleanId);
+      acked += 1;
+    } catch {
+      // ignore
+    }
+  }
+  return res.json({ ok: true, acked });
 });
 
 app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
@@ -13467,11 +13519,12 @@ io.on('connection', (socket) => {
   }
   userSocketsMap.get(userKey).add(socket);
 
+  const allSocketRooms = ensureDefaultRoomExists();
   const requestedRoom = String(socket.handshake?.auth?.roomId || '').trim();
   const existingEntry = onlinePresenceMap.get(userKey);
   const targetRoomId = requestedRoom && db.getRoomById(requestedRoom)
     ? requestedRoom
-    : (existingEntry?.roomId && db.getRoomById(existingEntry.roomId) ? existingEntry.roomId : (db.getAllRooms()[0]?.id || 'general'));
+    : (existingEntry?.roomId && db.getRoomById(existingEntry.roomId) ? existingEntry.roomId : (allSocketRooms[0]?.id || 'general'));
   const entry = existingEntry
     ? upsertOnlinePresence(authUser, socket.clientTelemetry || {}, existingEntry.roomId || targetRoomId)
     : upsertOnlinePresence(authUser, socket.clientTelemetry || {}, '');
@@ -13497,7 +13550,8 @@ io.on('connection', (socket) => {
 
   socket.on('join_room', async (payload = {}, ack) => {
     try {
-      const roomId = String(payload.roomId || '').trim() || db.getAllRooms()[0]?.id || 'general';
+      const availRooms = ensureDefaultRoomExists();
+      const roomId = String(payload.roomId || '').trim() || availRooms[0]?.id || 'general';
       const rm = db.getRoomById(roomId);
       if (!rm) {
         if (typeof ack === 'function') ack({ error: 'الغرفة غير موجودة.' });
@@ -13825,6 +13879,7 @@ function start() {
     })
     .then(() => {
       dbReady = true;
+      ensureDefaultRoomExists();
       const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
       if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
         rebuildCachedIconVersionOutputs(bootIconVer);
