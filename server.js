@@ -1026,6 +1026,14 @@ function verifyToken(token) {
   }
 }
 
+function persistSessionsFast() {
+  try {
+    Promise.resolve(db.flushWrites({ waitJson: false, maxWaitMs: 1500 })).catch(() => {});
+  } catch {
+    // ignore
+  }
+}
+
 function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = '', guestName = '', telemetry = {} } = {}) {
   const sid = crypto.randomBytes(16).toString('hex');
   if (isGuest) {
@@ -1043,25 +1051,27 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
       userAgent: telemetry.userAgent || '',
       ttlMs: SESSION_TTL_MS
     });
-    return signToken({ sid, key: guestKey, name: guestName || 'زائر', isGuest: true });
+    return signToken({ sid, key: guestKey, name: guestName || 'زائر', role: 'guest', isGuest: true });
   }
   const uid = Number(user?.userId || user?.id);
   const email = String(user?.email || '').trim().toLowerCase();
+  const role = String(user?.role || 'member');
   db.createUserSession({
     sessionId: sid,
     userId: uid,
     userKey: `user:${uid}`,
     email,
-    role: user?.role || 'member',
+    role,
     isGuest: false,
-    name: user?.name || user?.username || '',
+    name: user?.username || user?.displayName || user?.name || '',
     deviceId: telemetry.deviceId || '',
     fingerprint: telemetry.fingerprint || '',
     ipAddress: telemetry.ip || '',
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  return signToken({ sid, userId: uid, email, isGuest: false });
+  persistSessionsFast();
+  return signToken({ sid, userId: uid, email, role, isGuest: false });
 }
 
 function extractSessionIdFromToken(token) {
@@ -1069,7 +1079,7 @@ function extractSessionIdFromToken(token) {
   return p && p.sid ? String(p.sid) : '';
 }
 
-function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow = null } = {}) {
+function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow = null, allowRecoverMissing = true } = {}) {
   if (!payload) return false;
   if (!payload.sid) return true; // Backward compatibility for pre-existing valid HMAC tokens
   const existing = db.getUserSession(payload.sid);
@@ -1085,13 +1095,16 @@ function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow =
     });
     return true;
   }
-  // If HMAC token is valid and user exists, ensure session record is recovered in Firebase
+  if (!allowRecoverMissing) {
+    return false;
+  }
+  // Valid HMAC token confirmed missing in Firebase: recover and persist session record immediately
   db.createUserSession({
     sessionId: payload.sid,
     userId: payload.isGuest ? null : Number(payload.userId),
     userKey: payload.isGuest ? payload.key : `user:${payload.userId}`,
-    email: userRow?.email || '',
-    role: role || userRow?.role || (payload.isGuest ? 'guest' : 'member'),
+    email: userRow?.email || payload.email || '',
+    role: role || userRow?.role || payload.role || (payload.isGuest ? 'guest' : 'member'),
     isGuest: Boolean(payload.isGuest),
     name: payload.name || userRow?.username || '',
     deviceId: telemetry.deviceId || '',
@@ -1100,6 +1113,7 @@ function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow =
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
+  if (!payload.isGuest) persistSessionsFast();
   return true;
 }
 
@@ -1289,6 +1303,7 @@ function mapUserRow(u) {
     role: u.role,
     isSupremeOwner: db.isSupremeOwnerEmail(u.email),
     rank,
+    permissions: rank?.permissions && typeof rank.permissions === 'object' ? { ...rank.permissions } : {},
     level: Number(rank?.power || 2),
     nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(u.text_color, '#0f172a'),
@@ -1371,6 +1386,7 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
     username: g?.username || name,
     role: 'guest',
     rank: guestRank,
+    permissions: guestRank?.permissions && typeof guestRank.permissions === 'object' ? { ...guestRank.permissions } : {},
     level: Number(guestRank?.power || 1),
     nameColor: ensureDarkReadableColor(g?.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(g?.text_color, '#0f172a'),
@@ -1410,7 +1426,7 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
   };
 }
 
-function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
+function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null, { allowRecoverMissing = true } = {}) {
   const cleanToken = String(token || '').trim();
   const payload = verifyToken(cleanToken);
   if (!payload) return null;
@@ -1422,7 +1438,7 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
     if (ban) {
       return { banned: true };
     }
-    if (!validateAndTouchSession(payload, { role: 'guest', telemetry })) return null;
+    if (!validateAndTouchSession(payload, { role: 'guest', telemetry, allowRecoverMissing })) return null;
     const saved = db.findGuestByKey(payload.key);
     const guestObj = saved || db.upsertGuest({ key: payload.key, name: payload.name || 'زائر' });
     if (outMeta) {
@@ -1438,8 +1454,7 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
     if (db.isSupremeOwnerEmail(row.email)) {
       db.ensureSupremeOwnerAccount(row.id);
     }
-    const freshRow = db.findUserById(row.id);
-    if (!freshRow) return null;
+    const freshRow = db.findUserById(row.id) || row;
     if (!db.isSupremeOwnerEmail(freshRow.email) && freshRow.role !== 'site_owner') {
       const ban = db.isTargetBanned({
         targetKey: `user:${freshRow.id}`,
@@ -1452,7 +1467,7 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
         return { banned: true };
       }
     }
-    if (!validateAndTouchSession(payload, { role: freshRow.role, telemetry, userRow: freshRow })) {
+    if (!validateAndTouchSession(payload, { role: freshRow.role, telemetry, userRow: freshRow, allowRecoverMissing })) {
       return null;
     }
     if (outMeta) {
@@ -1469,7 +1484,7 @@ function resolveAuthFromRequest(req, tokenOverride = '') {
   const token = tokenOverride || (auth.startsWith('Bearer ') ? auth.slice(7).trim() : '');
   const telemetry = getClientTelemetry(req);
   const meta = {};
-  const user = resolveAuthUserFromToken(token, telemetry, meta);
+  const user = resolveAuthUserFromToken(token, telemetry, meta, { allowRecoverMissing: false });
   if (user && !user.banned && meta.payload) {
     req._authTokenPayload = meta.payload;
     req._authRawToken = meta.rawToken;
@@ -1482,10 +1497,17 @@ async function resolveAuthUserFromTokenAsync(token, telemetry = {}, outMeta = nu
   const payload = verifyToken(cleanToken);
   if (!payload) return null;
   if (payload.sid) {
-    try {
-      await db.ensureSessionLoadedById(payload.sid);
-    } catch (err) {
-      console.warn('[Auth] ensureSessionLoadedById failed:', err?.message || err);
+    let sess = forceFreshDb ? null : db.getUserSession(payload.sid);
+    if (!sess) {
+      try {
+        sess = await db.ensureSessionLoadedById(payload.sid);
+      } catch (err) {
+        console.warn('[Auth] ensureSessionLoadedById failed:', err?.message || err);
+        sess = db.getUserSession(payload.sid);
+      }
+    }
+    if (sess && (sess.revoked || (sess.expires_at && sess.expires_at <= Date.now()))) {
+      return null;
     }
   }
   if (!payload.isGuest && payload.userId) {
@@ -1503,7 +1525,7 @@ async function resolveAuthUserFromTokenAsync(token, telemetry = {}, outMeta = nu
     }
     if (!row) return null;
   }
-  return resolveAuthUserFromToken(cleanToken, telemetry, outMeta);
+  return resolveAuthUserFromToken(cleanToken, telemetry, outMeta, { allowRecoverMissing: true });
 }
 
 async function resolveAuthFromRequestAsync(req, tokenOverride = '', { forceFreshDb = false } = {}) {
@@ -3653,7 +3675,11 @@ app.get('/api/me', async (req, res) => {
     }
     const cleanFuid = String(req.headers['x-firebase-uid'] || req.query?.firebaseUid || '').trim().slice(0, 128);
     if (cleanFuid && !u.isGuest && u.userId) {
-      try { db.linkUserFirebaseUid(u.userId, cleanFuid); } catch { /* ignore */ }
+      try {
+        db.linkUserFirebaseUid(u.userId, cleanFuid);
+        const updatedRow = db.findUserById(u.userId);
+        if (updatedRow) db.syncUserStateDoc(updatedRow);
+      } catch { /* ignore */ }
     }
     let nextToken = req._authRawToken || '';
     const payload = req._authTokenPayload;
@@ -3697,6 +3723,7 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
+      persistSessionsFast();
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -11465,14 +11492,17 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     const initialRoomId = requestedRoom && db.getRoomById(requestedRoom)
       ? requestedRoom
       : (allRooms[0]?.id || 'general');
-    const existingEntry = onlinePresenceMap.get(req.authUser.key);
+    const freshUser = req.authUser.isGuest
+      ? req.authUser
+      : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
+    const existingEntry = onlinePresenceMap.get(freshUser.key);
     const targetRoomId = existingEntry?.roomId && db.getRoomById(existingEntry.roomId)
       ? existingEntry.roomId
       : initialRoomId;
     const isSessionRestore = String(req.query?.sessionRestore || '') === '1';
     const entry = existingEntry
-      ? upsertOnlinePresence(req.authUser, telemetry, existingEntry.roomId || '')
-      : upsertOnlinePresence(req.authUser, telemetry, '');
+      ? upsertOnlinePresence(freshUser, telemetry, existingEntry.roomId || '')
+      : upsertOnlinePresence(freshUser, telemetry, '');
     let joined = movePresenceToRoom(
       entry,
       targetRoomId,
@@ -11483,9 +11513,6 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
       joined = movePresenceToRoom(entry, allRooms[0].id, telemetry, isSessionRestore);
     }
 
-    const freshUser = req.authUser.isGuest
-      ? req.authUser
-      : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
     const currentRoomId = joined?.room?.id || allRooms[0]?.id || initialRoomId;
     const activeMute = db.getActiveMute(entry.key, currentRoomId);
 
@@ -11585,6 +11612,7 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
+    persistSessionsFast();
   }
   return res.json({ ok: true });
 });
@@ -11592,10 +11620,12 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
 app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
   try {
     const telemetry = getClientTelemetry(req);
-    const hadPresence = onlinePresenceMap.has(req.authUser.key);
-    const entry = hadPresence
-      ? resolveOnlineSessionFromRequest(req)
-      : upsertOnlinePresence(req.authUser, telemetry, '');
+    const freshUser = req.authUser.isGuest
+      ? req.authUser
+      : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
+    const hadPresence = onlinePresenceMap.has(freshUser.key);
+    const prevRoomId = hadPresence ? (onlinePresenceMap.get(freshUser.key)?.roomId || '') : '';
+    const entry = upsertOnlinePresence(freshUser, telemetry, prevRoomId);
     if ((entry.isFrozen || guestFrozenKeys.has(entry.key)) && entry.role !== 'site_owner') {
       return res.status(403).json({ error: 'حسابك مجمد مؤقتاً من قبل المالك ولا يمكنك التنقل بين الغرف.' });
     }
