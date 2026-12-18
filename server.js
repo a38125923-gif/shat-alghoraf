@@ -940,6 +940,31 @@ app.get('/api/version', (_req, res) => {
 let dbReady = false;
 let dbInitPromise = null;
 
+async function waitForDbReady(maxWaitMs = 8000) {
+  if (dbReady) return true;
+  if (!dbInitPromise) return false;
+  try {
+    await Promise.race([
+      dbInitPromise.catch(() => null),
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        if (typeof t.unref === 'function') t.unref();
+      })
+    ]);
+  } catch {
+    // ignore
+  }
+  return dbReady;
+}
+
+app.use('/api', (req, res, next) => {
+  if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
+    return next();
+  }
+  const waitMs = req.path === '/settings/public' || req.path === '/ban-status' ? 1500 : 8000;
+  return waitForDbReady(waitMs).then(() => next()).catch(() => next());
+});
+
 function getClientIp(reqOrSocket) {
   const headers = reqOrSocket.headers || reqOrSocket.handshake?.headers || {};
   const xff = headers['x-forwarded-for'];
@@ -1026,14 +1051,6 @@ function verifyToken(token) {
   }
 }
 
-function persistSessionsFast() {
-  try {
-    Promise.resolve(db.flushWrites({ waitJson: false, maxWaitMs: 1500 })).catch(() => {});
-  } catch {
-    // ignore
-  }
-}
-
 function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = '', guestName = '', telemetry = {} } = {}) {
   const sid = crypto.randomBytes(16).toString('hex');
   if (isGuest) {
@@ -1051,27 +1068,25 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
       userAgent: telemetry.userAgent || '',
       ttlMs: SESSION_TTL_MS
     });
-    return signToken({ sid, key: guestKey, name: guestName || 'زائر', role: 'guest', isGuest: true });
+    return signToken({ sid, key: guestKey, name: guestName || 'زائر', isGuest: true });
   }
   const uid = Number(user?.userId || user?.id);
   const email = String(user?.email || '').trim().toLowerCase();
-  const role = String(user?.role || 'member');
   db.createUserSession({
     sessionId: sid,
     userId: uid,
     userKey: `user:${uid}`,
     email,
-    role,
+    role: user?.role || 'member',
     isGuest: false,
-    name: user?.username || user?.displayName || user?.name || '',
+    name: user?.name || user?.username || '',
     deviceId: telemetry.deviceId || '',
     fingerprint: telemetry.fingerprint || '',
     ipAddress: telemetry.ip || '',
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  persistSessionsFast();
-  return signToken({ sid, userId: uid, email, role, isGuest: false });
+  return signToken({ sid, userId: uid, email, isGuest: false });
 }
 
 function extractSessionIdFromToken(token) {
@@ -1079,7 +1094,7 @@ function extractSessionIdFromToken(token) {
   return p && p.sid ? String(p.sid) : '';
 }
 
-function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow = null, allowRecoverMissing = true } = {}) {
+function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow = null } = {}) {
   if (!payload) return false;
   if (!payload.sid) return true; // Backward compatibility for pre-existing valid HMAC tokens
   const existing = db.getUserSession(payload.sid);
@@ -1095,16 +1110,13 @@ function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow =
     });
     return true;
   }
-  if (!allowRecoverMissing) {
-    return false;
-  }
-  // Valid HMAC token confirmed missing in Firebase: recover and persist session record immediately
+  // If HMAC token is valid and user exists, ensure session record is recovered in Firebase
   db.createUserSession({
     sessionId: payload.sid,
     userId: payload.isGuest ? null : Number(payload.userId),
     userKey: payload.isGuest ? payload.key : `user:${payload.userId}`,
-    email: userRow?.email || payload.email || '',
-    role: role || userRow?.role || payload.role || (payload.isGuest ? 'guest' : 'member'),
+    email: userRow?.email || '',
+    role: role || userRow?.role || (payload.isGuest ? 'guest' : 'member'),
     isGuest: Boolean(payload.isGuest),
     name: payload.name || userRow?.username || '',
     deviceId: telemetry.deviceId || '',
@@ -1113,7 +1125,6 @@ function validateAndTouchSession(payload, { role = '', telemetry = {}, userRow =
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  if (!payload.isGuest) persistSessionsFast();
   return true;
 }
 
@@ -1303,7 +1314,6 @@ function mapUserRow(u) {
     role: u.role,
     isSupremeOwner: db.isSupremeOwnerEmail(u.email),
     rank,
-    permissions: rank?.permissions && typeof rank.permissions === 'object' ? { ...rank.permissions } : {},
     level: Number(rank?.power || 2),
     nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(u.text_color, '#0f172a'),
@@ -1386,7 +1396,6 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
     username: g?.username || name,
     role: 'guest',
     rank: guestRank,
-    permissions: guestRank?.permissions && typeof guestRank.permissions === 'object' ? { ...guestRank.permissions } : {},
     level: Number(guestRank?.power || 1),
     nameColor: ensureDarkReadableColor(g?.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(g?.text_color, '#0f172a'),
@@ -1426,7 +1435,7 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
   };
 }
 
-function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null, { allowRecoverMissing = true } = {}) {
+function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null) {
   const cleanToken = String(token || '').trim();
   const payload = verifyToken(cleanToken);
   if (!payload) return null;
@@ -1438,7 +1447,7 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null, { allow
     if (ban) {
       return { banned: true };
     }
-    if (!validateAndTouchSession(payload, { role: 'guest', telemetry, allowRecoverMissing })) return null;
+    if (!validateAndTouchSession(payload, { role: 'guest', telemetry })) return null;
     const saved = db.findGuestByKey(payload.key);
     const guestObj = saved || db.upsertGuest({ key: payload.key, name: payload.name || 'زائر' });
     if (outMeta) {
@@ -1454,7 +1463,8 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null, { allow
     if (db.isSupremeOwnerEmail(row.email)) {
       db.ensureSupremeOwnerAccount(row.id);
     }
-    const freshRow = db.findUserById(row.id) || row;
+    const freshRow = db.findUserById(row.id);
+    if (!freshRow) return null;
     if (!db.isSupremeOwnerEmail(freshRow.email) && freshRow.role !== 'site_owner') {
       const ban = db.isTargetBanned({
         targetKey: `user:${freshRow.id}`,
@@ -1467,7 +1477,7 @@ function resolveAuthUserFromToken(token, telemetry = {}, outMeta = null, { allow
         return { banned: true };
       }
     }
-    if (!validateAndTouchSession(payload, { role: freshRow.role, telemetry, userRow: freshRow, allowRecoverMissing })) {
+    if (!validateAndTouchSession(payload, { role: freshRow.role, telemetry, userRow: freshRow })) {
       return null;
     }
     if (outMeta) {
@@ -1484,7 +1494,7 @@ function resolveAuthFromRequest(req, tokenOverride = '') {
   const token = tokenOverride || (auth.startsWith('Bearer ') ? auth.slice(7).trim() : '');
   const telemetry = getClientTelemetry(req);
   const meta = {};
-  const user = resolveAuthUserFromToken(token, telemetry, meta, { allowRecoverMissing: false });
+  const user = resolveAuthUserFromToken(token, telemetry, meta);
   if (user && !user.banned && meta.payload) {
     req._authTokenPayload = meta.payload;
     req._authRawToken = meta.rawToken;
@@ -1497,35 +1507,18 @@ async function resolveAuthUserFromTokenAsync(token, telemetry = {}, outMeta = nu
   const payload = verifyToken(cleanToken);
   if (!payload) return null;
   if (payload.sid) {
-    let sess = forceFreshDb ? null : db.getUserSession(payload.sid);
-    if (!sess) {
-      try {
-        sess = await db.ensureSessionLoadedById(payload.sid);
-      } catch (err) {
-        console.warn('[Auth] ensureSessionLoadedById failed:', err?.message || err);
-        sess = db.getUserSession(payload.sid);
-      }
-    }
-    if (sess && (sess.revoked || (sess.expires_at && sess.expires_at <= Date.now()))) {
-      return null;
-    }
+    await db.ensureSessionLoadedById(payload.sid);
   }
   if (!payload.isGuest && payload.userId) {
-    let row = null;
-    try {
-      row = forceFreshDb
-        ? await db.refreshUserFromDb(payload.userId)
-        : await db.ensureUserLoadedById(payload.userId);
-      if (!row && payload.email) {
-        row = await db.ensureUserLoadedByEmail(payload.email);
-      }
-    } catch (err) {
-      console.warn('[Auth] user recovery failed:', err?.message || err);
-      row = db.findUserById(payload.userId) || (payload.email ? db.findUserByIdentifier(payload.email) : null);
+    let row = forceFreshDb
+      ? await db.refreshUserFromDb(payload.userId)
+      : await db.ensureUserLoadedById(payload.userId);
+    if (!row && payload.email) {
+      row = await db.ensureUserLoadedByEmail(payload.email);
     }
     if (!row) return null;
   }
-  return resolveAuthUserFromToken(cleanToken, telemetry, outMeta, { allowRecoverMissing: true });
+  return resolveAuthUserFromToken(cleanToken, telemetry, outMeta);
 }
 
 async function resolveAuthFromRequestAsync(req, tokenOverride = '', { forceFreshDb = false } = {}) {
@@ -3321,13 +3314,6 @@ app.post('/api/auth/firebase', async (req, res) => {
     }
 
     let row = (fuid && db.findUserByFirebaseUid(fuid)) || (cleanEmail ? db.findUserByIdentifier(cleanEmail) : null);
-    if (!row && cleanEmail) {
-      try {
-        row = await db.ensureUserLoadedByEmail(cleanEmail);
-      } catch {
-        // ignore lookup failure
-      }
-    }
 
     if (!isSup) {
       const settings = db.getSiteSettings();
@@ -3532,11 +3518,7 @@ app.post('/api/login', async (req, res) => {
 
     let row = db.findUserByIdentifier(cleanId);
     if (!row && cleanId.includes('@')) {
-      try {
-        row = await db.ensureUserLoadedByEmail(cleanId);
-      } catch {
-        // ignore lookup error
-      }
+      row = await db.ensureUserLoadedByEmail(cleanId);
     }
     if (!row) {
       row = db.findUserByIdentifier(cleanId);
@@ -3575,14 +3557,10 @@ app.post('/api/login', async (req, res) => {
       }
     }
 
-    if (cleanFuid) {
-      try { db.linkUserFirebaseUid(row.id, cleanFuid); } catch { /* ignore */ }
-    }
-    try {
-      db.updateUserIp(row.id, ip, deviceId, { fingerprint, userAgent, country });
-    } catch { /* ignore */ }
-    const freshRow = db.findUserById(row.id) || row;
-    try { db.syncUserStateDoc(freshRow); } catch { /* ignore */ }
+    if (cleanFuid) db.linkUserFirebaseUid(row.id, cleanFuid);
+    db.updateUserIp(row.id, ip, deviceId, { fingerprint, userAgent, country });
+    const freshRow = db.findUserById(row.id);
+    db.syncUserStateDoc(freshRow);
     const mapped = mapUserRow(freshRow);
     recentRoomPresence.delete(mapped.key);
     const prevGrace = pendingGrace.get(mapped.key);
@@ -3675,11 +3653,7 @@ app.get('/api/me', async (req, res) => {
     }
     const cleanFuid = String(req.headers['x-firebase-uid'] || req.query?.firebaseUid || '').trim().slice(0, 128);
     if (cleanFuid && !u.isGuest && u.userId) {
-      try {
-        db.linkUserFirebaseUid(u.userId, cleanFuid);
-        const updatedRow = db.findUserById(u.userId);
-        if (updatedRow) db.syncUserStateDoc(updatedRow);
-      } catch { /* ignore */ }
+      try { db.linkUserFirebaseUid(u.userId, cleanFuid); } catch { /* ignore */ }
     }
     let nextToken = req._authRawToken || '';
     const payload = req._authTokenPayload;
@@ -3723,7 +3697,6 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
-      persistSessionsFast();
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -4595,104 +4568,12 @@ app.get('/api/radio/stations', (_req, res) => {
   res.json({ stations: getActiveRadioStations() });
 });
 
-const INVALID_YT_COUNTRY_CODES = new Set(['XX', 'T1', 'ZZ', '00']);
-
-function normalizeIsoCountryCode(rawVal) {
-  const code = String(rawVal || '').trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(code)) return '';
-  if (INVALID_YT_COUNTRY_CODES.has(code)) return '';
-  return code;
-}
-
-function extractCountryFromAcceptLanguage(headerVal) {
-  const raw = String(headerVal || '').trim();
-  if (!raw) return '';
-  const parts = raw
-    .split(',')
-    .map((entry, idx) => {
-      const [tagPart, ...params] = entry.split(';').map((s) => s.trim());
-      let q = 1;
-      for (const p of params) {
-        const m = p.match(/^q=([0-9.]+)$/i);
-        if (m) {
-          const parsedQ = parseFloat(m[1]);
-          if (Number.isFinite(parsedQ)) q = parsedQ;
-        }
-      }
-      return { tag: tagPart || '', q, idx };
-    })
-    .filter((x) => x.tag && x.q > 0)
-    .sort((a, b) => (b.q - a.q) || (a.idx - b.idx));
-
-  for (const item of parts) {
-    const m = item.tag.match(/^[a-z]{2,3}[-_]([a-z]{2})(?:[-_]|$)/i);
-    if (m && m[1]) {
-      const code = normalizeIsoCountryCode(m[1]);
-      if (code) return code;
-    }
-  }
-  return '';
-}
-
-function resolveYoutubeSearchCountryCode(req) {
-  try {
-    const headers = req?.headers || {};
-    const presenceCountry = req?.authUser?.key ? onlinePresenceMap.get(req.authUser.key)?.country : '';
-    const candidates = [
-      req?.authUser?.country,
-      presenceCountry,
-      headers['cf-ipcountry'],
-      headers['x-country-code'],
-      headers['x-appengine-country'],
-      headers['x-vercel-ip-country'],
-      extractCountryFromAcceptLanguage(headers['accept-language'])
-    ];
-    for (const candidate of candidates) {
-      const code = normalizeIsoCountryCode(candidate);
-      if (code) return code;
-    }
-  } catch {
-    // isolate country detection errors
-  }
-  return 'YE';
-}
-
-const YOUTUBE_SKIP_CONTAINER_KEYS = new Set([
-  'adSlotRenderer',
-  'promotedVideoRenderer',
-  'promotedSparklesWebRenderer',
-  'promotedSparklesTextSearchRenderer',
-  'searchPyvRenderer',
-  'displayAdRenderer',
-  'compactPromotedVideoRenderer',
-  'inFeedAdLayoutRenderer',
-  'playlistRenderer',
-  'radioRenderer',
-  'mixRenderer',
-  'channelRenderer',
-  'shelfRenderer'
-]);
-
-function isPromotedYoutubeVideoRenderer(vr) {
-  if (!vr || typeof vr !== 'object') return false;
-  if (vr.isAd || vr.promoted || vr.adMetadata) return true;
-  if (Array.isArray(vr.badges)) {
-    for (const b of vr.badges) {
-      const label = String(b?.metadataBadgeRenderer?.label || '').trim().toLowerCase();
-      if (label === 'ad' || label === 'sponsored' || label === 'إعلان' || label === 'ممول') {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 function collectYoutubeVideoRenderers(node, out = [], seen = new Set()) {
   if (!node || typeof node !== 'object' || out.length >= 14) return out;
   if (node.videoRenderer && node.videoRenderer.videoId) {
     const vr = node.videoRenderer;
     const vid = String(vr.videoId || '').trim();
-    if (/^[a-zA-Z0-9_-]{11}$/.test(vid) && !isPromotedYoutubeVideoRenderer(vr) && !seen.has(vid)) {
+    if (/^[a-zA-Z0-9_-]{11}$/.test(vid) && !seen.has(vid)) {
       seen.add(vid);
       const title = (vr.title?.runs || []).map((r) => r.text).join('') || vr.title?.simpleText || '';
       const author = (vr.ownerText?.runs || []).map((r) => r.text).join('') || (vr.longBylineText?.runs || []).map((r) => r.text).join('') || 'YouTube';
@@ -4713,8 +4594,7 @@ function collectYoutubeVideoRenderers(node, out = [], seen = new Set()) {
       if (out.length >= 14) break;
     }
   } else {
-    for (const [key, val] of Object.entries(node)) {
-      if (YOUTUBE_SKIP_CONTAINER_KEYS.has(key)) continue;
+    for (const val of Object.values(node)) {
       if (val && typeof val === 'object') {
         collectYoutubeVideoRenderers(val, out, seen);
         if (out.length >= 14) break;
@@ -4734,112 +4614,88 @@ const FALLBACK_YOUTUBE_SONGS = [
 ];
 
 app.get('/api/youtube/search', requireAuth, async (req, res) => {
+  if (Number(db.getSiteSettings().feat_youtube) === 0 && req.authUser.role !== 'site_owner') {
+    return res.status(403).json({ error: 'ميزة اليوتيوب متوقفة مؤقتاً من قبل المالك.' });
+  }
+  if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'youtube')) {
+    return res.status(403).json({ error: 'البحث ومشاركة اليوتيوب غير متاحة لرتبتك الحالية.' });
+  }
+  const q = String(req.query?.q || '').trim().slice(0, 120);
+  if (!q) return res.status(400).json({ error: 'أدخل كلمة البحث عن أغنية أو فيديو يوتيوب.' });
+
+  const results = [];
+  // 1. Direct YouTube search HTML parse (free, zero API key required)
   try {
-    if (Number(db.getSiteSettings().feat_youtube) === 0 && req.authUser.role !== 'site_owner') {
-      return res.status(403).json({ error: 'ميزة اليوتيوب متوقفة مؤقتاً من قبل المالك.' });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    const ytRes = await fetch(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAQ%253D%253D`,
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+          'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8'
+        }
+      }
+    );
+    clearTimeout(timer);
+    const html = await ytRes.text();
+    const match = html.match(/var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+    if (match && match[1]) {
+      const parsed = JSON.parse(match[1]);
+      collectYoutubeVideoRenderers(parsed, results);
     }
-    if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'youtube')) {
-      return res.status(403).json({ error: 'البحث ومشاركة اليوتيوب غير متاحة لرتبتك الحالية.' });
-    }
-    const q = String(req.query?.q || '').trim().slice(0, 120);
-    if (!q) return res.status(400).json({ error: 'أدخل كلمة البحث عن أغنية أو فيديو يوتيوب.' });
+  } catch {
+    // ignore primary scrape error and try Piped fallback
+  }
 
-    const countryCode = resolveYoutubeSearchCountryCode(req);
-    const ytSearchParams = new URLSearchParams({
-      search_query: q,
-      gl: countryCode,
-      hl: 'ar',
-      sp: 'EgIQAQ=='
-    });
-
-    const results = [];
-    // 1. Direct YouTube search HTML parse localized to member's country (videos only, no ads/playlists)
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5500);
-      const ytRes = await fetch(
-        `https://www.youtube.com/results?${ytSearchParams.toString()}`,
-        {
+  // 2. Fallback to Piped public JSON API if YouTube HTML returned nothing
+  if (results.length === 0) {
+    for (const apiBase of ['https://pipedapi.kavin.rocks', 'https://pipedapi.tokhmi.xyz']) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const pRes = await fetch(`${apiBase}/search?q=${encodeURIComponent(q)}&filter=videos`, {
           signal: controller.signal,
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
-            'Accept-Language': `ar-${countryCode},ar;q=0.9,en-US;q=0.7,en;q=0.5`
-          }
-        }
-      );
-      clearTimeout(timer);
-      const html = await ytRes.text();
-      const match = html.match(/var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
-      if (match && match[1]) {
-        const parsed = JSON.parse(match[1]);
-        collectYoutubeVideoRenderers(parsed, results);
-      }
-    } catch {
-      // ignore primary scrape error and try Piped fallback
-    }
-
-    // 2. Fallback to Piped public JSON API if YouTube HTML returned nothing
-    if (results.length === 0) {
-      for (const apiBase of ['https://pipedapi.kavin.rocks', 'https://pipedapi.tokhmi.xyz']) {
-        try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 3500);
-          const pRes = await fetch(`${apiBase}/search?q=${encodeURIComponent(q)}&filter=videos&region=${encodeURIComponent(countryCode)}`, {
-            signal: controller.signal,
-            headers: {
-              Accept: 'application/json',
-              'Accept-Language': `ar-${countryCode},ar;q=0.9`
-            }
+          headers: { Accept: 'application/json' }
+        });
+        clearTimeout(timer);
+        if (!pRes.ok) continue;
+        const pData = await pRes.json();
+        const items = Array.isArray(pData?.items) ? pData.items : [];
+        for (const it of items) {
+          const vid = extractYouTubeId(it.url || '');
+          if (!vid) continue;
+          const durSec = Number(it.duration) || 0;
+          const durText = durSec > 0 ? `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}` : 'فيديو';
+          results.push({
+            videoId: vid,
+            title: String(it.title || q).slice(0, 120),
+            author: String(it.uploaderName || 'YouTube').slice(0, 60),
+            duration: durText,
+            thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
           });
-          clearTimeout(timer);
-          if (!pRes.ok) continue;
-          const pData = await pRes.json();
-          const items = Array.isArray(pData?.items) ? pData.items : [];
-          for (const it of items) {
-            if (it.type && String(it.type).toLowerCase() !== 'stream') continue;
-            const vid = extractYouTubeId(it.url || '');
-            if (!vid) continue;
-            const durSec = Number(it.duration) || 0;
-            const durText = durSec > 0 ? `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}` : 'فيديو';
-            results.push({
-              videoId: vid,
-              title: String(it.title || q).slice(0, 120),
-              author: String(it.uploaderName || 'YouTube').slice(0, 60),
-              duration: durText,
-              thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
-            });
-            if (results.length >= 12) break;
-          }
-          if (results.length > 0) break;
-        } catch {
-          // try next mirror
+          if (results.length >= 12) break;
         }
+        if (results.length > 0) break;
+      } catch {
+        // try next mirror
       }
     }
+  }
 
-    // 3. Last-resort safe fallback catalog
-    if (results.length === 0) {
-      return res.json({
-        results: FALLBACK_YOUTUBE_SONGS.map((item, idx) => ({
-          ...item,
-          title: idx === 0 ? `${q} — ${item.title}` : item.title,
-          thumbnail: `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg`
-        }))
-      });
-    }
-
-    return res.json({ results });
-  } catch (err) {
-    console.warn('[YouTube Search] Isolated error:', err?.message || err);
-    const safeQ = String(req.query?.q || '').trim().slice(0, 80);
+  // 3. Last-resort safe fallback catalog
+  if (results.length === 0) {
     return res.json({
       results: FALLBACK_YOUTUBE_SONGS.map((item, idx) => ({
         ...item,
-        title: idx === 0 && safeQ ? `${safeQ} — ${item.title}` : item.title,
+        title: idx === 0 ? `${q} — ${item.title}` : item.title,
         thumbnail: `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg`
       }))
     });
   }
+
+  return res.json({ results });
 });
 
 // ==========================================
@@ -10362,7 +10218,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
-async function handleOwnerAction(req, res) {
+app.post('/api/owner/action', requireOwner, async (req, res) => {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
@@ -10903,10 +10759,7 @@ async function handleOwnerAction(req, res) {
   }
 
   return res.status(400).json({ error: 'إجراء غير معروف.' });
-}
-
-app.post('/api/owner/action', requireOwner, handleOwnerAction);
-app.post('/api/owner/command', requireOwner, handleOwnerAction);
+});
 
 app.get('/api/owner/backup', requireOwner, async (_req, res) => {
   try {
@@ -11487,88 +11340,53 @@ function startScheduledMessagesLoop() {
   if (typeof scheduledMessagesTimer.unref === 'function') scheduledMessagesTimer.unref();
 }
 
-function ensureDefaultRoomExists() {
-  let rooms = db.getAllRooms();
-  if (!rooms.length) {
-    try {
-      db.createRoom({
-        id: 'general',
-        name: 'الغرفة العامة',
-        description: 'الغرفة الرئيسية للتعارف والدردشة المباشرة للجميع',
-        icon: '💬',
-        imageUrl: '/assets/rooms/general.svg',
-        bgTheme: 'classic_light',
-        createdBy: 'system'
-      });
-      roomsListSeq += 1;
-      rooms = db.getAllRooms();
-      if (io) io.emit('rooms', buildRoomsPayload(false));
-    } catch (err) {
-      console.warn('[ensureDefaultRoomExists] failed:', err?.message || err);
-      rooms = db.getAllRooms();
-    }
-  }
-  return rooms;
-}
-
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
-  try {
-    const allRooms = ensureDefaultRoomExists();
-    const telemetry = getClientTelemetry(req);
-    const requestedRoom = String(req.query?.roomId || '').trim();
-    const initialRoomId = requestedRoom && db.getRoomById(requestedRoom)
-      ? requestedRoom
-      : (allRooms[0]?.id || 'general');
-    const freshUser = req.authUser.isGuest
-      ? req.authUser
-      : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
-    const existingEntry = onlinePresenceMap.get(freshUser.key);
-    const targetRoomId = existingEntry?.roomId && db.getRoomById(existingEntry.roomId)
-      ? existingEntry.roomId
-      : initialRoomId;
-    const isSessionRestore = String(req.query?.sessionRestore || '') === '1';
-    const entry = existingEntry
-      ? upsertOnlinePresence(freshUser, telemetry, existingEntry.roomId || '')
-      : upsertOnlinePresence(freshUser, telemetry, '');
-    let joined = movePresenceToRoom(
-      entry,
-      targetRoomId,
-      telemetry,
-      isSessionRestore
-    );
-    if (joined?.error && allRooms[0]?.id && allRooms[0].id !== targetRoomId) {
-      joined = movePresenceToRoom(entry, allRooms[0].id, telemetry, isSessionRestore);
-    }
+  const allRooms = db.getAllRooms();
+  const telemetry = getClientTelemetry(req);
+  const requestedRoom = String(req.query?.roomId || '').trim();
+  const initialRoomId = requestedRoom && db.getRoomById(requestedRoom)
+    ? requestedRoom
+    : (allRooms[0]?.id || 'general');
+  const existingEntry = onlinePresenceMap.get(req.authUser.key);
+  const targetRoomId = existingEntry?.roomId && db.getRoomById(existingEntry.roomId)
+    ? existingEntry.roomId
+    : initialRoomId;
+  const isSessionRestore = String(req.query?.sessionRestore || '') === '1';
+  const entry = existingEntry
+    ? upsertOnlinePresence(req.authUser, telemetry, existingEntry.roomId || '')
+    : upsertOnlinePresence(req.authUser, telemetry, '');
+  const joined = movePresenceToRoom(
+    entry,
+    targetRoomId,
+    telemetry,
+    isSessionRestore
+  );
 
-    const currentRoomId = joined?.room?.id || allRooms[0]?.id || initialRoomId;
-    const activeMute = db.getActiveMute(entry.key, currentRoomId);
-    const pmsForUser = db.getPrivateMessagesForUser(entry.key) || [];
-    const unreadPmCount = pmsForUser.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
+  const freshUser = req.authUser.isGuest
+    ? req.authUser
+    : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
+  const currentRoomId = joined?.room?.id || initialRoomId;
+  const activeMute = db.getActiveMute(entry.key, currentRoomId);
 
-    const viewerIsOwner = isViewerSupremeOwner(entry);
-    return res.json({
-      user: freshUser,
-      settings: db.getPublicSiteSettings(),
-      ranks: db.getAllRanks(),
-      emojis: db.getAllCustomEmojis(),
-      rooms: buildRoomsPayload(viewerIsOwner),
-      onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
-      persistentMembers: buildPersistentMembersList(viewerIsOwner),
-      presenceSeq,
-      roomsSeq: roomsListSeq,
-      roomUsersSeq: getRoomUsersSeq(currentRoomId),
-      unreadNotifCount: db.getUnreadNotificationCount(entry.key),
-      unreadPmCount,
-      news: db.getAllNews(),
-      giftsCatalog: db.getGiftsCatalog(),
-      framesCatalog: getEffectiveFramesCatalog(),
-      activeMute: activeMute ? buildSanitizedMutePayload(activeMute, currentRoomId) : null,
-      roomState: joined
-    });
-  } catch (err) {
-    console.error('GET /api/chat/bootstrap error:', err);
-    return res.status(500).json({ error: 'تعذر تحميل بيانات الدردشة حالياً، يرجى المحاولة مجدداً.' });
-  }
+  const viewerIsOwner = isViewerSupremeOwner(entry);
+  return res.json({
+    user: freshUser,
+    settings: db.getPublicSiteSettings(),
+    ranks: db.getAllRanks(),
+    emojis: db.getAllCustomEmojis(),
+    rooms: buildRoomsPayload(viewerIsOwner),
+    onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
+    persistentMembers: buildPersistentMembersList(viewerIsOwner),
+    presenceSeq,
+    roomsSeq: roomsListSeq,
+    roomUsersSeq: getRoomUsersSeq(currentRoomId),
+    unreadNotifCount: db.getUnreadNotificationCount(entry.key),
+    news: db.getAllNews(),
+    giftsCatalog: db.getGiftsCatalog(),
+    framesCatalog: getEffectiveFramesCatalog(),
+    activeMute: activeMute ? buildSanitizedMutePayload(activeMute, currentRoomId) : null,
+    roomState: joined
+  });
 });
 
 app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
@@ -11642,55 +11460,44 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
-    persistSessionsFast();
   }
   return res.json({ ok: true });
 });
 
 app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
-  try {
-    const telemetry = getClientTelemetry(req);
-    const freshUser = req.authUser.isGuest
-      ? req.authUser
-      : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
-    const hadPresence = onlinePresenceMap.has(freshUser.key);
-    const prevRoomId = hadPresence ? (onlinePresenceMap.get(freshUser.key)?.roomId || '') : '';
-    const entry = upsertOnlinePresence(freshUser, telemetry, prevRoomId);
-    if ((entry.isFrozen || guestFrozenKeys.has(entry.key)) && entry.role !== 'site_owner') {
-      return res.status(403).json({ error: 'حسابك مجمد مؤقتاً من قبل المالك ولا يمكنك التنقل بين الغرف.' });
-    }
-    const roomId = String(req.params.roomId || '').trim();
-    if (roomId === 'general' || !db.getAllRooms().length) {
-      ensureDefaultRoomExists();
-    }
-    const room = db.getRoomById(roomId);
-    if (!room) {
-      return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-    }
-
-    const isOwnerOrMod = entry.role === 'site_owner' || canDo(entry.role, 'manage_rooms');
-    if (!isOwnerOrMod) {
-      const rBan = db.isBannedFromRoom(roomId, entry.key);
-      if (rBan) {
-        return res.status(403).json({ error: `تم حظرك من دخول هذه الغرفة (${rBan.reason || 'بقرار إدارة الغرفة'}).`, roomBanned: true });
-      }
-    }
-    if (!isOwnerOrMod && (Number(room.min_rank_power) || 0) > db.getRankPower(entry.role)) {
-      return res.status(403).json({ error: `الدخول لهذه الغرفة يتطلب رتبة بقوة ${room.min_rank_power} فأعلى.` });
-    }
-    if (!isOwnerOrMod && room.room_password && room.room_password.trim()) {
-      if (String(req.body?.password || '').trim() !== room.room_password.trim()) {
-        return res.status(403).json({ error: 'كلمة مرور الغرفة غير صحيحة.', requiresPassword: true });
-      }
-    }
-    const sameRoomSilent = Boolean(req.body?.silent) || (hadPresence && entry.roomId === roomId);
-    const roomState = movePresenceToRoom(entry, roomId, telemetry, sameRoomSilent);
-    const viewerIsOwner = isViewerSupremeOwner(entry);
-    return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(viewerIsOwner), onlineUsers: buildGlobalOnlineUsers(viewerIsOwner) });
-  } catch (err) {
-    console.error('POST /api/chat/rooms/:roomId/join error:', err);
-    return res.status(500).json({ error: 'تعذر الانضمام إلى الغرفة حالياً.' });
+  const telemetry = getClientTelemetry(req);
+  const hadPresence = onlinePresenceMap.has(req.authUser.key);
+  const entry = hadPresence
+    ? resolveOnlineSessionFromRequest(req)
+    : upsertOnlinePresence(req.authUser, telemetry, '');
+  if ((entry.isFrozen || guestFrozenKeys.has(entry.key)) && entry.role !== 'site_owner') {
+    return res.status(403).json({ error: 'حسابك مجمد مؤقتاً من قبل المالك ولا يمكنك التنقل بين الغرف.' });
   }
+  const roomId = String(req.params.roomId || '').trim();
+  const room = db.getRoomById(roomId);
+  if (!room) {
+    return res.status(404).json({ error: 'الغرفة غير موجودة.' });
+  }
+
+  const isOwnerOrMod = entry.role === 'site_owner' || canDo(entry.role, 'manage_rooms');
+  if (!isOwnerOrMod) {
+    const rBan = db.isBannedFromRoom(roomId, entry.key);
+    if (rBan) {
+      return res.status(403).json({ error: `تم حظرك من دخول هذه الغرفة (${rBan.reason || 'بقرار إدارة الغرفة'}).`, roomBanned: true });
+    }
+  }
+  if (!isOwnerOrMod && (Number(room.min_rank_power) || 0) > db.getRankPower(entry.role)) {
+    return res.status(403).json({ error: `الدخول لهذه الغرفة يتطلب رتبة بقوة ${room.min_rank_power} فأعلى.` });
+  }
+  if (!isOwnerOrMod && room.room_password && room.room_password.trim()) {
+    if (String(req.body?.password || '').trim() !== room.room_password.trim()) {
+      return res.status(403).json({ error: 'كلمة مرور الغرفة غير صحيحة.', requiresPassword: true });
+    }
+  }
+  const sameRoomSilent = Boolean(req.body?.silent) || (hadPresence && entry.roomId === roomId);
+  const roomState = movePresenceToRoom(entry, roomId, telemetry, sameRoomSilent);
+  const viewerIsOwner = isViewerSupremeOwner(entry);
+  return res.json({ ok: true, ...roomState, rooms: buildRoomsPayload(viewerIsOwner), onlineUsers: buildGlobalOnlineUsers(viewerIsOwner) });
 });
 
 async function processIncomingChatMessage(entry, payload = {}) {
@@ -12455,7 +12262,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
-function handleMicSpeakingLevel(req, res) {
+app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.json({ ok: true });
@@ -12468,25 +12275,6 @@ function handleMicSpeakingLevel(req, res) {
     syncRoomMicsToFirestore(roomId);
   }
   return res.json({ ok: true });
-}
-
-app.post('/api/chat/mics/speaking', requireAuth, handleMicSpeakingLevel);
-app.post('/api/chat/mics/speaking-level', requireAuth, handleMicSpeakingLevel);
-
-app.post('/api/chat/webrtc/signal/ack', requireAuth, (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.slice(0, 50) : [];
-  let acked = 0;
-  for (const rawId of ids) {
-    const cleanId = String(rawId || '').trim().slice(0, 128);
-    if (!cleanId) continue;
-    try {
-      db.deleteWebRtcSignalDoc(cleanId);
-      acked += 1;
-    } catch {
-      // ignore
-    }
-  }
-  return res.json({ ok: true, acked });
 });
 
 app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
@@ -13447,6 +13235,7 @@ io = new SocketIOServer(server, {
 
 io.use(async (socket, next) => {
   try {
+    if (!dbReady) await waitForDbReady();
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
@@ -13519,12 +13308,11 @@ io.on('connection', (socket) => {
   }
   userSocketsMap.get(userKey).add(socket);
 
-  const allSocketRooms = ensureDefaultRoomExists();
   const requestedRoom = String(socket.handshake?.auth?.roomId || '').trim();
   const existingEntry = onlinePresenceMap.get(userKey);
   const targetRoomId = requestedRoom && db.getRoomById(requestedRoom)
     ? requestedRoom
-    : (existingEntry?.roomId && db.getRoomById(existingEntry.roomId) ? existingEntry.roomId : (allSocketRooms[0]?.id || 'general'));
+    : (existingEntry?.roomId && db.getRoomById(existingEntry.roomId) ? existingEntry.roomId : (db.getAllRooms()[0]?.id || 'general'));
   const entry = existingEntry
     ? upsertOnlinePresence(authUser, socket.clientTelemetry || {}, existingEntry.roomId || targetRoomId)
     : upsertOnlinePresence(authUser, socket.clientTelemetry || {}, '');
@@ -13550,8 +13338,7 @@ io.on('connection', (socket) => {
 
   socket.on('join_room', async (payload = {}, ack) => {
     try {
-      const availRooms = ensureDefaultRoomExists();
-      const roomId = String(payload.roomId || '').trim() || availRooms[0]?.id || 'general';
+      const roomId = String(payload.roomId || '').trim() || db.getAllRooms()[0]?.id || 'general';
       const rm = db.getRoomById(roomId);
       if (!rm) {
         if (typeof ack === 'function') ack({ error: 'الغرفة غير موجودة.' });
@@ -13879,7 +13666,6 @@ function start() {
     })
     .then(() => {
       dbReady = true;
-      ensureDefaultRoomExists();
       const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
       if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
         rebuildCachedIconVersionOutputs(bootIconVer);
