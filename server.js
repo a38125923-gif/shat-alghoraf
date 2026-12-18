@@ -2492,6 +2492,131 @@ function isStaffPmExempt(entry) {
   );
 }
 
+const MULTI_ACCOUNT_ALERT_MAX = 100;
+const MULTI_ACCOUNT_ALERT_TTL_MS = 30 * 60 * 1000;
+const multiAccountAlertCache = new Map();
+
+function pruneMultiAccountAlertCache(now = Date.now()) {
+  for (const [k, ts] of multiAccountAlertCache.entries()) {
+    if (!ts || now - Number(ts) > MULTI_ACCOUNT_ALERT_TTL_MS) {
+      multiAccountAlertCache.delete(k);
+    }
+  }
+  while (multiAccountAlertCache.size > MULTI_ACCOUNT_ALERT_MAX) {
+    const oldestKey = multiAccountAlertCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    multiAccountAlertCache.delete(oldestKey);
+  }
+}
+
+function normalizeMultiAccountIp(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (!ip) return '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === 'unknown' || ip === 'null' || ip === 'undefined') return '';
+  return ip;
+}
+
+function normalizeMultiAccountToken(rawVal) {
+  const v = String(rawVal || '').trim();
+  if (v.length < 6) return '';
+  const low = v.toLowerCase();
+  if (low === 'unknown' || low === 'null' || low === 'undefined') return '';
+  return v;
+}
+
+function checkAndNotifyOwnerMultiAccount(entry) {
+  if (!entry || !entry.key || entry.isVirtual) return;
+  const entryDevice = normalizeMultiAccountToken(entry.deviceId);
+  const entryFp = normalizeMultiAccountToken(entry.fingerprint);
+  const entryIp = normalizeMultiAccountIp(entry.ipAddress);
+  if (!entryDevice && !entryFp && !entryIp) return;
+
+  const newName = String(entry.name || '').trim();
+  const newNameNorm = newName.toLowerCase();
+  if (!newNameNorm) return;
+
+  const now = Date.now();
+  const matches = [];
+  for (const other of onlinePresenceMap.values()) {
+    if (!other || !other.key || other.isVirtual || other.key === entry.key) continue;
+    const sockSet = userSocketsMap.get(other.key);
+    const hasLiveSocket = Boolean(sockSet && sockSet.size > 0);
+    const otherSeen = Math.max(Number(other.lastHeartbeat || 0), Number(other.lastSeenMs || 0));
+    const isActiveOnline = hasLiveSocket || (otherSeen > 0 && now - otherSeen <= PRESENCE_GRACE_MS);
+    if (!isActiveOnline) continue;
+
+    const prevName = String(other.name || '').trim();
+    const prevNameNorm = prevName.toLowerCase();
+    if (!prevNameNorm || prevNameNorm === newNameNorm) continue;
+
+    const otherDevice = normalizeMultiAccountToken(other.deviceId);
+    const otherFp = normalizeMultiAccountToken(other.fingerprint);
+    const otherIp = normalizeMultiAccountIp(other.ipAddress);
+    const matchedDevice = Boolean(entryDevice && otherDevice && entryDevice === otherDevice);
+    const matchedFp = Boolean(entryFp && otherFp && entryFp === otherFp);
+    const matchedIp = Boolean(entryIp && otherIp && entryIp === otherIp);
+    if (!matchedDevice && !matchedFp && !matchedIp) continue;
+
+    const identitySignal = matchedDevice
+      ? `dev:${entryDevice}`
+      : matchedFp
+        ? `fp:${entryFp}`
+        : `ip:${entryIp}`;
+    const priority = matchedDevice ? 3 : matchedFp ? 2 : 1;
+    const pairKey = `${identitySignal}::${[String(entry.key), String(other.key)].sort().join('|')}`;
+    matches.push({
+      other,
+      prevName,
+      pairKey,
+      priority,
+      joinedAt: Number(other.staffTrackedAtMs || other.lastSeenMs || other.lastHeartbeat || now)
+    });
+  }
+
+  if (!matches.length) return;
+  pruneMultiAccountAlertCache(now);
+
+  for (const m of matches) {
+    if (multiAccountAlertCache.has(m.pairKey)) {
+      multiAccountAlertCache.delete(m.pairKey);
+      multiAccountAlertCache.set(m.pairKey, now);
+      return;
+    }
+  }
+
+  matches.sort((a, b) => (b.priority - a.priority) || (a.joinedAt - b.joinedAt));
+  const best = matches[0];
+
+  for (const m of matches) {
+    while (multiAccountAlertCache.size >= MULTI_ACCOUNT_ALERT_MAX) {
+      const oldestKey = multiAccountAlertCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      multiAccountAlertCache.delete(oldestKey);
+    }
+    multiAccountAlertCache.set(m.pairKey, now);
+  }
+
+  const title = '⚠️ تنبيه أمني: دخول متعدد من نفس الجهاز';
+  const body = `⚠️ تنبيه أمني: الحساب ${newName} دخل من نفس جهاز العضو ${best.prevName}`;
+  const ownerUsers = db
+    .getAllRegisteredUsers()
+    .filter((u) => u && (u.role === 'site_owner' || db.isSupremeOwnerEmail(u.email)));
+  for (const owner of ownerUsers) {
+    const ownerKey = `user:${owner.id}`;
+    const notif = db.addNotification({
+      targetKey: ownerKey,
+      title,
+      body,
+      category: 'security_multi_account'
+    });
+    emitNotificationToUser(null, ownerKey, notif);
+  }
+  if (ownerUsers.length) {
+    db.flushWrites().catch(() => {});
+  }
+}
+
 function upsertOnlinePresence(authUser, telemetry = {}, roomId = null, extra = {}) {
   if (!authUser || !authUser.key) return null;
   const existing = onlinePresenceMap.get(authUser.key) || {};
@@ -2520,6 +2645,11 @@ function upsertOnlinePresence(authUser, telemetry = {}, roomId = null, extra = {
     ...extra
   };
   onlinePresenceMap.set(authUser.key, entry);
+  try {
+    checkAndNotifyOwnerMultiAccount(entry);
+  } catch {
+    // ignore multi-account check errors so entry never slows down
+  }
   db.syncOnlinePresenceDoc(buildPublicPresenceDoc(entry));
   if (!entry.isGuest && entry.userId) {
     const row = db.findUserById(entry.userId);
@@ -5005,15 +5135,23 @@ app.delete('/api/news/:id', requireRegistered, async (req, res) => {
 // ==========================================
 app.get('/api/social/state', requireAuth, (req, res) => {
   const key = req.authUser.key;
+  const isOwnerViewer = isOwnerEntryOrEmail(req.authUser);
   const pms = db.getPrivateMessagesForUser(key);
   const unreadPmCount = pms.filter((m) => m.to_key === key && Number(m.is_read) === 0).length;
+  const rawNotifs = db.getNotificationsForUser(key) || [];
+  const notifications = isOwnerViewer
+    ? rawNotifs
+    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account');
+  const unreadNotifCount = isOwnerViewer
+    ? db.getUnreadNotificationCount(key)
+    : notifications.filter((n) => Number(n.is_read) === 0 && n.category !== 'news').length;
   return res.json({
     friends: db.getFriendsForUser(key),
     privateMessages: pms,
     unreadPmCount,
     wallPosts: db.getWallPosts(),
-    notifications: db.getNotificationsForUser(key),
-    unreadNotifCount: db.getUnreadNotificationCount(key),
+    notifications,
+    unreadNotifCount,
     myGifts: db.getGiftsForUser(key),
     reports:
       req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'access_panel') ? db.getReports() : []
@@ -10756,6 +10894,11 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
   if (telemetry.ip) entry.ipAddress = telemetry.ip;
   if (telemetry.deviceId) entry.deviceId = telemetry.deviceId;
   if (telemetry.fingerprint) entry.fingerprint = telemetry.fingerprint;
+  try {
+    checkAndNotifyOwnerMultiAccount(entry);
+  } catch {
+    // ignore
+  }
   db.syncOnlinePresenceDoc(buildPublicPresenceDoc(entry));
 
   const sockSet = userSocketsMap.get(entry.key);
@@ -10920,6 +11063,7 @@ function startPresenceSweeper() {
       for (const [k, v] of welcomeBotLastRoomWelcome.entries()) {
         if (!v || now - Number(v.at || 0) > 3600000) welcomeBotLastRoomWelcome.delete(k);
       }
+      pruneMultiAccountAlertCache(now);
     } catch (err) {
       console.error('[PresenceSweeper Error]', err?.message || err);
     }

@@ -4395,6 +4395,8 @@
 
   function deliverRealtimeNotificationToUi(notif, opts = {}) {
     if (!notif || notif.category === 'news') return false;
+    const isMultiAccountSecAlert = notif.category === 'security_multi_account';
+    if (isMultiAccountSecAlert && !isExclusiveOwnerObj(state.user)) return false;
     const idStr = notif.id != null ? String(notif.id) : '';
     const tsMs = parseAlertTimestampMs(notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
     const alertDedupeId = idStr
@@ -4410,7 +4412,7 @@
       return false;
     }
     if (idStr) seenClientNotifIds.add(idStr);
-    playNotificationChime('notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
+    playNotificationChime(isMultiAccountSecAlert ? 'admin_notice' : 'notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
     const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
     if (!idStr || !cur.some((n) => String(n?.id || '') === idStr)) {
       state.social.notifications = [notif, ...cur].slice(0, 50);
@@ -4420,8 +4422,8 @@
       updateNotificationBadge(lastSeenNotifCount);
     }
     if (opts.showToastAlert !== false) {
-      if (notif.body) showToast(notif.body);
-      else if (notif.title) showToast(notif.title);
+      if (notif.body) showToast(notif.body, isMultiAccountSecAlert);
+      else if (notif.title) showToast(notif.title, isMultiAccountSecAlert);
     }
     const socialModalEl = $('socialModal');
     if (socialModalEl && !socialModalEl.classList.contains('hidden') && socialModalEl.dataset.mode === 'notifications') {
@@ -4460,6 +4462,7 @@
             const nid = String(data.id ?? d.id ?? '');
             if (nid) seenClientNotifIds.add(nid);
             if (data.category !== 'news' && data.category !== 'pm') {
+              if (data.category === 'security_multi_account' && !isExclusiveOwnerObj(state.user)) return;
               bootList.push({ id: Number(nid) || nid, ...data });
             }
           });
@@ -4479,6 +4482,7 @@
           if (ch.type !== 'added') continue;
           const data = ch.doc.data() || {};
           if (data.category === 'news' || data.category === 'pm') continue;
+          if (data.category === 'security_multi_account' && !isExclusiveOwnerObj(state.user)) continue;
           const nid = data.id != null ? data.id : (Number(ch.doc.id) || ch.doc.id);
           const nidStr = String(nid);
           const tsMs = parseAlertTimestampMs(data.created_at_ms ?? data.createdAt ?? data.at ?? data.ts ?? data.created_at);
@@ -15729,15 +15733,25 @@
   function renderNotificationsModalList() {
     const bodyEl = $('socialModalBody');
     if (!bodyEl) return;
-    const list = (state.social.notifications || []).filter((n) => n && n.category !== 'news');
+    const isOwnerViewer = isExclusiveOwnerObj(state.user);
+    const list = (state.social.notifications || []).filter(
+      (n) => n && n.category !== 'news' && (isOwnerViewer || n.category !== 'security_multi_account')
+    );
     bodyEl.innerHTML = list.length
-      ? list.map((n) => `
-          <div class="admin-list-card" style="flex-direction:column;align-items:flex-start;">
-            <strong>${escapeHtml(n.title)}</strong>
+      ? list.map((n) => {
+          const isSecMulti = n.category === 'security_multi_account';
+          const cardStyle = isSecMulti
+            ? 'flex-direction:column;align-items:flex-start;border:1px solid rgba(239,68,68,0.52);border-right:4px solid #ef4444;background:rgba(239,68,68,0.12);gap:4px;'
+            : 'flex-direction:column;align-items:flex-start;';
+          const titleStyle = isSecMulti ? 'style="color:#fca5a5;"' : '';
+          return `
+          <div class="admin-list-card" style="${cardStyle}">
+            <strong ${titleStyle}>${escapeHtml(n.title)}</strong>
             <div>${escapeHtml(n.body)}</div>
             <span class="muted">${new Date(n.created_at).toLocaleString('ar-EG')}</span>
           </div>
-        `).join('')
+        `;
+        }).join('')
       : '<div class="muted">لا توجد إشعارات جديدة.</div>';
   }
 
