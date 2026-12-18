@@ -5995,7 +5995,12 @@
           </div>
 
           <div class="owner-suite-section" style="margin-top:12px;">
-            <h4><i class="fa-solid fa-clipboard-list" style="color:#F59E0B;"></i> السجل الرقابي والتنبيهات (${logs.length} إجراء • ${pmAlerts.length} رادار روابط)</h4>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <h4 style="margin:0;"><i class="fa-solid fa-clipboard-list" style="color:#F59E0B;"></i> السجل الرقابي والتنبيهات (<span id="auditLogsCountBadge">${logs.length}</span> إجراء • ${pmAlerts.length} رادار روابط)</h4>
+              <button type="button" id="auditClearAllLogsBtn" class="btn-danger btn-xs" ${logs.length ? '' : 'disabled'} title="حذف جميع سجلات الإجراءات الإدارية">
+                <i class="fa-solid fa-trash-can"></i> حذف جميع السجلات
+              </button>
+            </div>
             <div class="inline-row" style="flex-wrap:wrap;margin-bottom:8px;">
               <input type="text" id="auditSearchInput" placeholder="تصفية السجل (اسم، إجراء، هدف)..." style="flex:1;min-width:180px;" />
               <select id="auditTypeFilter">
@@ -6009,6 +6014,15 @@
         `}
       `;
       if (!isOwner) return;
+      let currentLogs = [...logs];
+      const syncCachedLogs = () => {
+        if (suite && typeof suite === 'object') suite.adminLogs = [...currentLogs];
+        if (ov && typeof ov === 'object') ov.adminLogs = [...currentLogs];
+        const countEl = $('auditLogsCountBadge');
+        if (countEl) countEl.textContent = String(currentLogs.length);
+        const clearBtn = $('auditClearAllLogsBtn');
+        if (clearBtn) clearBtn.disabled = currentLogs.length === 0;
+      };
       const renderFiltered = () => {
         const q = ($('auditSearchInput')?.value || '').trim().toLowerCase();
         const kind = $('auditTypeFilter')?.value || 'all';
@@ -6016,7 +6030,9 @@
         if (!box) return;
         const items = [];
         if (kind !== 'pm') {
-          logs.forEach((lg) => items.push({
+          currentLogs.forEach((lg) => items.push({
+            kind: 'log',
+            logId: lg.id,
             ts: lg.created_at || '',
             title: `${lg.action} — بواسطة ${lg.actor_name}`,
             sub: `${lg.target_name || lg.target_key || ''}${lg.details ? ` • ${lg.details}` : ''}`
@@ -6024,6 +6040,8 @@
         }
         if (kind !== 'logs') {
           pmAlerts.forEach((al) => items.push({
+            kind: 'pm',
+            logId: null,
             ts: al.created_at || '',
             title: `🔗 رادار الخاص: ${al.fromName} ← ${al.toName}`,
             sub: al.content || ''
@@ -6033,12 +6051,58 @@
         box.innerHTML = filtered.slice(0, 80).map((it) => `
           <div class="admin-list-card">
             <div style="min-width:0;flex:1;"><strong>${escapeHtml(it.title)}</strong><div class="muted">${escapeHtml(it.sub)}</div></div>
-            <span class="muted" style="font-size:10.5px;">${it.ts ? new Date(it.ts).toLocaleTimeString('ar-EG') : ''}</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="muted" style="font-size:10.5px;">${it.ts ? new Date(it.ts).toLocaleTimeString('ar-EG') : ''}</span>
+              ${it.kind === 'log' && it.logId !== null && it.logId !== undefined
+                ? `<button type="button" class="btn-danger btn-xs audit-del-log-btn" data-log-id="${escapeHtml(String(it.logId))}" title="حذف هذا السجل" style="padding:2px 8px;min-height:24px;font-size:11px;"><i class="fa-solid fa-trash-can"></i> حذف</button>`
+                : ''}
+            </div>
           </div>
         `).join('') || '<div class="muted">لا توجد سجلات مطابقة.</div>';
+
+        box.querySelectorAll('.audit-del-log-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const lid = String(btn.dataset.logId || '').trim();
+            if (!lid || btn.disabled) return;
+            btn.disabled = true;
+            try {
+              const res = await api(`/api/admin/logs/${encodeURIComponent(lid)}`, { method: 'DELETE' });
+              if (Array.isArray(res?.logs)) {
+                currentLogs = res.logs;
+              } else {
+                currentLogs = currentLogs.filter((x) => String(x?.id) !== lid);
+              }
+              syncCachedLogs();
+              renderFiltered();
+              showToast('تم حذف السجل الإداري بنجاح.');
+            } catch (err) {
+              btn.disabled = false;
+              showToast(err.message, true);
+            }
+          });
+        });
       };
+
+      $('auditClearAllLogsBtn')?.addEventListener('click', async () => {
+        const btn = $('auditClearAllLogsBtn');
+        if (!btn || btn.disabled || currentLogs.length === 0) return;
+        if (!confirm(`هل أنت متأكد من حذف جميع السجلات الإدارية (${currentLogs.length} سجل) نهائياً من قاعدة البيانات؟`)) return;
+        btn.disabled = true;
+        try {
+          await api('/api/admin/logs', { method: 'DELETE' });
+          currentLogs = [];
+          syncCachedLogs();
+          renderFiltered();
+          showToast('تم حذف جميع السجلات الإدارية بنجاح.');
+        } catch (err) {
+          syncCachedLogs();
+          showToast(err.message, true);
+        }
+      });
+
       $('auditSearchInput')?.addEventListener('input', renderFiltered);
       $('auditTypeFilter')?.addEventListener('change', renderFiltered);
+      syncCachedLogs();
       renderFiltered();
     }
 

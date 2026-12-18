@@ -5561,13 +5561,152 @@ function buildAdminOverviewPayload(reqUser, requestedSection = '') {
     giftsCatalog: isOwner && want('store_gifts') ? db.getGiftsCatalog() : [],
     customFrames: isOwner && want('store_gifts') ? db.getAllCustomFrames() : [],
     framesCatalog: isOwner && (!section || ['ranks_matrix', 'store_gifts'].includes(section)) ? getEffectiveFramesCatalog() : [],
-    adminLogs: isOwner && want('audit_log') ? db.getAdminLogs(100) : [],
+    adminLogs: isOwner && want('audit_log') ? getVisibleAdminLogs(100) : [],
     pmLinkAlerts: isOwner && want('audit_log') ? db.getPmLinkAlerts(60) : [],
     violationLogs: isOwner && want('audit_log') ? db.getViolationLogs(120) : [],
     roomBans: (isOwner || canRooms || canBan) && want('bans_mutes') ? db.getRoomBans() : [],
     adUnits: (isOwner || canAds) && want('ads_manager') && Array.isArray(fullSettings.ad_units) ? fullSettings.ad_units : [],
     botConfig
   };
+}
+
+const deletedAdminLogIds = new Set();
+let deletedAdminLogsUpToId = 0;
+
+function getVisibleAdminLogs(limit = 100) {
+  const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
+  const raw = db.getAdminLogs(Math.max(safeLimit + deletedAdminLogIds.size + 50, 300));
+  return raw
+    .filter((lg) => {
+      const lid = Number(lg?.id);
+      if (!lid || Number.isNaN(lid)) return false;
+      if (deletedAdminLogsUpToId > 0 && lid <= deletedAdminLogsUpToId) return false;
+      if (deletedAdminLogIds.has(lid)) return false;
+      return true;
+    })
+    .slice(0, safeLimit);
+}
+
+async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } = {}) {
+  const health = typeof db.getFirestoreHealth === 'function' ? db.getFirestoreHealth() : { mode: 'client' };
+  const mode = String(health?.mode || 'client');
+  const idSet = new Set(
+    (Array.isArray(logIds) ? logIds : [])
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0)
+  );
+  let deletedCount = 0;
+
+  if (mode === 'admin') {
+    const adminApp = require('firebase-admin/app');
+    const adminFs = require('firebase-admin/firestore');
+    if (adminApp.getApps().length > 0) {
+      const fsDb = adminFs.getFirestore(adminApp.getApps()[0], db.FIRESTORE_DATABASE_ID);
+      const docIdsToDelete = new Set([...idSet].map((id) => `log_${id}`));
+      if (clearAll) {
+        const snap = await fsDb.collection('reports').get();
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() || {};
+          if (String(docSnap.id).startsWith('log_') || d.log_type === 'admin_log') {
+            docIdsToDelete.add(String(docSnap.id));
+            const lid = Number(d.id || String(docSnap.id).replace('log_', ''));
+            if (Number.isFinite(lid) && lid > 0) idSet.add(lid);
+          }
+        });
+      }
+      const list = [...docIdsToDelete];
+      for (let i = 0; i < list.length; i += 400) {
+        const chunk = list.slice(i, i + 400);
+        const batch = fsDb.batch();
+        for (const docId of chunk) {
+          batch.delete(fsDb.collection('reports').doc(docId));
+        }
+        await batch.commit();
+        deletedCount += chunk.length;
+      }
+    }
+  } else if (mode === 'client') {
+    const { getApps } = require('firebase/app');
+    const {
+      getFirestore,
+      collection,
+      doc,
+      getDocs,
+      deleteDoc,
+      writeBatch
+    } = require('firebase/firestore');
+    if (getApps().length > 0) {
+      const fsDb = getFirestore(getApps()[0], db.FIRESTORE_DATABASE_ID);
+      const docIdsToDelete = new Set([...idSet].map((id) => `log_${id}`));
+      if (clearAll) {
+        const snap = await getDocs(collection(fsDb, 'reports'));
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() || {};
+          if (String(docSnap.id).startsWith('log_') || d.log_type === 'admin_log') {
+            docIdsToDelete.add(String(docSnap.id));
+            const lid = Number(d.id || String(docSnap.id).replace('log_', ''));
+            if (Number.isFinite(lid) && lid > 0) idSet.add(lid);
+          }
+        });
+      }
+      const list = [...docIdsToDelete];
+      if (list.length === 1) {
+        await deleteDoc(doc(fsDb, 'reports', list[0]));
+        deletedCount = 1;
+      } else {
+        for (let i = 0; i < list.length; i += 400) {
+          const chunk = list.slice(i, i + 400);
+          const batch = writeBatch(fsDb);
+          for (const docId of chunk) {
+            batch.delete(doc(fsDb, 'reports', docId));
+          }
+          await batch.commit();
+          deletedCount += chunk.length;
+        }
+      }
+    }
+  } else if (mode === 'sqlite') {
+    try {
+      const { DatabaseSync } = require('node:sqlite');
+      const sqlitePath = path.join(__dirname, 'data', 'chat.db');
+      if (fs.existsSync(sqlitePath)) {
+        const localDb = new DatabaseSync(sqlitePath);
+        try {
+          if (clearAll) {
+            const stmt = localDb.prepare("DELETE FROM kv_docs WHERE col = 'reports' AND doc_id LIKE 'log_%'");
+            const info = stmt.run();
+            deletedCount = Number(info?.changes || 0);
+          } else {
+            const stmt = localDb.prepare("DELETE FROM kv_docs WHERE col = 'reports' AND doc_id = ?");
+            for (const id of idSet) {
+              const info = stmt.run(`log_${id}`);
+              deletedCount += Number(info?.changes || 0);
+            }
+          }
+        } finally {
+          localDb.close();
+        }
+      }
+    } catch (sqlErr) {
+      console.warn('[AdminLogs SQLite Delete Warn]', sqlErr?.message || sqlErr);
+    }
+  }
+
+  for (const id of idSet) {
+    deletedAdminLogIds.add(id);
+  }
+  if (clearAll) {
+    let maxId = deletedAdminLogsUpToId;
+    for (const id of idSet) {
+      if (id > maxId) maxId = id;
+    }
+    for (const lg of db.getAdminLogs(10000)) {
+      const lid = Number(lg?.id);
+      if (Number.isFinite(lid) && lid > maxId) maxId = lid;
+    }
+    deletedAdminLogsUpToId = maxId;
+  }
+  return { deletedCount: Math.max(deletedCount, idSet.size), deletedIds: [...idSet] };
 }
 
 app.get('/api/admin/overview', requirePanelAccess, (req, res) => {
@@ -5582,7 +5721,34 @@ app.get('/api/admin/bootstrap', requirePanelAccess, (req, res) => {
 
 app.get('/api/admin/logs', requireOwner, (req, res) => {
   const limit = Math.max(10, Math.min(300, Number(req.query?.limit) || 120));
-  return res.json({ logs: db.getAdminLogs(limit) });
+  return res.json({ logs: getVisibleAdminLogs(limit) });
+});
+
+app.delete('/api/admin/logs/:id', requireOwner, async (req, res) => {
+  try {
+    const logId = Number(req.params.id);
+    if (!Number.isFinite(logId) || logId <= 0) {
+      return res.status(400).json({ error: 'معرّف السجل غير صالح.' });
+    }
+    await deleteAdminLogDocsFromFirebase([logId], { clearAll: false });
+    emitAdminSyncEvent('admin_logs_updated', { deletedId: logId });
+    return res.json({ ok: true, deletedId: logId, logs: getVisibleAdminLogs(100) });
+  } catch (err) {
+    console.error('[Delete Admin Log Error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر حذف السجل الإداري حالياً.' });
+  }
+});
+
+app.delete('/api/admin/logs', requireOwner, async (_req, res) => {
+  try {
+    const existingIds = db.getAdminLogs(10000).map((lg) => Number(lg?.id)).filter((n) => Number.isFinite(n) && n > 0);
+    const result = await deleteAdminLogDocsFromFirebase(existingIds, { clearAll: true });
+    emitAdminSyncEvent('admin_logs_updated', { clearedAll: true });
+    return res.json({ ok: true, clearedCount: result.deletedCount, logs: [] });
+  } catch (err) {
+    console.error('[Clear All Admin Logs Error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر حذف جميع السجلات الإدارية حالياً.' });
+  }
 });
 
 app.put('/api/admin/gifts', requireOwner, async (req, res) => {
@@ -9125,7 +9291,7 @@ app.get('/api/owner/suite', requireOwner, (req, res) => {
   }
 
   if (want('audit_log')) {
-    out.adminLogs = db.getAdminLogs(100);
+    out.adminLogs = getVisibleAdminLogs(100);
     out.pmLinkAlerts = db.getPmLinkAlerts(60);
     out.violationLogs = db.getViolationLogs(120);
   }
