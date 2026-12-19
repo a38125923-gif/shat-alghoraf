@@ -939,9 +939,77 @@ app.get('/api/version', (_req, res) => {
 
 let dbReady = false;
 let dbInitPromise = null;
+let dbInitInFlight = false;
+let dbInitRetryTimer = null;
+let dbInitAttempt = 0;
+let dbEventHooksRef = null;
+let backgroundLoopsStarted = false;
 
-async function waitForDbReady(maxWaitMs = 8000) {
+function scheduleDbInitRetry() {
+  if (dbReady || dbInitRetryTimer || !dbEventHooksRef) return;
+  const delays = [3000, 5000, 8000, 10000, 15000];
+  const delayMs = delays[Math.min(dbInitAttempt, delays.length - 1)];
+  dbInitAttempt += 1;
+  dbInitRetryTimer = setTimeout(() => {
+    dbInitRetryTimer = null;
+    startDbInitialization();
+  }, delayMs);
+  if (typeof dbInitRetryTimer.unref === 'function') dbInitRetryTimer.unref();
+}
+
+function startDbInitialization() {
+  if (dbReady || dbInitInFlight || !dbEventHooksRef) return dbInitPromise;
+  dbInitInFlight = true;
+  dbInitPromise = db
+    .init(dbEventHooksRef)
+    .then(() => {
+      dbReady = true;
+      dbInitAttempt = 0;
+      if (dbInitRetryTimer) {
+        clearTimeout(dbInitRetryTimer);
+        dbInitRetryTimer = null;
+      }
+      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
+      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
+        rebuildCachedIconVersionOutputs(bootIconVer);
+      }
+      if (!backgroundLoopsStarted) {
+        backgroundLoopsStarted = true;
+        restoreQuizBotOnStartup();
+        startVirtualMembersLoop();
+        startMuteExpiryMonitor();
+        startPresenceSweeper();
+        startScheduledMessagesLoop();
+
+        const startupPruneTimer = setTimeout(() => {
+          const rooms = db.getAllRooms();
+          rooms.forEach((rm, idx) => {
+            if (!rm?.id) return;
+            const t = setTimeout(() => {
+              pruneRoomMessagesQuietly(rm.id);
+            }, idx * 2500);
+            if (typeof t.unref === 'function') t.unref();
+          });
+        }, 45000);
+        if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+      }
+    })
+    .catch((err) => {
+      dbReady = false;
+      console.error('Background Firebase initialization error (will retry):', err?.message || err);
+      scheduleDbInitRetry();
+    })
+    .finally(() => {
+      dbInitInFlight = false;
+    });
+  return dbInitPromise;
+}
+
+async function waitForDbReady(maxWaitMs = 15000) {
   if (dbReady) return true;
+  if (!dbInitInFlight && dbEventHooksRef) {
+    startDbInitialization();
+  }
   if (!dbInitPromise) return false;
   try {
     await Promise.race([
@@ -957,12 +1025,28 @@ async function waitForDbReady(maxWaitMs = 8000) {
   return dbReady;
 }
 
+function sendDbLoadingResponse(res) {
+  setNoCacheHeaders(res);
+  return res.status(503).json({
+    error: 'جاري تحميل بيانات الشات من قاعدة البيانات، يرجى المحاولة بعد لحظات...',
+    dbLoading: true
+  });
+}
+
 app.use('/api', (req, res, next) => {
   if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
     return next();
   }
-  const waitMs = req.path === '/settings/public' || req.path === '/ban-status' ? 1500 : 8000;
-  return waitForDbReady(waitMs).then(() => next()).catch(() => next());
+  const isLightweight = req.path === '/settings/public' || req.path === '/ban-status';
+  const waitMs = isLightweight ? 2000 : 12000;
+  return waitForDbReady(waitMs)
+    .then((ready) => {
+      if (!ready && !isLightweight) {
+        return sendDbLoadingResponse(res);
+      }
+      return next();
+    })
+    .catch(() => (isLightweight ? next() : sendDbLoadingResponse(res)));
 });
 
 function getClientIp(reqOrSocket) {
@@ -1068,7 +1152,7 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
       userAgent: telemetry.userAgent || '',
       ttlMs: SESSION_TTL_MS
     });
-    return signToken({ sid, key: guestKey, name: guestName || 'زائر', isGuest: true });
+    return signToken({ sid, key: guestKey, name: guestName || 'زائر', role: 'guest', isGuest: true });
   }
   const uid = Number(user?.userId || user?.id);
   const email = String(user?.email || '').trim().toLowerCase();
@@ -1086,7 +1170,7 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  return signToken({ sid, userId: uid, email, isGuest: false });
+  return signToken({ sid, userId: uid, email, role: user?.role || 'member', isGuest: false });
 }
 
 function extractSessionIdFromToken(token) {
@@ -3573,6 +3657,7 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     return res.json({
       token,
       sessionId: extractSessionIdFromToken(token),
@@ -3697,6 +3782,7 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
+      await db.flushWrites({ waitJson: false, maxWaitMs: 700 });
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -10218,7 +10304,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
-app.post('/api/owner/action', requireOwner, async (req, res) => {
+async function handleOwnerActionRequest(req, res) {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
@@ -10759,7 +10845,10 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   }
 
   return res.status(400).json({ error: 'إجراء غير معروف.' });
-});
+}
+
+app.post('/api/owner/action', requireOwner, handleOwnerActionRequest);
+app.post('/api/owner/command', requireOwner, handleOwnerActionRequest);
 
 app.get('/api/owner/backup', requireOwner, async (_req, res) => {
   try {
@@ -11369,6 +11458,8 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const activeMute = db.getActiveMute(entry.key, currentRoomId);
 
   const viewerIsOwner = isViewerSupremeOwner(entry);
+  const pms = db.getPrivateMessagesForUser(entry.key) || [];
+  const unreadPmCount = pms.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
   return res.json({
     user: freshUser,
     settings: db.getPublicSiteSettings(),
@@ -11380,6 +11471,7 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     presenceSeq,
     roomsSeq: roomsListSeq,
     roomUsersSeq: getRoomUsersSeq(currentRoomId),
+    unreadPmCount,
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
     giftsCatalog: db.getGiftsCatalog(),
@@ -11460,6 +11552,7 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
+    await db.flushWrites({ waitJson: false, maxWaitMs: 700 });
   }
   return res.json({ ok: true });
 });
@@ -12262,7 +12355,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
-app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
+function handleMicSpeakingRequest(req, res) {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.json({ ok: true });
@@ -12275,7 +12368,10 @@ app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
     syncRoomMicsToFirestore(roomId);
   }
   return res.json({ ok: true });
-});
+}
+
+app.post('/api/chat/mics/speaking', requireAuth, handleMicSpeakingRequest);
+app.post('/api/chat/mics/speaking-level', requireAuth, handleMicSpeakingRequest);
 
 app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
@@ -12305,6 +12401,15 @@ app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
     db.deleteWebRtcSignalDoc(signalId);
   }, 45000);
   return res.json({ ok: true, id: signalId });
+});
+
+app.post('/api/chat/webrtc/signal/ack', requireAuth, (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  for (const rawId of ids.slice(0, 50)) {
+    const cleanId = String(rawId || '').trim();
+    if (cleanId) db.deleteWebRtcSignalDoc(cleanId);
+  }
+  return res.json({ ok: true });
 });
 
 app.post('/api/chat/youtube', requireAuth, async (req, res) => {
@@ -13235,7 +13340,10 @@ io = new SocketIOServer(server, {
 
 io.use(async (socket, next) => {
   try {
-    if (!dbReady) await waitForDbReady();
+    if (!dbReady) {
+      const ready = await waitForDbReady(12000);
+      if (!ready) return next(new Error('DB_LOADING'));
+    }
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
@@ -13592,110 +13700,78 @@ function start() {
     scheduleQuizBotStartupRestore();
   });
 
-  dbInitPromise = db
-    .init({
-      onMessageAdded(msg) {
-        if (!io || !msg || !msg.room_id) return;
-        if (msg.is_ghost_only) {
-          emitToUserKey(msg.sender_key, 'new_message', msg);
-        } else {
-          io.to(msg.room_id).emit('new_message', msg);
-        }
-        scheduleQuietRoomPruneCheck(msg.room_id);
-      },
-      onMessageUpdated(msg) {
-        if (!io || !msg || !msg.room_id) return;
-        io.to(msg.room_id).emit('message_updated', msg);
-      },
-      onMessageDeleted(msgId, roomId) {
-        if (!io || !roomId) return;
-        io.to(roomId).emit('message_deleted', { id: msgId, roomId });
-      },
-      onRoomCleared(roomId) {
-        if (!io || !roomId) return;
-        io.to(roomId).emit('room_cleared', { roomId });
-      },
-      onRoomClearedAll() {
-        if (!io) return;
-        for (const r of db.getAllRooms()) {
-          io.to(r.id).emit('room_cleared', { roomId: r.id });
-        }
-      },
-      onPrivateMessage(pm) {
-        if (!io || !pm) return;
-        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
-        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
-      },
-      onNotification(notif) {
-        if (!io || !notif) return;
-        if (notif.target_key === '*') {
-          io.emit('notification', notif);
-        } else if (notif.target_key) {
-          emitToUserKey(notif.target_key, 'notification', notif);
-        }
-      },
-      onEmojisChanged(emojis) {
-        if (!io) return;
-        io.emit('emojis', emojis || db.getAllCustomEmojis());
-      },
-      onFramesChanged() {
-        if (!io) return;
-        io.emit('frames_catalog', getEffectiveFramesCatalog());
-      },
-      onGiftsChanged(gifts) {
-        if (!io) return;
-        io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
-      },
-      onUsersChanged() {
-        scheduleBroadcastPersistentMembers();
-      },
-      onRanksChanged(ranks) {
-        if (!io) return;
-        io.emit('ranks', ranks || db.getAllRanks());
-      },
-      onSettingsChanged(settings) {
-        const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
-        if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
-          invalidateDynamicAppIconCache();
-          rebuildCachedIconVersionOutputs(syncedIconVer);
-        }
-        reconcileQuizBotWithSettings(settings);
-        if (!io) return;
-        io.emit('settings', db.getPublicSiteSettings(settings));
+  dbEventHooksRef = {
+    onMessageAdded(msg) {
+      if (!io || !msg || !msg.room_id) return;
+      if (msg.is_ghost_only) {
+        emitToUserKey(msg.sender_key, 'new_message', msg);
+      } else {
+        io.to(msg.room_id).emit('new_message', msg);
       }
-    })
-    .then(() => {
-      dbReady = true;
-      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
-      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
-        rebuildCachedIconVersionOutputs(bootIconVer);
+      scheduleQuietRoomPruneCheck(msg.room_id);
+    },
+    onMessageUpdated(msg) {
+      if (!io || !msg || !msg.room_id) return;
+      io.to(msg.room_id).emit('message_updated', msg);
+    },
+    onMessageDeleted(msgId, roomId) {
+      if (!io || !roomId) return;
+      io.to(roomId).emit('message_deleted', { id: msgId, roomId });
+    },
+    onRoomCleared(roomId) {
+      if (!io || !roomId) return;
+      io.to(roomId).emit('room_cleared', { roomId });
+    },
+    onRoomClearedAll() {
+      if (!io) return;
+      for (const r of db.getAllRooms()) {
+        io.to(r.id).emit('room_cleared', { roomId: r.id });
       }
-
-      // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
-      restoreQuizBotOnStartup();
-
-      // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
-      startVirtualMembersLoop();
-      startMuteExpiryMonitor();
-      startPresenceSweeper();
-      startScheduledMessagesLoop();
-
-      // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
-      const startupPruneTimer = setTimeout(() => {
-        const rooms = db.getAllRooms();
-        rooms.forEach((rm, idx) => {
-          if (!rm?.id) return;
-          const t = setTimeout(() => {
-            pruneRoomMessagesQuietly(rm.id);
-          }, idx * 2500);
-          if (typeof t.unref === 'function') t.unref();
-        });
-      }, 45000);
-      if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
-    })
-    .catch((err) => {
-      console.error('Background Firebase initialization error:', err);
-    });
+    },
+    onPrivateMessage(pm) {
+      if (!io || !pm) return;
+      if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
+      if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
+    },
+    onNotification(notif) {
+      if (!io || !notif) return;
+      if (notif.target_key === '*') {
+        io.emit('notification', notif);
+      } else if (notif.target_key) {
+        emitToUserKey(notif.target_key, 'notification', notif);
+      }
+    },
+    onEmojisChanged(emojis) {
+      if (!io) return;
+      io.emit('emojis', emojis || db.getAllCustomEmojis());
+    },
+    onFramesChanged() {
+      if (!io) return;
+      io.emit('frames_catalog', getEffectiveFramesCatalog());
+    },
+    onGiftsChanged(gifts) {
+      if (!io) return;
+      io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+    },
+    onUsersChanged() {
+      scheduleBroadcastPersistentMembers();
+    },
+    onRanksChanged(ranks) {
+      if (!io) return;
+      io.emit('ranks', ranks || db.getAllRanks());
+    },
+    onSettingsChanged(settings) {
+      const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
+      if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
+        invalidateDynamicAppIconCache();
+        rebuildCachedIconVersionOutputs(syncedIconVer);
+      }
+      reconcileQuizBotWithSettings(settings);
+      if (!io) return;
+      io.emit('settings', db.getPublicSiteSettings(settings));
+    }
+  };
+  startDbInitialization();
 }
 
 let isShuttingDown = false;
