@@ -755,7 +755,13 @@ app.get('/health', (_req, res) => {
 });
 app.get('/api/health', (_req, res) => {
   setNoCacheHeaders(res);
-  res.status(200).json({ ok: true, buildVersion: BUILD_ASSET_VERSION, ready: dbReady, storage: db.getStorageStatus() });
+  res.status(200).json({
+    ok: true,
+    buildVersion: BUILD_ASSET_VERSION,
+    ready: dbReady,
+    nextInitRetryAt: dbNextInitRetryAt,
+    storage: db.getStorageStatus()
+  });
 });
 
 function isSafeExternalIconUrl(rawUrl) {
@@ -939,6 +945,10 @@ app.get('/api/version', (_req, res) => {
 
 let dbReady = false;
 let dbInitPromise = null;
+let dbInitRetryTimer = null;
+let dbInitRetryAttempts = 0;
+let dbNextInitRetryAt = null;
+let backgroundLoopsStarted = false;
 async function waitForDbReady(maxWaitMs = 8000) {
   if (dbReady) return true;
   if (!dbInitPromise) return false;
@@ -13465,10 +13475,20 @@ const roomLastPrunedAtMap = new Map();
 
 async function pruneRoomMessagesQuietly(roomId) {
   const rid = String(roomId || '').trim();
-  if (!rid || roomPruneInFlight.has(rid)) return;
+  if (!rid || !dbReady || roomPruneInFlight.has(rid)) return;
+  if (db.getFirestoreHealth?.()?.quotaExhausted) return;
   const now = Date.now();
   const lastAt = Number(roomLastPrunedAtMap.get(rid)) || 0;
   if (now - lastAt < ROOM_PRUNE_MIN_INTERVAL_MS) return;
+
+  // Check in-memory live count first so we never burn Firestore reads on rooms <= cap
+  if (typeof db.getRoomMessages === 'function') {
+    const cachedMsgs = db.getRoomMessages(rid, ROOM_MESSAGE_RETENTION_CAP + 1);
+    if (Array.isArray(cachedMsgs) && cachedMsgs.length <= ROOM_MESSAGE_RETENTION_CAP) {
+      roomLastPrunedAtMap.set(rid, Date.now());
+      return;
+    }
+  }
 
   roomPruneInFlight.add(rid);
   try {
@@ -13569,17 +13589,45 @@ function scheduleQuietRoomPruneCheck(roomId) {
 // ==========================================
 // STARTUP
 // ==========================================
-function start() {
-  server.on('error', (err) => {
-    console.error('Fatal server listen error:', err);
-    process.exit(1);
-  });
+function isQuotaErrorLike(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === '8' ||
+    code.includes('resource-exhausted') ||
+    code.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('429')
+  );
+}
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Asil Arab Chat Server (Socket.io + Real-Time) listening on http://0.0.0.0:${PORT}`);
-    scheduleQuizBotStartupRestore();
-  });
+function scheduleDbInitRetry(err) {
+  if (dbReady || isShuttingDown || dbInitRetryTimer) return;
+  dbInitRetryAttempts += 1;
+  const isQuota = isQuotaErrorLike(err) || Boolean(db.getFirestoreHealth?.()?.quotaExhausted);
+  // Quota exhaustion probes once every 5 minutes (1 single read); transient errors back off gently
+  const delayMs = isQuota
+    ? 5 * 60 * 1000
+    : Math.min(5 * 60 * 1000, 30 * 1000 * Math.pow(2, Math.min(dbInitRetryAttempts - 1, 3)));
+  dbNextInitRetryAt = new Date(Date.now() + delayMs).toISOString();
+  console.warn(
+    `[Firebase Retry] Scheduling automatic reconnection attempt #${dbInitRetryAttempts} in ${Math.round(delayMs / 1000)}s (${isQuota ? 'daily quota exhausted' : 'transient error'}).`
+  );
+  dbInitRetryTimer = setTimeout(() => {
+    dbInitRetryTimer = null;
+    dbNextInitRetryAt = null;
+    if (!dbReady && !isShuttingDown) {
+      runDbInitAttempt();
+    }
+  }, delayMs);
+  if (typeof dbInitRetryTimer.unref === 'function') dbInitRetryTimer.unref();
+}
 
+function runDbInitAttempt() {
+  if (dbReady || dbInitPromise) return dbInitPromise;
   dbInitPromise = db
     .init({
       onMessageAdded(msg) {
@@ -13654,6 +13702,12 @@ function start() {
     })
     .then(() => {
       dbReady = true;
+      dbInitRetryAttempts = 0;
+      dbNextInitRetryAt = null;
+      if (dbInitRetryTimer) {
+        clearTimeout(dbInitRetryTimer);
+        dbInitRetryTimer = null;
+      }
       const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
       if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
         rebuildCachedIconVersionOutputs(bootIconVer);
@@ -13662,28 +13716,55 @@ function start() {
       // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
       restoreQuizBotOnStartup();
 
-      // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
-      startVirtualMembersLoop();
-      startMuteExpiryMonitor();
-      startPresenceSweeper();
-      startScheduledMessagesLoop();
+      if (!backgroundLoopsStarted) {
+        backgroundLoopsStarted = true;
+        // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
+        startVirtualMembersLoop();
+        startMuteExpiryMonitor();
+        startPresenceSweeper();
+        startScheduledMessagesLoop();
 
-      // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
-      const startupPruneTimer = setTimeout(() => {
-        const rooms = db.getAllRooms();
-        rooms.forEach((rm, idx) => {
-          if (!rm?.id) return;
-          const t = setTimeout(() => {
-            pruneRoomMessagesQuietly(rm.id);
-          }, idx * 2500);
-          if (typeof t.unref === 'function') t.unref();
-        });
-      }, 45000);
-      if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+        // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
+        const startupPruneTimer = setTimeout(() => {
+          const rooms = db.getAllRooms();
+          rooms.forEach((rm, idx) => {
+            if (!rm?.id) return;
+            const t = setTimeout(() => {
+              pruneRoomMessagesQuietly(rm.id);
+            }, idx * 2500);
+            if (typeof t.unref === 'function') t.unref();
+          });
+        }, 45000);
+        if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+      }
+
+      if (io) {
+        io.emit('rooms', db.getAllRooms());
+        io.emit('ranks', db.getAllRanks());
+        io.emit('settings', db.getPublicSiteSettings(db.getSiteSettings()));
+        scheduleBroadcastPersistentMembers();
+      }
     })
     .catch((err) => {
-      console.error('Background Firebase initialization error:', err);
+      dbInitPromise = null;
+      console.error('Background Firebase initialization error:', err?.message || err);
+      scheduleDbInitRetry(err);
     });
+  return dbInitPromise;
+}
+
+function start() {
+  server.on('error', (err) => {
+    console.error('Fatal server listen error:', err);
+    process.exit(1);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Asil Arab Chat Server (Socket.io + Real-Time) listening on http://0.0.0.0:${PORT}`);
+    scheduleQuizBotStartupRestore();
+  });
+
+  runDbInitAttempt();
 }
 
 let isShuttingDown = false;

@@ -13,7 +13,10 @@ const {
   deleteDoc,
   writeBatch,
   onSnapshot,
-  runTransaction
+  runTransaction,
+  query,
+  where,
+  limit
 } = require('firebase/firestore');
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0018513004';
@@ -45,8 +48,11 @@ function isSupremeOwnerEmail(email) {
   return String(email || '').trim().toLowerCase() === SUPREME_OWNER_EMAIL;
 }
 
-const USER_REFRESH_TTL_MS = 15000;
+const USER_REFRESH_TTL_MS = 120000;
 const userRefreshStampById = new Map();
+const userMissCooldownByKey = new Map();
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+const USER_MISS_COOLDOWN_MS = 60 * 1000;
 
 function withTimeout(promise, ms = 2500, fallbackValue = undefined) {
   let timer = null;
@@ -835,6 +841,11 @@ let initialized = false;
 let initPromise = null;
 let lastFirestoreError = null;
 let lastFirestoreSyncAt = null;
+let lastInitError = null;
+let initAttemptCount = 0;
+let quotaExhaustedUntil = 0;
+let quotaExhaustedMessage = null;
+const pendingListeners = new Map();
 const unsubscribers = [];
 const pendingWrites = new Set();
 const localEmittedMessageIds = new Set();
@@ -1248,7 +1259,45 @@ function createSqliteFallbackDriver() {
   fsMode = 'sqlite';
 }
 
+function isQuotaExhaustedError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === '8' ||
+    code.includes('resource-exhausted') ||
+    code.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('429')
+  );
+}
+
+function isQuotaCooldownActive() {
+  return quotaExhaustedUntil > Date.now();
+}
+
+function markQuotaExhausted(err, context = '') {
+  const msg = String(err?.message || err || 'RESOURCE_EXHAUSTED');
+  quotaExhaustedUntil = Date.now() + QUOTA_COOLDOWN_MS;
+  quotaExhaustedMessage = context ? `${context}: ${msg}` : msg;
+  lastFirestoreError = quotaExhaustedMessage;
+}
+
+function cleanupPendingListeners() {
+  for (const entry of pendingListeners.values()) {
+    try {
+      if (typeof entry.unsub === 'function') entry.unsub();
+    } catch {
+      // ignore
+    }
+  }
+  pendingListeners.clear();
+}
+
 function isNonRetryableFirestoreError(err) {
+  if (isQuotaExhaustedError(err)) return true;
   const code = String(err?.code || '').toLowerCase();
   const msg = String(err?.message || '').toLowerCase();
   return (
@@ -1304,11 +1353,22 @@ function createFirestoreDriver() {
 }
 
 async function fsGetAll(colName, { fromServer = false } = {}) {
+  if (isQuotaCooldownActive()) {
+    const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
+    e.code = 'resource-exhausted';
+    throw e;
+  }
   if (fsMode === 'admin') {
-    const snap = await fsAdminDb.collection(colName).get();
-    lastFirestoreSyncAt = nowIso();
-    lastFirestoreError = null;
-    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    try {
+      const snap = await fsAdminDb.collection(colName).get();
+      lastFirestoreSyncAt = nowIso();
+      if (!lastInitError) lastFirestoreError = null;
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markQuotaExhausted(err, colName);
+      else lastFirestoreError = `${colName}: ${err?.message || err}`;
+      throw err;
+    }
   }
   const colRef = collection(fsClientDb, colName);
   if (fromServer) {
@@ -1317,10 +1377,14 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
       try {
         const snap = await getDocsFromServer(colRef);
         lastFirestoreSyncAt = nowIso();
-        lastFirestoreError = null;
+        if (!lastInitError) lastFirestoreError = null;
         return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
       } catch (err) {
         lastErr = err;
+        if (isQuotaExhaustedError(err)) {
+          markQuotaExhausted(err, colName);
+          throw err;
+        }
         if (isNonRetryableFirestoreError(err)) {
           lastFirestoreError = `${colName}: ${err.message}`;
           throw err;
@@ -1333,22 +1397,42 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
       lastFirestoreSyncAt = nowIso();
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
     } catch (fallbackErr) {
-      lastFirestoreError = `${colName}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
+      if (isQuotaExhaustedError(fallbackErr)) markQuotaExhausted(fallbackErr, colName);
+      else lastFirestoreError = `${colName}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
       throw fallbackErr || lastErr;
     }
   }
-  const snap = await getDocs(colRef);
-  lastFirestoreSyncAt = nowIso();
-  lastFirestoreError = null;
-  return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  try {
+    const snap = await getDocs(colRef);
+    lastFirestoreSyncAt = nowIso();
+    if (!lastInitError) lastFirestoreError = null;
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markQuotaExhausted(err, colName);
+    else lastFirestoreError = `${colName}: ${err?.message || err}`;
+    throw err;
+  }
 }
 
-async function fsGetDoc(colName, docId, { fromServer = false } = {}) {
+async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldown = false } = {}) {
+  if (!bypassQuotaCooldown && isQuotaCooldownActive()) {
+    const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
+    e.code = 'resource-exhausted';
+    throw e;
+  }
   if (fsMode === 'admin') {
-    const snap = await fsAdminDb.collection(colName).doc(String(docId)).get();
-    lastFirestoreSyncAt = nowIso();
-    lastFirestoreError = null;
-    return snap.exists ? snap.data() : null;
+    try {
+      const snap = await fsAdminDb.collection(colName).doc(String(docId)).get();
+      lastFirestoreSyncAt = nowIso();
+      quotaExhaustedUntil = 0;
+      quotaExhaustedMessage = null;
+      if (!lastInitError) lastFirestoreError = null;
+      return snap.exists ? snap.data() : null;
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markQuotaExhausted(err, `${colName}/${docId}`);
+      else lastFirestoreError = `${colName}/${docId}: ${err?.message || err}`;
+      throw err;
+    }
   }
   const docRef = doc(collection(fsClientDb, colName), String(docId));
   if (fromServer) {
@@ -1357,10 +1441,16 @@ async function fsGetDoc(colName, docId, { fromServer = false } = {}) {
       try {
         const snap = await getDocFromServer(docRef);
         lastFirestoreSyncAt = nowIso();
-        lastFirestoreError = null;
+        quotaExhaustedUntil = 0;
+        quotaExhaustedMessage = null;
+        if (!lastInitError) lastFirestoreError = null;
         return snap.exists() ? snap.data() : null;
       } catch (err) {
         lastErr = err;
+        if (isQuotaExhaustedError(err)) {
+          markQuotaExhausted(err, `${colName}/${docId}`);
+          throw err;
+        }
         if (isNonRetryableFirestoreError(err)) {
           lastFirestoreError = `${colName}/${docId}: ${err.message}`;
           throw err;
@@ -1373,14 +1463,23 @@ async function fsGetDoc(colName, docId, { fromServer = false } = {}) {
       lastFirestoreSyncAt = nowIso();
       return snap.exists() ? snap.data() : null;
     } catch (fallbackErr) {
-      lastFirestoreError = `${colName}/${docId}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
+      if (isQuotaExhaustedError(fallbackErr)) markQuotaExhausted(fallbackErr, `${colName}/${docId}`);
+      else lastFirestoreError = `${colName}/${docId}: ${fallbackErr?.message || lastErr?.message || 'Firestore read failed'}`;
       throw fallbackErr || lastErr;
     }
   }
-  const snap = await getDoc(docRef);
-  lastFirestoreSyncAt = nowIso();
-  lastFirestoreError = null;
-  return snap.exists() ? snap.data() : null;
+  try {
+    const snap = await getDoc(docRef);
+    lastFirestoreSyncAt = nowIso();
+    quotaExhaustedUntil = 0;
+    quotaExhaustedMessage = null;
+    if (!lastInitError) lastFirestoreError = null;
+    return snap.exists() ? snap.data() : null;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markQuotaExhausted(err, `${colName}/${docId}`);
+    else lastFirestoreError = `${colName}/${docId}: ${err?.message || err}`;
+    throw err;
+  }
 }
 
 async function fsSetDoc(colName, docId, data, merge = false) {
@@ -1393,9 +1492,14 @@ async function fsSetDoc(colName, docId, data, merge = false) {
         await setDoc(doc(collection(fsClientDb, colName), String(docId)), cleanData, { merge });
       }
       lastFirestoreSyncAt = nowIso();
-      lastFirestoreError = null;
+      // Preserve init/quota read errors so /api/health does not mask a failed read bootstrap
+      if (!lastInitError && !isQuotaCooldownActive()) lastFirestoreError = null;
       return;
     } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markQuotaExhausted(err, `set ${colName}/${docId}`);
+        throw err;
+      }
       if (isNonRetryableFirestoreError(err) || attempt === 3) {
         lastFirestoreError = `${colName}/${docId}: ${err?.message || err}`;
         console.error(`Firestore setDoc failed [${colName}/${docId}]:`, err?.message || err);
@@ -1417,6 +1521,10 @@ async function fsDeleteDoc(colName, docId) {
       lastFirestoreSyncAt = nowIso();
       return;
     } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markQuotaExhausted(err, `delete ${colName}/${docId}`);
+        throw err;
+      }
       if (isNonRetryableFirestoreError(err) || attempt === 3) {
         lastFirestoreError = `${colName}/${docId} delete: ${err?.message || err}`;
         console.error(`Firestore deleteDoc failed [${colName}/${docId}]:`, err?.message || err);
@@ -1485,8 +1593,110 @@ async function fsBatchDelete(colName, docIds) {
   }
 }
 
+function fetchInitialViaListener(colName) {
+  if (fsMode === 'sqlite') return Promise.resolve([]);
+  if (isQuotaCooldownActive()) {
+    const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
+    e.code = 'resource-exhausted';
+    return Promise.reject(e);
+  }
+  const existing = pendingListeners.get(colName);
+  if (existing) {
+    try {
+      if (typeof existing.unsub === 'function') existing.unsub();
+    } catch {
+      // ignore
+    }
+    pendingListeners.delete(colName);
+  }
+  return new Promise((resolve, reject) => {
+    let resolved = false;
+    const entry = { unsub: null, queue: [], onChanges: null };
+    pendingListeners.set(colName, entry);
+
+    const handleSnapshot = (snapshot) => {
+      try {
+        lastFirestoreSyncAt = nowIso();
+        if (!resolved) {
+          resolved = true;
+          const docs = snapshot.docs.map((d) => ({ id: d.id, data: d.data() }));
+          resolve(docs);
+          return;
+        }
+        const changes = snapshot.docChanges().map((ch) => ({
+          type: ch.type,
+          id: ch.doc.id,
+          data: ch.doc.data()
+        }));
+        if (!changes.length) return;
+        if (typeof entry.onChanges === 'function') {
+          entry.onChanges(changes);
+        } else {
+          entry.queue.push(changes);
+        }
+      } catch (err) {
+        console.error(`Firestore snapshot processing error [${colName}]:`, err?.message || err);
+        if (!resolved) {
+          resolved = true;
+          reject(err);
+        }
+      }
+    };
+
+    const handleError = (err) => {
+      if (isQuotaExhaustedError(err)) {
+        markQuotaExhausted(err, colName);
+      } else {
+        lastFirestoreError = `${colName}: ${err?.message || err}`;
+      }
+      console.error(`Firestore onSnapshot error [${colName}]:`, err?.message || err);
+      if (!resolved) {
+        resolved = true;
+        try {
+          if (typeof entry.unsub === 'function') entry.unsub();
+        } catch {
+          // ignore
+        }
+        pendingListeners.delete(colName);
+        reject(err);
+      }
+    };
+
+    try {
+      if (fsMode === 'admin') {
+        entry.unsub = fsAdminDb.collection(colName).onSnapshot(handleSnapshot, handleError);
+      } else {
+        entry.unsub = onSnapshot(collection(fsClientDb, colName), handleSnapshot, handleError);
+      }
+    } catch (err) {
+      pendingListeners.delete(colName);
+      if (isQuotaExhaustedError(err)) markQuotaExhausted(err, colName);
+      if (!resolved) {
+        resolved = true;
+        reject(err);
+      }
+    }
+  });
+}
+
 function fsListen(colName, onChanges) {
   if (fsMode === 'sqlite') return () => {};
+  const pending = pendingListeners.get(colName);
+  if (pending) {
+    pendingListeners.delete(colName);
+    pending.onChanges = onChanges;
+    if (pending.queue.length > 0) {
+      const queued = pending.queue.splice(0, pending.queue.length);
+      for (const changes of queued) {
+        try {
+          onChanges(changes);
+        } catch (err) {
+          console.error(`Firestore queued snapshot error [${colName}]:`, err?.message || err);
+        }
+      }
+    }
+    return pending.unsub || (() => {});
+  }
   const handleSnapshot = (snapshot) => {
     try {
       const changes = snapshot.docChanges().map((ch) => ({
@@ -1500,6 +1710,11 @@ function fsListen(colName, onChanges) {
     }
   };
   const handleError = (err) => {
+    if (isQuotaExhaustedError(err)) {
+      markQuotaExhausted(err, colName);
+    } else {
+      lastFirestoreError = `${colName}: ${err?.message || err}`;
+    }
     console.error(`Firestore onSnapshot error [${colName}]:`, err.message);
   };
   try {
@@ -2464,6 +2679,7 @@ async function init(eventHooks = {}) {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
+    initAttemptCount += 1;
     const withTimeout = (promise, ms, label) =>
       Promise.race([
         promise,
@@ -2473,56 +2689,81 @@ async function init(eventHooks = {}) {
         })
       ]);
 
+    // Single-pass hydration: live collections open ONE onSnapshot listener (saves 50% of Firestore reads vs getDocs + onSnapshot)
     const fetchAllCollections = () =>
       Promise.all([
-        fsGetAll('users', { fromServer: true }),
-        fsGetAll('ranks', { fromServer: true }),
-        fsGetAll('settings', { fromServer: true }),
-        fsGetAll('rooms', { fromServer: true }),
-        fsGetAll('room_staff', { fromServer: true }),
-        fsGetAll('messages', { fromServer: true }),
-        fsGetAll('custom_emojis', { fromServer: true }),
-        fsGetAll('banned_users', { fromServer: true }),
-        fsGetAll('muted_users', { fromServer: true }),
+        fetchInitialViaListener('users'),
+        fetchInitialViaListener('ranks'),
+        fetchInitialViaListener('settings'),
+        fetchInitialViaListener('rooms'),
+        fetchInitialViaListener('room_staff'),
+        fetchInitialViaListener('messages'),
+        fetchInitialViaListener('custom_emojis'),
+        fetchInitialViaListener('banned_users'),
+        fetchInitialViaListener('muted_users'),
         fsGetAll('bans', { fromServer: true }),
         fsGetAll('mutes', { fromServer: true }),
-        fsGetAll('private_messages', { fromServer: true }),
-        fsGetAll('friendships', { fromServer: true }),
-        fsGetAll('wall_posts', { fromServer: true }),
-        fsGetAll('reports', { fromServer: true }),
-        fsGetAll('notifications', { fromServer: true }),
+        fetchInitialViaListener('private_messages'),
+        fetchInitialViaListener('friendships'),
+        fetchInitialViaListener('wall_posts'),
+        fetchInitialViaListener('reports'),
+        fetchInitialViaListener('notifications'),
         fsGetAll('counters', { fromServer: true }),
-        fsGetAll('user_sessions', { fromServer: true }),
-        fsGetAll('admin_secrets', { fromServer: true }),
-        fsGetAll('scheduled_messages', { fromServer: true }),
-        fsGetAll('staff_activity', { fromServer: true }),
-        fsGetAll('banned_devices', { fromServer: true }),
-        fsGetAll('custom_frames', { fromServer: true }),
-        fsGetAll('gifts_catalog', { fromServer: true }),
-        fsGetAll('guests', { fromServer: true })
+        fetchInitialViaListener('user_sessions'),
+        fetchInitialViaListener('admin_secrets'),
+        fetchInitialViaListener('scheduled_messages'),
+        fetchInitialViaListener('staff_activity'),
+        fetchInitialViaListener('banned_devices'),
+        fetchInitialViaListener('custom_frames'),
+        fetchInitialViaListener('gifts_catalog'),
+        fetchInitialViaListener('guests')
       ]);
 
     let loadedCollections;
     createFirestoreDriver();
+
+    // 1-read pre-flight probe: detect quota/permission errors immediately with only 1 read instead of scanning 25 collections
+    try {
+      await withTimeout(
+        fsGetDoc('settings', 'site', { fromServer: true, bypassQuotaCooldown: true }),
+        8000,
+        'Firestore pre-flight probe'
+      );
+    } catch (probeErr) {
+      lastInitError = probeErr?.message || 'Firestore pre-flight probe failed';
+      if (isQuotaExhaustedError(probeErr)) {
+        markQuotaExhausted(probeErr, 'init probe');
+        throw probeErr;
+      }
+      if (isNonRetryableFirestoreError(probeErr)) {
+        lastFirestoreError = lastInitError;
+        throw probeErr;
+      }
+      console.warn('Firestore pre-flight probe warning (continuing init):', probeErr?.message || probeErr);
+    }
+
     let lastInitErr = null;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         loadedCollections = await withTimeout(
           fetchAllCollections(),
-          attempt === 1 ? 15000 : 18000,
+          attempt === 1 ? 20000 : 25000,
           `Firestore initial fetch (attempt ${attempt})`
         );
         lastInitErr = null;
         break;
       } catch (err) {
         lastInitErr = err;
-        console.warn(`Firestore initial fetch attempt ${attempt}/3 failed:`, err?.message || err);
-        if (isNonRetryableFirestoreError(err) || attempt === 3) break;
-        await new Promise((r) => setTimeout(r, attempt * 700));
+        cleanupPendingListeners();
+        console.warn(`Firestore initial fetch attempt ${attempt}/2 failed:`, err?.message || err);
+        if (isNonRetryableFirestoreError(err) || isQuotaCooldownActive() || attempt === 2) break;
+        await new Promise((r) => setTimeout(r, attempt * 1000));
       }
     }
     if (!loadedCollections) {
-      lastFirestoreError = lastInitErr?.message || 'Cloud Firestore connection failed';
+      cleanupPendingListeners();
+      lastInitError = lastInitErr?.message || 'Cloud Firestore connection failed';
+      lastFirestoreError = lastInitError;
       throw lastInitErr || new Error('Cloud Firestore connection failed during init.');
     }
 
@@ -2970,6 +3211,9 @@ async function init(eventHooks = {}) {
 
     attachRealtimeListeners();
     initialized = true;
+    lastInitError = null;
+    quotaExhaustedUntil = 0;
+    quotaExhaustedMessage = null;
     lastFirestoreError = null;
     lastFirestoreSyncAt = nowIso();
     if (!periodicJsonTimer) {
@@ -2984,8 +3228,10 @@ async function init(eventHooks = {}) {
       `Cloud Firestore connected (${fsMode} mode) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}`
     );
   })().catch((err) => {
+    cleanupPendingListeners();
     initialized = false;
     initPromise = null;
+    if (!lastInitError) lastInitError = err?.message || String(err);
     throw err;
   });
 
@@ -3006,10 +3252,15 @@ function getStorageStatus() {
   } catch {
     jsonFiles = [];
   }
+  const quotaExhausted = isQuotaCooldownActive();
   return {
     provider: 'firebase-firestore',
     mode: fsMode,
-    firestoreHealthy: !lastFirestoreError,
+    firestoreHealthy: initialized && !lastFirestoreError && !quotaExhausted,
+    quotaExhausted,
+    quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
+    initError: lastInitError,
+    initAttempts: initAttemptCount,
     lastFirestoreError,
     lastFirestoreSyncAt,
     projectId: FIREBASE_PROJECT_ID,
@@ -4441,6 +4692,11 @@ async function ensureUserLoadedById(id) {
   if (!num || Number.isNaN(num)) return null;
   const cached = findUserById(num);
   if (cached) return cached;
+  // Once live onSnapshot('users') is active, avoid extra Firestore reads for non-existent users
+  if (initialized || isQuotaCooldownActive()) return null;
+  const missKey = `id:${num}`;
+  const lastMiss = userMissCooldownByKey.get(missKey) || 0;
+  if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
   try {
     const directDoc = await withTimeout(fsGetDoc('users', String(num), { fromServer: true }), 2500, null);
     if (directDoc) {
@@ -4452,15 +4708,9 @@ async function ensureUserLoadedById(id) {
         return { ...norm };
       }
     }
-    const allUsers = await withTimeout(fsGetAll('users', { fromServer: true }), 3500, []);
-    for (const d of allUsers || []) {
-      const norm = normalizeUserDoc(d.id, d.data || {});
-      if (norm.id && !store.usersById.has(norm.id)) {
-        store.usersById.set(norm.id, norm);
-        store.counters.users = Math.max(store.counters.users, norm.id);
-      }
-    }
+    userMissCooldownByKey.set(missKey, Date.now());
   } catch (err) {
+    userMissCooldownByKey.set(missKey, Date.now());
     console.warn(`[ensureUserLoadedById ${num}] Firestore lookup error:`, err?.message || err);
   }
   return findUserById(num);
@@ -4471,16 +4721,40 @@ async function ensureUserLoadedByEmail(email) {
   if (!cleanEmail) return null;
   const cached = findUserByIdentifier(cleanEmail);
   if (cached) return cached;
+  // Once live onSnapshot('users') is active, all users are in memory; never run full-collection scans on login
+  if (initialized || isQuotaCooldownActive()) return null;
+  const missKey = `email:${cleanEmail}`;
+  const lastMiss = userMissCooldownByKey.get(missKey) || 0;
+  if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
   try {
-    const allUsers = await withTimeout(fsGetAll('users', { fromServer: true }), 3500, []);
-    for (const d of allUsers || []) {
+    let matchedDocs = [];
+    if (fsMode === 'admin' && fsAdminDb) {
+      const snap = await withTimeout(
+        fsAdminDb.collection('users').where('email', '==', cleanEmail).limit(1).get(),
+        3000,
+        null
+      );
+      if (snap && Array.isArray(snap.docs)) {
+        matchedDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+      }
+    } else if (fsMode === 'client' && fsClientDb) {
+      const q = query(collection(fsClientDb, 'users'), where('email', '==', cleanEmail), limit(1));
+      const snap = await withTimeout(getDocsFromServer(q), 3000, null);
+      if (snap && Array.isArray(snap.docs)) {
+        matchedDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+      }
+    }
+    for (const d of matchedDocs) {
       const norm = normalizeUserDoc(d.id, d.data || {});
       if (norm.id && !store.usersById.has(norm.id)) {
         store.usersById.set(norm.id, norm);
         store.counters.users = Math.max(store.counters.users, norm.id);
       }
     }
+    if (matchedDocs.length === 0) userMissCooldownByKey.set(missKey, Date.now());
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markQuotaExhausted(err, 'ensureUserLoadedByEmail');
+    userMissCooldownByKey.set(missKey, Date.now());
     console.warn(`[ensureUserLoadedByEmail] Firestore lookup error:`, err?.message || err);
   }
   return findUserByIdentifier(cleanEmail);
@@ -4492,9 +4766,11 @@ async function refreshUserFromDb(id, { force = false } = {}) {
   const now = Date.now();
   const prevStamp = userRefreshStampById.get(num) || 0;
   const existing = findUserById(num);
-  if (!force && existing && now - prevStamp < USER_REFRESH_TTL_MS) {
+  // Live onSnapshot('users') keeps users fresh in memory; skip redundant server reads unless forced
+  if (!force && existing && (initialized || now - prevStamp < USER_REFRESH_TTL_MS)) {
     return existing;
   }
+  if (isQuotaCooldownActive()) return existing;
   try {
     if (fsMode === 'admin' || fsMode === 'client') {
       const directDoc = await withTimeout(fsGetDoc('users', String(num), { fromServer: true }), 2000, null);
@@ -4524,6 +4800,10 @@ async function ensureSessionLoadedById(sessionId) {
   if (!sid) return null;
   const cached = getUserSession(sid);
   if (cached) return cached;
+  if (initialized || isQuotaCooldownActive()) return null;
+  const missKey = `sess:${sid}`;
+  const lastMiss = userMissCooldownByKey.get(missKey) || 0;
+  if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
   try {
     const docData = await withTimeout(fsGetDoc('user_sessions', sid, { fromServer: true }), 2000, null);
     if (docData) {
@@ -4533,7 +4813,9 @@ async function ensureSessionLoadedById(sessionId) {
         return { ...sess };
       }
     }
+    userMissCooldownByKey.set(missKey, Date.now());
   } catch (err) {
+    userMissCooldownByKey.set(missKey, Date.now());
     console.warn(`[ensureSessionLoadedById ${sid}] Firestore lookup error:`, err?.message || err);
   }
   return getUserSession(sid);
@@ -8070,12 +8352,18 @@ module.exports = {
   init,
   flushWrites,
   getStorageStatus,
-  getFirestoreHealth: () => ({
-    mode: fsMode,
-    healthy: !lastFirestoreError,
-    lastError: lastFirestoreError,
-    lastSyncAt: lastFirestoreSyncAt
-  }),
+  getFirestoreHealth: () => {
+    const quotaExhausted = isQuotaCooldownActive();
+    return {
+      mode: fsMode,
+      healthy: initialized && !lastFirestoreError && !quotaExhausted,
+      quotaExhausted,
+      quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
+      initError: lastInitError,
+      lastError: lastFirestoreError,
+      lastSyncAt: lastFirestoreSyncAt
+    };
+  },
   sanitizePlainText,
   sanitizeSafeUrl,
   createUserSession,
