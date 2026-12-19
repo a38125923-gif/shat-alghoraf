@@ -1034,19 +1034,24 @@ function sendDbLoadingResponse(res) {
 }
 
 app.use('/api', (req, res, next) => {
-  if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
+  if (
+    dbReady ||
+    req.path === '/health' ||
+    req.path === '/version' ||
+    req.path === '/app-icon.png' ||
+    req.path === '/settings/public' ||
+    req.path === '/ban-status'
+  ) {
     return next();
   }
-  const isLightweight = req.path === '/settings/public' || req.path === '/ban-status';
-  const waitMs = isLightweight ? 2000 : 12000;
-  return waitForDbReady(waitMs)
+  return waitForDbReady(12000)
     .then((ready) => {
-      if (!ready && !isLightweight) {
+      if (!ready) {
         return sendDbLoadingResponse(res);
       }
       return next();
     })
-    .catch(() => (isLightweight ? next() : sendDbLoadingResponse(res)));
+    .catch(() => sendDbLoadingResponse(res));
 });
 
 function getClientIp(reqOrSocket) {
@@ -3471,7 +3476,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
+    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3564,7 +3569,7 @@ app.post('/api/register', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
+    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3600,20 +3605,90 @@ app.post('/api/login', async (req, res) => {
       });
     }
 
+    const normalizeLoginId = (val) =>
+      String(val || '')
+        .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+        .normalize('NFC')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const stripTatweelId = (val) => normalizeLoginId(val).replace(/\u0640+/g, '');
+
     let row = db.findUserByIdentifier(cleanId);
-    if (!row && cleanId.includes('@')) {
-      row = await db.ensureUserLoadedByEmail(cleanId);
-    }
-    if (!row) {
-      row = db.findUserByIdentifier(cleanId);
-    }
-    if (!row) {
-      if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
-      recordRateLimitHit(failIdKey, 120000);
-      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+    let ok = false;
+    let matchedAnyCandidate = Boolean(row);
+
+    if (row) {
+      ok = await bcrypt.compare(cleanPass, row.password_hash);
     }
 
-    const ok = await bcrypt.compare(cleanPass, row.password_hash);
+    if (!row && cleanId.includes('@')) {
+      row = await db.ensureUserLoadedByEmail(cleanId);
+      if (row) {
+        matchedAnyCandidate = true;
+        ok = await bcrypt.compare(cleanPass, row.password_hash);
+      }
+    }
+
+    if (!row) {
+      const needleNorm = normalizeLoginId(cleanId);
+      const needleNoTatweel = stripTatweelId(cleanId);
+      const allUsers = db.getAllRegisteredUsers() || [];
+      const exactNormMatches = [];
+      const looseMatches = [];
+      const seenIds = new Set();
+
+      for (const u of allUsers) {
+        if (!u || !u.id) continue;
+        const uNameNorm = normalizeLoginId(u.username);
+        const uEmailNorm = normalizeLoginId(u.email);
+        const uDispNorm = normalizeLoginId(u.display_name);
+        if (
+          needleNorm &&
+          (uNameNorm === needleNorm || uEmailNorm === needleNorm || uDispNorm === needleNorm)
+        ) {
+          if (!seenIds.has(u.id)) {
+            seenIds.add(u.id);
+            exactNormMatches.push(u.id);
+          }
+          continue;
+        }
+        if (
+          needleNoTatweel &&
+          (stripTatweelId(u.username) === needleNoTatweel ||
+            stripTatweelId(u.display_name) === needleNoTatweel)
+        ) {
+          if (!seenIds.has(u.id)) {
+            seenIds.add(u.id);
+            looseMatches.push(u.id);
+          }
+        }
+      }
+
+      const candidateIds = [...exactNormMatches, ...looseMatches].slice(0, 5);
+      if (candidateIds.length > 0) {
+        matchedAnyCandidate = true;
+        for (const cid of candidateIds) {
+          const full = db.findUserById(cid);
+          if (!full || !full.password_hash) continue;
+          const match = await bcrypt.compare(cleanPass, full.password_hash);
+          if (match) {
+            row = full;
+            ok = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!matchedAnyCandidate || (!row && !ok)) {
+      if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
+      recordRateLimitHit(failIdKey, 120000);
+      return res.status(401).json({
+        error: matchedAnyCandidate ? 'كلمة المرور غير صحيحة.' : 'بيانات الدخول غير صحيحة.'
+      });
+    }
+
     if (!ok) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
       recordRateLimitHit(failIdKey, 120000);
@@ -3657,7 +3732,7 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
+    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     return res.json({
       token,
       sessionId: extractSessionIdFromToken(token),
@@ -3782,7 +3857,7 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
-      await db.flushWrites({ waitJson: false, maxWaitMs: 700 });
+      db.flushWrites({ waitJson: false, maxWaitMs: 700 }).catch(() => {});
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -11552,7 +11627,7 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
-    await db.flushWrites({ waitJson: false, maxWaitMs: 700 });
+    db.flushWrites({ waitJson: false, maxWaitMs: 700 }).catch(() => {});
   }
   return res.json({ ok: true });
 });
