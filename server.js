@@ -939,278 +939,8 @@ app.get('/api/version', (_req, res) => {
 
 let dbReady = false;
 let dbInitPromise = null;
-let dbInitInFlight = false;
-let dbInitRetryTimer = null;
-let dbInitAttempt = 0;
-let dbEventHooksRef = null;
-let backgroundLoopsStarted = false;
-const DB_INIT_RETRY_DELAYS_MS = [3000, 5000, 8000, 10000, 15000];
-
-let directFsCache = {
-  driver: null,
-  users: null,
-  usersAt: 0,
-  rooms: null,
-  roomsAt: 0
-};
-
-function isDbDriverReady() {
-  try {
-    const mode = db.getStorageStatus?.()?.mode || '';
-    return mode === 'admin' || mode === 'client';
-  } catch {
-    return false;
-  }
-}
-
-function withDirectTimeout(promise, ms = 5000, fallback = null) {
-  let timer = null;
-  return Promise.race([
-    Promise.resolve(promise),
-    new Promise((resolve) => {
-      timer = setTimeout(() => resolve(fallback), ms);
-      if (typeof timer.unref === 'function') timer.unref();
-    })
-  ]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
-function getDirectFirestoreReader() {
-  try {
-    const mode = db.getStorageStatus?.()?.mode || '';
-    if (mode === 'admin') {
-      const adminApp = require('firebase-admin/app');
-      const adminFs = require('firebase-admin/firestore');
-      const appInstance = adminApp.getApps()[0];
-      if (appInstance) {
-        return { mode: 'admin', fsDb: adminFs.getFirestore(appInstance, db.FIRESTORE_DATABASE_ID), adminFs };
-      }
-    }
-    if (directFsCache.driver) return directFsCache.driver;
-    const fbApp = require('firebase/app');
-    const fbFs = require('firebase/firestore');
-    const readerAppName = 'asil_direct_fs_reader';
-    const existing = fbApp.getApps().find((a) => a.name === readerAppName);
-    const readerApp = existing || fbApp.initializeApp(db.FIREBASE_WEB_CONFIG, readerAppName);
-    let fsDb;
-    try {
-      fsDb = fbFs.initializeFirestore(
-        readerApp,
-        { experimentalForceLongPolling: true },
-        db.FIRESTORE_DATABASE_ID
-      );
-    } catch {
-      fsDb = fbFs.getFirestore(readerApp, db.FIRESTORE_DATABASE_ID);
-    }
-    directFsCache.driver = { mode: 'client', fsDb, fbFs };
-    return directFsCache.driver;
-  } catch (err) {
-    console.warn('[DirectFirestoreReader] init warning:', err?.message || err);
-    return null;
-  }
-}
-
-function normalizeDirectUserRow(docId, data = {}) {
-  const numId = Number(data.id) || Number(docId) || 0;
-  if (!numId) return null;
-  const email = String(data.email || '').trim().toLowerCase();
-  const isSup = db.isSupremeOwnerEmail(email);
-  return {
-    ...data,
-    id: numId,
-    username: String(data.username || ''),
-    display_name: String(data.display_name || ''),
-    email,
-    password_hash: String(data.password_hash || ''),
-    role: isSup ? 'site_owner' : String(data.role || 'member'),
-    avatar_url: String(data.avatar_url || ''),
-    cover_url: String(data.cover_url || ''),
-    avatar_frame: String(data.avatar_frame || 'none'),
-    owned_frames: Array.isArray(data.owned_frames) ? data.owned_frames : [],
-    owned_frames_meta: data.owned_frames_meta && typeof data.owned_frames_meta === 'object' ? data.owned_frames_meta : {},
-    coins: data.coins !== undefined ? Number(data.coins) : 0,
-    activity_points: Number(data.activity_points) || 0,
-    is_banned: data.is_banned === 1 || data.isBanned === true ? 1 : 0,
-    isBanned: data.isBanned === true || data.is_banned === 1
-  };
-}
-
-async function directFetchFirestoreUsers(timeoutMs = 5000) {
-  const now = Date.now();
-  if (Array.isArray(directFsCache.users) && directFsCache.users.length && now - directFsCache.usersAt < 5000) {
-    return directFsCache.users;
-  }
-  const reader = getDirectFirestoreReader();
-  if (!reader) return [];
-  try {
-    let rows = [];
-    if (reader.mode === 'admin') {
-      const snap = await withDirectTimeout(reader.fsDb.collection('users').get(), timeoutMs, null);
-      if (snap?.docs) {
-        rows = snap.docs.map((d) => normalizeDirectUserRow(d.id, d.data() || {})).filter(Boolean);
-      }
-    } else {
-      const snap = await withDirectTimeout(
-        reader.fbFs.getDocs(reader.fbFs.collection(reader.fsDb, 'users')),
-        timeoutMs,
-        null
-      );
-      if (snap?.docs) {
-        rows = snap.docs.map((d) => normalizeDirectUserRow(d.id, d.data() || {})).filter(Boolean);
-      }
-    }
-    if (rows.length > 0) {
-      directFsCache.users = rows;
-      directFsCache.usersAt = Date.now();
-    }
-    return rows;
-  } catch (err) {
-    console.warn('[DirectFirestoreReader] users fetch warning:', err?.message || err);
-    return [];
-  }
-}
-
-async function directFetchFirestoreUserById(userId, timeoutMs = 4000) {
-  const numId = Number(userId);
-  if (!numId || Number.isNaN(numId)) return null;
-  const reader = getDirectFirestoreReader();
-  if (!reader) return null;
-  try {
-    if (reader.mode === 'admin') {
-      const snap = await withDirectTimeout(reader.fsDb.collection('users').doc(String(numId)).get(), timeoutMs, null);
-      if (snap?.exists) return normalizeDirectUserRow(snap.id, snap.data() || {});
-    } else {
-      const snap = await withDirectTimeout(
-        reader.fbFs.getDoc(reader.fbFs.doc(reader.fsDb, 'users', String(numId))),
-        timeoutMs,
-        null
-      );
-      if (snap?.exists?.()) return normalizeDirectUserRow(snap.id, snap.data() || {});
-    }
-  } catch (err) {
-    console.warn(`[DirectFirestoreReader] user/${numId} fetch warning:`, err?.message || err);
-  }
-  return null;
-}
-
-async function directFetchFirestoreRooms(timeoutMs = 4000) {
-  const now = Date.now();
-  if (Array.isArray(directFsCache.rooms) && directFsCache.rooms.length && now - directFsCache.roomsAt < 5000) {
-    return directFsCache.rooms;
-  }
-  const reader = getDirectFirestoreReader();
-  if (!reader) return [];
-  try {
-    let rows = [];
-    if (reader.mode === 'admin') {
-      const snap = await withDirectTimeout(reader.fsDb.collection('rooms').get(), timeoutMs, null);
-      if (snap?.docs) {
-        rows = snap.docs.map((d) => ({ ...(d.data() || {}), id: String(d.data()?.id || d.id) }));
-      }
-    } else {
-      const snap = await withDirectTimeout(
-        reader.fbFs.getDocs(reader.fbFs.collection(reader.fsDb, 'rooms')),
-        timeoutMs,
-        null
-      );
-      if (snap?.docs) {
-        rows = snap.docs.map((d) => ({ ...(d.data() || {}), id: String(d.data()?.id || d.id) }));
-      }
-    }
-    if (rows.length > 0) {
-      directFsCache.rooms = rows;
-      directFsCache.roomsAt = Date.now();
-    }
-    return rows;
-  } catch (err) {
-    console.warn('[DirectFirestoreReader] rooms fetch warning:', err?.message || err);
-    return [];
-  }
-}
-
-function scheduleDbInitRetry() {
-  if (dbReady || dbInitInFlight || dbInitRetryTimer || isShuttingDown) return;
-  const idx = Math.min(dbInitAttempt, DB_INIT_RETRY_DELAYS_MS.length - 1);
-  const delayMs = DB_INIT_RETRY_DELAYS_MS[Math.max(0, idx)];
-  console.warn(`[Firebase Init] Retrying initialization in ${Math.round(delayMs / 1000)}s (attempt #${dbInitAttempt + 1})...`);
-  dbInitRetryTimer = setTimeout(() => {
-    dbInitRetryTimer = null;
-    startDbInitialization();
-  }, delayMs);
-  if (typeof dbInitRetryTimer.unref === 'function') dbInitRetryTimer.unref();
-}
-
-function startDbInitialization(hooks = null) {
-  if (hooks) dbEventHooksRef = hooks;
-  if (dbReady) return Promise.resolve(true);
-  if (dbInitInFlight && dbInitPromise) return dbInitPromise;
-  if (dbInitRetryTimer) {
-    clearTimeout(dbInitRetryTimer);
-    dbInitRetryTimer = null;
-  }
-
-  dbInitInFlight = true;
-  dbInitAttempt += 1;
-  const attemptNo = dbInitAttempt;
-  const initPromise = db
-    .init(dbEventHooksRef || {})
-    .then(() => {
-      dbReady = true;
-      dbInitInFlight = false;
-      dbInitAttempt = 0;
-      if (dbInitRetryTimer) {
-        clearTimeout(dbInitRetryTimer);
-        dbInitRetryTimer = null;
-      }
-
-      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
-      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
-        rebuildCachedIconVersionOutputs(bootIconVer);
-      }
-
-      // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
-      restoreQuizBotOnStartup();
-
-      if (!backgroundLoopsStarted) {
-        backgroundLoopsStarted = true;
-        // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
-        startVirtualMembersLoop();
-        startMuteExpiryMonitor();
-        startPresenceSweeper();
-        startScheduledMessagesLoop();
-
-        // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
-        const startupPruneTimer = setTimeout(() => {
-          const rooms = db.getAllRooms();
-          rooms.forEach((rm, idx) => {
-            if (!rm?.id) return;
-            const t = setTimeout(() => {
-              pruneRoomMessagesQuietly(rm.id);
-            }, idx * 2500);
-            if (typeof t.unref === 'function') t.unref();
-          });
-        }, 45000);
-        if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
-      }
-      return true;
-    })
-    .catch((err) => {
-      dbInitInFlight = false;
-      if (dbInitPromise === initPromise) dbInitPromise = null;
-      console.error(`Background Firebase initialization error (attempt #${attemptNo}):`, err);
-      scheduleDbInitRetry();
-      return false;
-    });
-  dbInitPromise = initPromise;
-  return initPromise;
-}
-
-async function waitForDbReady(maxWaitMs = 4000) {
+async function waitForDbReady(maxWaitMs = 8000) {
   if (dbReady) return true;
-  if (!dbInitInFlight && dbEventHooksRef && !isShuttingDown) {
-    startDbInitialization();
-  }
   if (!dbInitPromise) return false;
   try {
     await Promise.race([
@@ -1226,11 +956,14 @@ async function waitForDbReady(maxWaitMs = 4000) {
   return dbReady;
 }
 
-app.use('/api', (_req, _res, next) => {
-  if (!dbReady && !dbInitInFlight && dbEventHooksRef && !isShuttingDown) {
-    startDbInitialization();
+app.use('/api', (req, _res, next) => {
+  if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
+    return next();
   }
-  return next();
+  const waitMs = (req.path === '/settings/public' || req.path === '/ban-status') ? 1200 : 8000;
+  return waitForDbReady(waitMs)
+    .then(() => next())
+    .catch(() => next());
 });
 
 function getClientIp(reqOrSocket) {
@@ -1354,7 +1087,7 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  return signToken({ sid, userId: uid, email, role: user?.role || 'member', isGuest: false });
+  return signToken({ sid, userId: uid, email, isGuest: false });
 }
 
 function extractSessionIdFromToken(token) {
@@ -1774,54 +1507,17 @@ async function resolveAuthUserFromTokenAsync(token, telemetry = {}, outMeta = nu
   const cleanToken = String(token || '').trim();
   const payload = verifyToken(cleanToken);
   if (!payload) return null;
-  const driverReady = isDbDriverReady();
-  if (payload.sid && driverReady) {
+  if (payload.sid) {
     await db.ensureSessionLoadedById(payload.sid);
   }
   if (!payload.isGuest && payload.userId) {
-    let row = null;
-    if (driverReady) {
-      row = forceFreshDb
-        ? await db.refreshUserFromDb(payload.userId)
-        : await db.ensureUserLoadedById(payload.userId);
-      if (!row && payload.email) {
-        row = await db.ensureUserLoadedByEmail(payload.email);
-      }
-    } else {
-      row = db.findUserById(payload.userId);
+    let row = forceFreshDb
+      ? await db.refreshUserFromDb(payload.userId)
+      : await db.ensureUserLoadedById(payload.userId);
+    if (!row && payload.email) {
+      row = await db.ensureUserLoadedByEmail(payload.email);
     }
-    if (!row) {
-      row = await directFetchFirestoreUserById(payload.userId, 4000);
-      if (!row && payload.email) {
-        const directUsers = await directFetchFirestoreUsers(4500);
-        const targetMail = String(payload.email).trim().toLowerCase();
-        row = directUsers.find((u) => u && String(u.email || '').trim().toLowerCase() === targetMail) || null;
-      }
-      if (!row) return null;
-      const resolvedFromStore = resolveAuthUserFromToken(cleanToken, telemetry, outMeta);
-      if (resolvedFromStore) return resolvedFromStore;
-      if (!db.isSupremeOwnerEmail(row.email) && row.role !== 'site_owner') {
-        const { ip, deviceId, fingerprint } = telemetry || {};
-        const ban = db.isTargetBanned({
-          targetKey: `user:${row.id}`,
-          email: row.email,
-          ipAddress: ip,
-          deviceId,
-          fingerprint
-        });
-        if (ban || row.isBanned === true || row.is_banned === 1) {
-          return { banned: true };
-        }
-      }
-      if (!validateAndTouchSession(payload, { role: row.role, telemetry, userRow: row })) {
-        return null;
-      }
-      if (outMeta) {
-        outMeta.payload = payload;
-        outMeta.rawToken = cleanToken;
-      }
-      return mapUserRow(row);
-    }
+    if (!row) return null;
   }
   return resolveAuthUserFromToken(cleanToken, telemetry, outMeta);
 }
@@ -3688,7 +3384,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3781,7 +3477,7 @@ app.post('/api/register', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3818,83 +3514,17 @@ app.post('/api/login', async (req, res) => {
     }
 
     let row = db.findUserByIdentifier(cleanId);
-    if (!row && cleanId.includes('@') && isDbDriverReady()) {
+    if (!row && cleanId.includes('@')) {
       row = await db.ensureUserLoadedByEmail(cleanId);
     }
-
-    const normalizeLoginId = (val) =>
-      String(val || '')
-        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
-        .normalize('NFC')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-    const stripTatweel = (val) => normalizeLoginId(val).replace(/\u0640+/g, '');
-
-    let ok = false;
-    let matchedAnyCandidate = false;
-    const tryMatchUsersList = async (usersList, lookupFullRowFn) => {
-      const needleNorm = normalizeLoginId(cleanId);
-      const needleNoTatweel = stripTatweel(cleanId);
-      const exactCandidates = [];
-      const fuzzyCandidates = [];
-      for (const u of usersList) {
-        if (!u || !u.id) continue;
-        const uName = normalizeLoginId(u.username);
-        const uMail = normalizeLoginId(u.email);
-        const uDisp = normalizeLoginId(u.display_name);
-        if (needleNorm && (uName === needleNorm || uMail === needleNorm || (uDisp && uDisp === needleNorm))) {
-          exactCandidates.push(u);
-        } else if (
-          needleNoTatweel &&
-          (stripTatweel(u.username) === needleNoTatweel || (u.display_name && stripTatweel(u.display_name) === needleNoTatweel))
-        ) {
-          fuzzyCandidates.push(u);
-        }
-      }
-      const seenIds = new Set();
-      const candidates = [];
-      for (const c of [...exactCandidates, ...fuzzyCandidates]) {
-        if (seenIds.has(c.id)) continue;
-        seenIds.add(c.id);
-        candidates.push(c);
-        if (candidates.length >= 5) break;
-      }
-      for (const cand of candidates) {
-        const full = lookupFullRowFn(cand) || cand;
-        if (!full || typeof full.password_hash !== 'string' || !full.password_hash) continue;
-        matchedAnyCandidate = true;
-        if (await bcrypt.compare(cleanPass, full.password_hash)) {
-          row = full;
-          ok = true;
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (row && typeof row.password_hash === 'string' && row.password_hash) {
-      matchedAnyCandidate = true;
-      ok = await bcrypt.compare(cleanPass, row.password_hash);
-    } else if (!row) {
-      const cachedUsers = typeof db.getAllRegisteredUsers === 'function' ? db.getAllRegisteredUsers() : [];
-      if (cachedUsers.length > 0) {
-        await tryMatchUsersList(cachedUsers, (u) => db.findUserById(u.id));
-      }
-      if (!matchedAnyCandidate) {
-        const directUsers = await directFetchFirestoreUsers(6000);
-        if (directUsers.length > 0) {
-          await tryMatchUsersList(directUsers, (u) => db.findUserById(u.id) || u);
-        }
-      }
-    }
-
-    if (!matchedAnyCandidate) {
+    if (!row) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
       recordRateLimitHit(failIdKey, 120000);
       return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
-    if (!ok || !row) {
+
+    const ok = await bcrypt.compare(cleanPass, row.password_hash);
+    if (!ok) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
       recordRateLimitHit(failIdKey, 120000);
       return res.status(401).json({ error: 'كلمة المرور غير صحيحة.' });
@@ -3903,10 +3533,8 @@ app.post('/api/login', async (req, res) => {
     clearRateLimitBucket(failIpKey);
     clearRateLimitBucket(failIdKey);
 
-    const hasInStore = Boolean(db.findUserById(row.id));
     if (db.isSupremeOwnerEmail(row.email)) {
-      if (hasInStore) db.ensureSupremeOwnerAccount(row.id);
-      row.role = 'site_owner';
+      db.ensureSupremeOwnerAccount(row.id);
     } else {
       const ban = db.isTargetBanned({
         targetKey: `user:${row.id}`,
@@ -3923,12 +3551,10 @@ app.post('/api/login', async (req, res) => {
       }
     }
 
-    if (hasInStore) {
-      if (cleanFuid) db.linkUserFirebaseUid(row.id, cleanFuid);
-      db.updateUserIp(row.id, ip, deviceId, { fingerprint, userAgent, country });
-    }
-    const freshRow = db.findUserById(row.id) || row;
-    if (hasInStore) db.syncUserStateDoc(freshRow);
+    if (cleanFuid) db.linkUserFirebaseUid(row.id, cleanFuid);
+    db.updateUserIp(row.id, ip, deviceId, { fingerprint, userAgent, country });
+    const freshRow = db.findUserById(row.id);
+    db.syncUserStateDoc(freshRow);
     const mapped = mapUserRow(freshRow);
     recentRoomPresence.delete(mapped.key);
     const prevGrace = pendingGrace.get(mapped.key);
@@ -3941,7 +3567,6 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     return res.json({
       token,
       sessionId: extractSessionIdFromToken(token),
@@ -3997,7 +3622,6 @@ app.post('/api/guest', async (req, res) => {
       guestName: user.name,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     return res.json({
       token,
       sessionId: extractSessionIdFromToken(token),
@@ -4065,7 +3689,6 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
-      db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -10586,7 +10209,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
-async function handleOwnerActionRequest(req, res) {
+app.post('/api/owner/action', requireOwner, async (req, res) => {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
@@ -11127,9 +10750,7 @@ async function handleOwnerActionRequest(req, res) {
   }
 
   return res.status(400).json({ error: 'إجراء غير معروف.' });
-}
-app.post('/api/owner/action', requireOwner, handleOwnerActionRequest);
-app.post('/api/owner/command', requireOwner, handleOwnerActionRequest);
+});
 
 app.get('/api/owner/backup', requireOwner, async (_req, res) => {
   try {
@@ -11737,50 +11358,24 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const activeMute = db.getActiveMute(entry.key, joined.room?.id || initialRoomId);
 
   const viewerIsOwner = isViewerSupremeOwner(entry);
-  let roomsPayload = buildRoomsPayload(viewerIsOwner);
-  let effectiveRoomState = joined;
-  if (roomsPayload.length === 0) {
-    const directRooms = await directFetchFirestoreRooms(4000);
-    if (directRooms.length > 0) {
-      const boost = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
-      roomsPayload = directRooms.map((r) => ({
-        ...db.sanitizeRoomForPublic(r),
-        realOnlineCount: 0,
-        onlineCount: boost
-      }));
-      if (effectiveRoomState?.error) {
-        const picked = directRooms.find((r) => r.id === requestedRoom) || directRooms[0];
-        effectiveRoomState = {
-          room: db.sanitizeRoomForPublic(picked),
-          messages: [],
-          roomUsers: getRoomUsersList(picked.id, viewerIsOwner),
-          mics: getPublicMicSlots(picked.id),
-          roomKingKey: computeRoomKingKey(picked.id)
-        };
-      }
-    }
-  }
-  const currentRoomId = effectiveRoomState.room?.id || initialRoomId;
-  const userPms = db.getPrivateMessagesForUser(entry.key) || [];
-  const unreadPmCount = userPms.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
+  const currentRoomId = joined.room?.id || initialRoomId;
   return res.json({
     user: freshUser,
     settings: db.getPublicSiteSettings(),
     ranks: db.getAllRanks(),
     emojis: db.getAllCustomEmojis(),
-    rooms: roomsPayload,
+    rooms: buildRoomsPayload(viewerIsOwner),
     onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
     persistentMembers: buildPersistentMembersList(viewerIsOwner),
     presenceSeq,
     roomsSeq: roomsListSeq,
     roomUsersSeq: getRoomUsersSeq(currentRoomId),
-    unreadPmCount,
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
     giftsCatalog: db.getGiftsCatalog(),
     framesCatalog: getEffectiveFramesCatalog(),
     activeMute: activeMute ? buildSanitizedMutePayload(activeMute, currentRoomId) : null,
-    roomState: effectiveRoomState
+    roomState: joined
   });
 });
 
@@ -11824,9 +11419,6 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
   const needOnline = clientPresenceSeq !== presenceSeq;
   const needRoomUsers = clientRoomUsersSeq !== curRoomUsersSeq;
 
-  const curUserPms = db.getPrivateMessagesForUser(entry.key) || [];
-  const unreadPmCount = curUserPms.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
-
   return res.json({
     ok: true,
     ts: nowMs,
@@ -11845,7 +11437,6 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     deletedMsgIds,
     updatedMessages,
     activeMute: buildSanitizedMutePayload(activeMute, roomId),
-    unreadPmCount,
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     quizBot: {
       active: Boolean(qBot && qBot.active),
@@ -11859,7 +11450,6 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
   }
   return res.json({ ok: true });
 });
@@ -12660,7 +12250,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
-function handleMicSpeakingRequest(req, res) {
+app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.json({ ok: true });
@@ -12673,9 +12263,7 @@ function handleMicSpeakingRequest(req, res) {
     syncRoomMicsToFirestore(roomId);
   }
   return res.json({ ok: true });
-}
-app.post('/api/chat/mics/speaking', requireAuth, handleMicSpeakingRequest);
-app.post('/api/chat/mics/speaking-level', requireAuth, handleMicSpeakingRequest);
+});
 
 app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
@@ -12705,17 +12293,6 @@ app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
     db.deleteWebRtcSignalDoc(signalId);
   }, 45000);
   return res.json({ ok: true, id: signalId });
-});
-
-app.post('/api/chat/webrtc/signal/ack', requireAuth, (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.slice(0, 50) : [];
-  for (const id of ids) {
-    const cleanId = String(id || '').trim();
-    if (cleanId && /^[A-Za-z0-9_.:-]{1,128}$/.test(cleanId)) {
-      db.deleteWebRtcSignalDoc(cleanId);
-    }
-  }
-  return res.json({ ok: true });
 });
 
 app.post('/api/chat/youtube', requireAuth, async (req, res) => {
@@ -13646,9 +13223,7 @@ io = new SocketIOServer(server, {
 
 io.use(async (socket, next) => {
   try {
-    if (!dbReady && !dbInitInFlight && dbEventHooksRef && !isShuttingDown) {
-      startDbInitialization();
-    }
+    if (!dbReady) await waitForDbReady();
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
@@ -14005,77 +13580,110 @@ function start() {
     scheduleQuizBotStartupRestore();
   });
 
-  startDbInitialization({
-    onMessageAdded(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      if (msg.is_ghost_only) {
-        emitToUserKey(msg.sender_key, 'new_message', msg);
-      } else {
-        io.to(msg.room_id).emit('new_message', msg);
+  dbInitPromise = db
+    .init({
+      onMessageAdded(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        if (msg.is_ghost_only) {
+          emitToUserKey(msg.sender_key, 'new_message', msg);
+        } else {
+          io.to(msg.room_id).emit('new_message', msg);
+        }
+        scheduleQuietRoomPruneCheck(msg.room_id);
+      },
+      onMessageUpdated(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        io.to(msg.room_id).emit('message_updated', msg);
+      },
+      onMessageDeleted(msgId, roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('message_deleted', { id: msgId, roomId });
+      },
+      onRoomCleared(roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('room_cleared', { roomId });
+      },
+      onRoomClearedAll() {
+        if (!io) return;
+        for (const r of db.getAllRooms()) {
+          io.to(r.id).emit('room_cleared', { roomId: r.id });
+        }
+      },
+      onPrivateMessage(pm) {
+        if (!io || !pm) return;
+        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
+        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
+      },
+      onNotification(notif) {
+        if (!io || !notif) return;
+        if (notif.target_key === '*') {
+          io.emit('notification', notif);
+        } else if (notif.target_key) {
+          emitToUserKey(notif.target_key, 'notification', notif);
+        }
+      },
+      onEmojisChanged(emojis) {
+        if (!io) return;
+        io.emit('emojis', emojis || db.getAllCustomEmojis());
+      },
+      onFramesChanged() {
+        if (!io) return;
+        io.emit('frames_catalog', getEffectiveFramesCatalog());
+      },
+      onGiftsChanged(gifts) {
+        if (!io) return;
+        io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+      },
+      onUsersChanged() {
+        scheduleBroadcastPersistentMembers();
+      },
+      onRanksChanged(ranks) {
+        if (!io) return;
+        io.emit('ranks', ranks || db.getAllRanks());
+      },
+      onSettingsChanged(settings) {
+        const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
+        if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
+          invalidateDynamicAppIconCache();
+          rebuildCachedIconVersionOutputs(syncedIconVer);
+        }
+        reconcileQuizBotWithSettings(settings);
+        if (!io) return;
+        io.emit('settings', db.getPublicSiteSettings(settings));
       }
-      scheduleQuietRoomPruneCheck(msg.room_id);
-    },
-    onMessageUpdated(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      io.to(msg.room_id).emit('message_updated', msg);
-    },
-    onMessageDeleted(msgId, roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('message_deleted', { id: msgId, roomId });
-    },
-    onRoomCleared(roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('room_cleared', { roomId });
-    },
-    onRoomClearedAll() {
-      if (!io) return;
-      for (const r of db.getAllRooms()) {
-        io.to(r.id).emit('room_cleared', { roomId: r.id });
+    })
+    .then(() => {
+      dbReady = true;
+      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
+      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
+        rebuildCachedIconVersionOutputs(bootIconVer);
       }
-    },
-    onPrivateMessage(pm) {
-      if (!io || !pm) return;
-      if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
-      if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
-    },
-    onNotification(notif) {
-      if (!io || !notif) return;
-      if (notif.target_key === '*') {
-        io.emit('notification', notif);
-      } else if (notif.target_key) {
-        emitToUserKey(notif.target_key, 'notification', notif);
-      }
-    },
-    onEmojisChanged(emojis) {
-      if (!io) return;
-      io.emit('emojis', emojis || db.getAllCustomEmojis());
-    },
-    onFramesChanged() {
-      if (!io) return;
-      io.emit('frames_catalog', getEffectiveFramesCatalog());
-    },
-    onGiftsChanged(gifts) {
-      if (!io) return;
-      io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
-    },
-    onUsersChanged() {
-      scheduleBroadcastPersistentMembers();
-    },
-    onRanksChanged(ranks) {
-      if (!io) return;
-      io.emit('ranks', ranks || db.getAllRanks());
-    },
-    onSettingsChanged(settings) {
-      const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
-      if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
-        invalidateDynamicAppIconCache();
-        rebuildCachedIconVersionOutputs(syncedIconVer);
-      }
-      reconcileQuizBotWithSettings(settings);
-      if (!io) return;
-      io.emit('settings', db.getPublicSiteSettings(settings));
-    }
-  });
+
+      // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
+      restoreQuizBotOnStartup();
+
+      // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
+      startVirtualMembersLoop();
+      startMuteExpiryMonitor();
+      startPresenceSweeper();
+      startScheduledMessagesLoop();
+
+      // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
+      const startupPruneTimer = setTimeout(() => {
+        const rooms = db.getAllRooms();
+        rooms.forEach((rm, idx) => {
+          if (!rm?.id) return;
+          const t = setTimeout(() => {
+            pruneRoomMessagesQuietly(rm.id);
+          }, idx * 2500);
+          if (typeof t.unref === 'function') t.unref();
+        });
+      }, 45000);
+      if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+    })
+    .catch((err) => {
+      console.error('Background Firebase initialization error:', err);
+    });
 }
 
 let isShuttingDown = false;
