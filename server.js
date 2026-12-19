@@ -939,77 +939,8 @@ app.get('/api/version', (_req, res) => {
 
 let dbReady = false;
 let dbInitPromise = null;
-let dbInitInFlight = false;
-let dbInitRetryTimer = null;
-let dbInitAttempt = 0;
-let dbEventHooksRef = null;
-let backgroundLoopsStarted = false;
-
-function scheduleDbInitRetry() {
-  if (dbReady || dbInitRetryTimer || !dbEventHooksRef) return;
-  const delays = [3000, 5000, 8000, 10000, 15000];
-  const delayMs = delays[Math.min(dbInitAttempt, delays.length - 1)];
-  dbInitAttempt += 1;
-  dbInitRetryTimer = setTimeout(() => {
-    dbInitRetryTimer = null;
-    startDbInitialization();
-  }, delayMs);
-  if (typeof dbInitRetryTimer.unref === 'function') dbInitRetryTimer.unref();
-}
-
-function startDbInitialization() {
-  if (dbReady || dbInitInFlight || !dbEventHooksRef) return dbInitPromise;
-  dbInitInFlight = true;
-  dbInitPromise = db
-    .init(dbEventHooksRef)
-    .then(() => {
-      dbReady = true;
-      dbInitAttempt = 0;
-      if (dbInitRetryTimer) {
-        clearTimeout(dbInitRetryTimer);
-        dbInitRetryTimer = null;
-      }
-      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
-      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
-        rebuildCachedIconVersionOutputs(bootIconVer);
-      }
-      if (!backgroundLoopsStarted) {
-        backgroundLoopsStarted = true;
-        restoreQuizBotOnStartup();
-        startVirtualMembersLoop();
-        startMuteExpiryMonitor();
-        startPresenceSweeper();
-        startScheduledMessagesLoop();
-
-        const startupPruneTimer = setTimeout(() => {
-          const rooms = db.getAllRooms();
-          rooms.forEach((rm, idx) => {
-            if (!rm?.id) return;
-            const t = setTimeout(() => {
-              pruneRoomMessagesQuietly(rm.id);
-            }, idx * 2500);
-            if (typeof t.unref === 'function') t.unref();
-          });
-        }, 45000);
-        if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
-      }
-    })
-    .catch((err) => {
-      dbReady = false;
-      console.error('Background Firebase initialization error (will retry):', err?.message || err);
-      scheduleDbInitRetry();
-    })
-    .finally(() => {
-      dbInitInFlight = false;
-    });
-  return dbInitPromise;
-}
-
-async function waitForDbReady(maxWaitMs = 15000) {
+async function waitForDbReady(maxWaitMs = 8000) {
   if (dbReady) return true;
-  if (!dbInitInFlight && dbEventHooksRef) {
-    startDbInitialization();
-  }
   if (!dbInitPromise) return false;
   try {
     await Promise.race([
@@ -1025,33 +956,14 @@ async function waitForDbReady(maxWaitMs = 15000) {
   return dbReady;
 }
 
-function sendDbLoadingResponse(res) {
-  setNoCacheHeaders(res);
-  return res.status(503).json({
-    error: 'جاري تحميل بيانات الشات من قاعدة البيانات، يرجى المحاولة بعد لحظات...',
-    dbLoading: true
-  });
-}
-
-app.use('/api', (req, res, next) => {
-  if (
-    dbReady ||
-    req.path === '/health' ||
-    req.path === '/version' ||
-    req.path === '/app-icon.png' ||
-    req.path === '/settings/public' ||
-    req.path === '/ban-status'
-  ) {
+app.use('/api', (req, _res, next) => {
+  if (dbReady || req.path === '/health' || req.path === '/version' || req.path === '/app-icon.png') {
     return next();
   }
-  return waitForDbReady(12000)
-    .then((ready) => {
-      if (!ready) {
-        return sendDbLoadingResponse(res);
-      }
-      return next();
-    })
-    .catch(() => sendDbLoadingResponse(res));
+  const waitMs = (req.path === '/settings/public' || req.path === '/ban-status') ? 1200 : 8000;
+  return waitForDbReady(waitMs)
+    .then(() => next())
+    .catch(() => next());
 });
 
 function getClientIp(reqOrSocket) {
@@ -1157,7 +1069,7 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
       userAgent: telemetry.userAgent || '',
       ttlMs: SESSION_TTL_MS
     });
-    return signToken({ sid, key: guestKey, name: guestName || 'زائر', role: 'guest', isGuest: true });
+    return signToken({ sid, key: guestKey, name: guestName || 'زائر', isGuest: true });
   }
   const uid = Number(user?.userId || user?.id);
   const email = String(user?.email || '').trim().toLowerCase();
@@ -1175,7 +1087,7 @@ function issuePersistentSessionToken({ user = null, isGuest = false, guestKey = 
     userAgent: telemetry.userAgent || '',
     ttlMs: SESSION_TTL_MS
   });
-  return signToken({ sid, userId: uid, email, role: user?.role || 'member', isGuest: false });
+  return signToken({ sid, userId: uid, email, isGuest: false });
 }
 
 function extractSessionIdFromToken(token) {
@@ -1642,9 +1554,7 @@ async function refreshReqAuthUserFromDb(req) {
 async function requireAuth(req, res, next) {
   try {
     const u = await resolveAuthFromRequestAsync(req);
-    if (!u) {
-      return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
-    }
+    if (!u) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
     if (u.banned) {
       return res.status(403).json({
         error: 'تم حظرك من الشات',
@@ -1661,9 +1571,7 @@ async function requireAuth(req, res, next) {
 async function requireRegistered(req, res, next) {
   try {
     const u = await resolveAuthFromRequestAsync(req);
-    if (!u) {
-      return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
-    }
+    if (!u) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
     if (u.banned) {
       return res.status(403).json({
         error: 'تم حظرك من الشات',
@@ -3476,7 +3384,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3569,7 +3477,7 @@ app.post('/api/register', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
+    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3605,90 +3513,17 @@ app.post('/api/login', async (req, res) => {
       });
     }
 
-    const normalizeLoginId = (val) =>
-      String(val || '')
-        .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
-        .normalize('NFC')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-    const stripTatweelId = (val) => normalizeLoginId(val).replace(/\u0640+/g, '');
-
     let row = db.findUserByIdentifier(cleanId);
-    let ok = false;
-    let matchedAnyCandidate = Boolean(row);
-
-    if (row) {
-      ok = await bcrypt.compare(cleanPass, row.password_hash);
-    }
-
     if (!row && cleanId.includes('@')) {
       row = await db.ensureUserLoadedByEmail(cleanId);
-      if (row) {
-        matchedAnyCandidate = true;
-        ok = await bcrypt.compare(cleanPass, row.password_hash);
-      }
     }
-
     if (!row) {
-      const needleNorm = normalizeLoginId(cleanId);
-      const needleNoTatweel = stripTatweelId(cleanId);
-      const allUsers = db.getAllRegisteredUsers() || [];
-      const exactNormMatches = [];
-      const looseMatches = [];
-      const seenIds = new Set();
-
-      for (const u of allUsers) {
-        if (!u || !u.id) continue;
-        const uNameNorm = normalizeLoginId(u.username);
-        const uEmailNorm = normalizeLoginId(u.email);
-        const uDispNorm = normalizeLoginId(u.display_name);
-        if (
-          needleNorm &&
-          (uNameNorm === needleNorm || uEmailNorm === needleNorm || uDispNorm === needleNorm)
-        ) {
-          if (!seenIds.has(u.id)) {
-            seenIds.add(u.id);
-            exactNormMatches.push(u.id);
-          }
-          continue;
-        }
-        if (
-          needleNoTatweel &&
-          (stripTatweelId(u.username) === needleNoTatweel ||
-            stripTatweelId(u.display_name) === needleNoTatweel)
-        ) {
-          if (!seenIds.has(u.id)) {
-            seenIds.add(u.id);
-            looseMatches.push(u.id);
-          }
-        }
-      }
-
-      const candidateIds = [...exactNormMatches, ...looseMatches].slice(0, 5);
-      if (candidateIds.length > 0) {
-        matchedAnyCandidate = true;
-        for (const cid of candidateIds) {
-          const full = db.findUserById(cid);
-          if (!full || !full.password_hash) continue;
-          const match = await bcrypt.compare(cleanPass, full.password_hash);
-          if (match) {
-            row = full;
-            ok = true;
-            break;
-          }
-        }
-      }
-    }
-
-    if (!matchedAnyCandidate || (!row && !ok)) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
       recordRateLimitHit(failIdKey, 120000);
-      return res.status(401).json({
-        error: matchedAnyCandidate ? 'كلمة المرور غير صحيحة.' : 'بيانات الدخول غير صحيحة.'
-      });
+      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
 
+    const ok = await bcrypt.compare(cleanPass, row.password_hash);
     if (!ok) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
       recordRateLimitHit(failIdKey, 120000);
@@ -3732,7 +3567,6 @@ app.post('/api/login', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    db.flushWrites({ waitJson: false, maxWaitMs: 900 }).catch(() => {});
     return res.json({
       token,
       sessionId: extractSessionIdFromToken(token),
@@ -3802,9 +3636,7 @@ app.post('/api/guest', async (req, res) => {
 app.get('/api/me', async (req, res) => {
   try {
     const u = await resolveAuthFromRequestAsync(req);
-    if (!u) {
-      return res.status(401).json({ error: 'جلسة غير صالحة.' });
-    }
+    if (!u) return res.status(401).json({ error: 'جلسة غير صالحة.' });
     if (u.banned) {
       return res.status(403).json({
         error: 'تم حظرك من الشات',
@@ -3813,7 +3645,7 @@ app.get('/api/me', async (req, res) => {
     }
     const cleanFuid = String(req.headers['x-firebase-uid'] || req.query?.firebaseUid || '').trim().slice(0, 128);
     if (cleanFuid && !u.isGuest && u.userId) {
-      try { db.linkUserFirebaseUid(u.userId, cleanFuid); } catch { /* ignore */ }
+      db.linkUserFirebaseUid(u.userId, cleanFuid);
     }
     let nextToken = req._authRawToken || '';
     const payload = req._authTokenPayload;
@@ -3857,7 +3689,6 @@ app.post('/api/logout', async (req, res) => {
     const payload = verifyToken(token);
     if (payload?.sid) {
       db.revokeUserSession(payload.sid);
-      db.flushWrites({ waitJson: false, maxWaitMs: 700 }).catch(() => {});
     }
     const uKey = payload?.isGuest ? payload?.key : (payload?.userId ? `user:${payload.userId}` : '');
     if (uKey) {
@@ -4733,18 +4564,17 @@ function collectYoutubeVideoRenderers(node, out = [], seen = new Set()) {
   if (!node || typeof node !== 'object' || out.length >= 14) return out;
   if (node.videoRenderer && node.videoRenderer.videoId) {
     const vr = node.videoRenderer;
-    const vid = String(vr.videoId || '').trim();
-    if (/^[a-zA-Z0-9_-]{11}$/.test(vid) && !seen.has(vid)) {
-      seen.add(vid);
+    if (!seen.has(vr.videoId)) {
+      seen.add(vr.videoId);
       const title = (vr.title?.runs || []).map((r) => r.text).join('') || vr.title?.simpleText || '';
       const author = (vr.ownerText?.runs || []).map((r) => r.text).join('') || (vr.longBylineText?.runs || []).map((r) => r.text).join('') || 'YouTube';
       const duration = vr.lengthText?.simpleText || vr.thumbnailOverlays?.find((o) => o?.thumbnailOverlayTimeStatusRenderer)?.thumbnailOverlayTimeStatusRenderer?.text?.simpleText || 'فيديو';
       out.push({
-        videoId: vid,
+        videoId: vr.videoId,
         title: (title || 'فيديو يوتيوب').slice(0, 120),
         author: author.slice(0, 60),
         duration,
-        thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
+        thumbnail: `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`
       });
     }
     return out;
@@ -4785,12 +4615,12 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
   if (!q) return res.status(400).json({ error: 'أدخل كلمة البحث عن أغنية أو فيديو يوتيوب.' });
 
   const results = [];
-  // 1. Direct YouTube search HTML parse (free, zero API key required)
+  // 1. Direct YouTube search HTML parse
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5500);
     const ytRes = await fetch(
-      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAQ%253D%253D`,
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
       {
         signal: controller.signal,
         headers: {
@@ -4807,7 +4637,7 @@ app.get('/api/youtube/search', requireAuth, async (req, res) => {
       collectYoutubeVideoRenderers(parsed, results);
     }
   } catch {
-    // ignore primary scrape error and try Piped fallback
+    // ignore primary scrape error and try Piped/Invidious fallback
   }
 
   // 2. Fallback to Piped public JSON API if YouTube HTML returned nothing
@@ -10379,7 +10209,7 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
-async function handleOwnerActionRequest(req, res) {
+app.post('/api/owner/action', requireOwner, async (req, res) => {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
   const botResult = await handleBotAdminAction(actor, req.body || {}, { isOwner: true });
@@ -10920,10 +10750,7 @@ async function handleOwnerActionRequest(req, res) {
   }
 
   return res.status(400).json({ error: 'إجراء غير معروف.' });
-}
-
-app.post('/api/owner/action', requireOwner, handleOwnerActionRequest);
-app.post('/api/owner/command', requireOwner, handleOwnerActionRequest);
+});
 
 app.get('/api/owner/backup', requireOwner, async (_req, res) => {
   try {
@@ -11505,12 +11332,11 @@ function startScheduledMessagesLoop() {
 }
 
 app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
-  const allRooms = db.getAllRooms();
   const telemetry = getClientTelemetry(req);
   const requestedRoom = String(req.query?.roomId || '').trim();
   const initialRoomId = requestedRoom && db.getRoomById(requestedRoom)
     ? requestedRoom
-    : (allRooms[0]?.id || 'general');
+    : (db.getAllRooms()[0]?.id || 'general');
   const existingEntry = onlinePresenceMap.get(req.authUser.key);
   const targetRoomId = existingEntry?.roomId && db.getRoomById(existingEntry.roomId)
     ? existingEntry.roomId
@@ -11529,12 +11355,10 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const freshUser = req.authUser.isGuest
     ? req.authUser
     : mapUserRow(db.findUserById(req.authUser.userId)) || req.authUser;
-  const currentRoomId = joined?.room?.id || initialRoomId;
-  const activeMute = db.getActiveMute(entry.key, currentRoomId);
+  const activeMute = db.getActiveMute(entry.key, joined.room?.id || initialRoomId);
 
   const viewerIsOwner = isViewerSupremeOwner(entry);
-  const pms = db.getPrivateMessagesForUser(entry.key) || [];
-  const unreadPmCount = pms.filter((m) => m.to_key === entry.key && Number(m.is_read) === 0).length;
+  const currentRoomId = joined.room?.id || initialRoomId;
   return res.json({
     user: freshUser,
     settings: db.getPublicSiteSettings(),
@@ -11546,7 +11370,6 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     presenceSeq,
     roomsSeq: roomsListSeq,
     roomUsersSeq: getRoomUsersSeq(currentRoomId),
-    unreadPmCount,
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
     giftsCatalog: db.getGiftsCatalog(),
@@ -11627,7 +11450,6 @@ app.post('/api/chat/logout', requireAuth, async (req, res) => {
   removeOnlinePresence(req.authUser.key);
   if (req._authTokenPayload?.sid) {
     db.revokeUserSession(req._authTokenPayload.sid);
-    db.flushWrites({ waitJson: false, maxWaitMs: 700 }).catch(() => {});
   }
   return res.json({ ok: true });
 });
@@ -11643,9 +11465,7 @@ app.post('/api/chat/rooms/:roomId/join', requireAuth, async (req, res) => {
   }
   const roomId = String(req.params.roomId || '').trim();
   const room = db.getRoomById(roomId);
-  if (!room) {
-    return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-  }
+  if (!room) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
 
   const isOwnerOrMod = entry.role === 'site_owner' || canDo(entry.role, 'manage_rooms');
   if (!isOwnerOrMod) {
@@ -12430,7 +12250,7 @@ app.post('/api/chat/mics/kick', requireAuth, async (req, res) => {
   return res.json({ ok: true, slots: getPublicMicSlots(roomId), room: rm ? db.sanitizeRoomForPublic(rm) : null });
 });
 
-function handleMicSpeakingRequest(req, res) {
+app.post('/api/chat/mics/speaking', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
   const roomId = String(req.body?.roomId || entry.roomId || '').trim();
   if (!roomId) return res.json({ ok: true });
@@ -12443,10 +12263,7 @@ function handleMicSpeakingRequest(req, res) {
     syncRoomMicsToFirestore(roomId);
   }
   return res.json({ ok: true });
-}
-
-app.post('/api/chat/mics/speaking', requireAuth, handleMicSpeakingRequest);
-app.post('/api/chat/mics/speaking-level', requireAuth, handleMicSpeakingRequest);
+});
 
 app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
   const entry = resolveOnlineSessionFromRequest(req, req.body?.roomId || null);
@@ -12476,15 +12293,6 @@ app.post('/api/chat/webrtc/signal', requireAuth, (req, res) => {
     db.deleteWebRtcSignalDoc(signalId);
   }, 45000);
   return res.json({ ok: true, id: signalId });
-});
-
-app.post('/api/chat/webrtc/signal/ack', requireAuth, (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
-  for (const rawId of ids.slice(0, 50)) {
-    const cleanId = String(rawId || '').trim();
-    if (cleanId) db.deleteWebRtcSignalDoc(cleanId);
-  }
-  return res.json({ ok: true });
 });
 
 app.post('/api/chat/youtube', requireAuth, async (req, res) => {
@@ -13415,10 +13223,7 @@ io = new SocketIOServer(server, {
 
 io.use(async (socket, next) => {
   try {
-    if (!dbReady) {
-      const ready = await waitForDbReady(12000);
-      if (!ready) return next(new Error('DB_LOADING'));
-    }
+    if (!dbReady) await waitForDbReady();
     const authHeader = String(socket.handshake?.headers?.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token = String(socket.handshake?.auth?.token || bearer || '').trim();
@@ -13775,78 +13580,110 @@ function start() {
     scheduleQuizBotStartupRestore();
   });
 
-  dbEventHooksRef = {
-    onMessageAdded(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      if (msg.is_ghost_only) {
-        emitToUserKey(msg.sender_key, 'new_message', msg);
-      } else {
-        io.to(msg.room_id).emit('new_message', msg);
+  dbInitPromise = db
+    .init({
+      onMessageAdded(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        if (msg.is_ghost_only) {
+          emitToUserKey(msg.sender_key, 'new_message', msg);
+        } else {
+          io.to(msg.room_id).emit('new_message', msg);
+        }
+        scheduleQuietRoomPruneCheck(msg.room_id);
+      },
+      onMessageUpdated(msg) {
+        if (!io || !msg || !msg.room_id) return;
+        io.to(msg.room_id).emit('message_updated', msg);
+      },
+      onMessageDeleted(msgId, roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('message_deleted', { id: msgId, roomId });
+      },
+      onRoomCleared(roomId) {
+        if (!io || !roomId) return;
+        io.to(roomId).emit('room_cleared', { roomId });
+      },
+      onRoomClearedAll() {
+        if (!io) return;
+        for (const r of db.getAllRooms()) {
+          io.to(r.id).emit('room_cleared', { roomId: r.id });
+        }
+      },
+      onPrivateMessage(pm) {
+        if (!io || !pm) return;
+        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
+        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
+      },
+      onNotification(notif) {
+        if (!io || !notif) return;
+        if (notif.target_key === '*') {
+          io.emit('notification', notif);
+        } else if (notif.target_key) {
+          emitToUserKey(notif.target_key, 'notification', notif);
+        }
+      },
+      onEmojisChanged(emojis) {
+        if (!io) return;
+        io.emit('emojis', emojis || db.getAllCustomEmojis());
+      },
+      onFramesChanged() {
+        if (!io) return;
+        io.emit('frames_catalog', getEffectiveFramesCatalog());
+      },
+      onGiftsChanged(gifts) {
+        if (!io) return;
+        io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+      },
+      onUsersChanged() {
+        scheduleBroadcastPersistentMembers();
+      },
+      onRanksChanged(ranks) {
+        if (!io) return;
+        io.emit('ranks', ranks || db.getAllRanks());
+      },
+      onSettingsChanged(settings) {
+        const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
+        if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
+          invalidateDynamicAppIconCache();
+          rebuildCachedIconVersionOutputs(syncedIconVer);
+        }
+        reconcileQuizBotWithSettings(settings);
+        if (!io) return;
+        io.emit('settings', db.getPublicSiteSettings(settings));
       }
-      scheduleQuietRoomPruneCheck(msg.room_id);
-    },
-    onMessageUpdated(msg) {
-      if (!io || !msg || !msg.room_id) return;
-      io.to(msg.room_id).emit('message_updated', msg);
-    },
-    onMessageDeleted(msgId, roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('message_deleted', { id: msgId, roomId });
-    },
-    onRoomCleared(roomId) {
-      if (!io || !roomId) return;
-      io.to(roomId).emit('room_cleared', { roomId });
-    },
-    onRoomClearedAll() {
-      if (!io) return;
-      for (const r of db.getAllRooms()) {
-        io.to(r.id).emit('room_cleared', { roomId: r.id });
+    })
+    .then(() => {
+      dbReady = true;
+      const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
+      if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
+        rebuildCachedIconVersionOutputs(bootIconVer);
       }
-    },
-    onPrivateMessage(pm) {
-      if (!io || !pm) return;
-      if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
-      if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
-    },
-    onNotification(notif) {
-      if (!io || !notif) return;
-      if (notif.target_key === '*') {
-        io.emit('notification', notif);
-      } else if (notif.target_key) {
-        emitToUserKey(notif.target_key, 'notification', notif);
-      }
-    },
-    onEmojisChanged(emojis) {
-      if (!io) return;
-      io.emit('emojis', emojis || db.getAllCustomEmojis());
-    },
-    onFramesChanged() {
-      if (!io) return;
-      io.emit('frames_catalog', getEffectiveFramesCatalog());
-    },
-    onGiftsChanged(gifts) {
-      if (!io) return;
-      io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
-    },
-    onUsersChanged() {
-      scheduleBroadcastPersistentMembers();
-    },
-    onRanksChanged(ranks) {
-      if (!io) return;
-      io.emit('ranks', ranks || db.getAllRanks());
-    },
-    onSettingsChanged(settings) {
-      const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
-      if (syncedIconVer > 0 && syncedIconVer !== cachedIconVersion) {
-        invalidateDynamicAppIconCache();
-        rebuildCachedIconVersionOutputs(syncedIconVer);
-      }
-      reconcileQuizBotWithSettings(settings);
-      if (!io) return;
-      io.emit('settings', db.getPublicSiteSettings(settings));
-    }
-  };
-  startDbInitialization();
+
+      // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
+      restoreQuizBotOnStartup();
+
+      // Anti-AFK Policy: passive 5-minute online presence reward removed; rewards occur exclusively on genuine text chat activity.
+      startVirtualMembersLoop();
+      startMuteExpiryMonitor();
+      startPresenceSweeper();
+      startScheduledMessagesLoop();
+
+      // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
+      const startupPruneTimer = setTimeout(() => {
+        const rooms = db.getAllRooms();
+        rooms.forEach((rm, idx) => {
+          if (!rm?.id) return;
+          const t = setTimeout(() => {
+            pruneRoomMessagesQuietly(rm.id);
+          }, idx * 2500);
+          if (typeof t.unref === 'function') t.unref();
+        });
+      }, 45000);
+      if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
+    })
+    .catch((err) => {
+      console.error('Background Firebase initialization error:', err);
+    });
 }
 
 let isShuttingDown = false;
