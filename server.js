@@ -459,7 +459,7 @@ function getMessageHistoryLimitForEntry(entry) {
     return 10;
   }
   const power = Math.max(1, Math.min(14, Number(db.getRankPower(entry.role)) || 2));
-  return Math.max(10, Math.min(75, (power + 1) * 5));
+  return power * 10;
 }
 
 function textContainsMemberName(text, memberName) {
@@ -944,6 +944,7 @@ app.get('/api/version', (_req, res) => {
 });
 
 let dbReady = false;
+let dbFirestoreHydrated = false;
 let dbInitPromise = null;
 let dbInitRetryTimer = null;
 let dbInitRetryAttempts = 0;
@@ -13475,7 +13476,7 @@ const roomLastPrunedAtMap = new Map();
 
 async function pruneRoomMessagesQuietly(roomId) {
   const rid = String(roomId || '').trim();
-  if (!rid || !dbReady || roomPruneInFlight.has(rid)) return;
+  if (!rid || !dbReady || !dbFirestoreHydrated || roomPruneInFlight.has(rid)) return;
   if (db.getFirestoreHealth?.()?.quotaExhausted) return;
   const now = Date.now();
   const lastAt = Number(roomLastPrunedAtMap.get(rid)) || 0;
@@ -13605,7 +13606,7 @@ function isQuotaErrorLike(err) {
 }
 
 function scheduleDbInitRetry(err) {
-  if (dbReady || isShuttingDown || dbInitRetryTimer) return;
+  if (dbFirestoreHydrated || isShuttingDown || dbInitRetryTimer) return;
   dbInitRetryAttempts += 1;
   const isQuota = isQuotaErrorLike(err) || Boolean(db.getFirestoreHealth?.()?.quotaExhausted);
   // Quota exhaustion probes once every 5 minutes (1 single read); transient errors back off gently
@@ -13619,7 +13620,7 @@ function scheduleDbInitRetry(err) {
   dbInitRetryTimer = setTimeout(() => {
     dbInitRetryTimer = null;
     dbNextInitRetryAt = null;
-    if (!dbReady && !isShuttingDown) {
+    if (!dbFirestoreHydrated && !isShuttingDown) {
       runDbInitAttempt();
     }
   }, delayMs);
@@ -13627,7 +13628,7 @@ function scheduleDbInitRetry(err) {
 }
 
 function runDbInitAttempt() {
-  if (dbReady || dbInitPromise) return dbInitPromise;
+  if (dbFirestoreHydrated || dbInitPromise) return dbInitPromise;
   dbInitPromise = db
     .init({
       onMessageAdded(msg) {
@@ -13702,6 +13703,7 @@ function runDbInitAttempt() {
     })
     .then(() => {
       dbReady = true;
+      dbFirestoreHydrated = Boolean(db.getFirestoreHealth?.()?.firestoreHydrated);
       dbInitRetryAttempts = 0;
       dbNextInitRetryAt = null;
       if (dbInitRetryTimer) {
@@ -13723,19 +13725,6 @@ function runDbInitAttempt() {
         startMuteExpiryMonitor();
         startPresenceSweeper();
         startScheduledMessagesLoop();
-
-        // Staggered one-time quiet cleanup after startup so existing rooms > 500 trim calmly
-        const startupPruneTimer = setTimeout(() => {
-          const rooms = db.getAllRooms();
-          rooms.forEach((rm, idx) => {
-            if (!rm?.id) return;
-            const t = setTimeout(() => {
-              pruneRoomMessagesQuietly(rm.id);
-            }, idx * 2500);
-            if (typeof t.unref === 'function') t.unref();
-          });
-        }, 45000);
-        if (typeof startupPruneTimer.unref === 'function') startupPruneTimer.unref();
       }
 
       if (io) {
@@ -13747,6 +13736,23 @@ function runDbInitAttempt() {
     })
     .catch((err) => {
       dbInitPromise = null;
+      // Local fallback keeps the chat online 24/7 with cached/default rooms while retrying Firestore in background
+      if (db.getStorageStatus?.()?.initialized) {
+        dbReady = true;
+        if (!backgroundLoopsStarted) {
+          backgroundLoopsStarted = true;
+          startVirtualMembersLoop();
+          startMuteExpiryMonitor();
+          startPresenceSweeper();
+          startScheduledMessagesLoop();
+        }
+        if (io) {
+          io.emit('rooms', db.getAllRooms());
+          io.emit('ranks', db.getAllRanks());
+          io.emit('settings', db.getPublicSiteSettings(db.getSiteSettings()));
+          scheduleBroadcastPersistentMembers();
+        }
+      }
       console.error('Background Firebase initialization error:', err?.message || err);
       scheduleDbInitRetry(err);
     });

@@ -16,6 +16,7 @@ const {
   runTransaction,
   query,
   where,
+  orderBy,
   limit
 } = require('firebase/firestore');
 
@@ -838,6 +839,10 @@ let fsAdminDb = null;
 let fsClientDb = null;
 let sqliteDb = null;
 let initialized = false;
+let firestoreHydrated = false;
+let localFallbackActive = false;
+let hasVerifiedLocalBackup = false;
+let degradedDefaultsActive = false;
 let initPromise = null;
 let lastFirestoreError = null;
 let lastFirestoreSyncAt = null;
@@ -851,6 +856,8 @@ const pendingWrites = new Set();
 const localEmittedMessageIds = new Set();
 
 const JSON_DATA_DIR = path.join(__dirname, 'data', 'json');
+const BACKUP_META_FILE = 'backup_meta.json';
+const MAX_CACHED_MESSAGES = 500;
 let jsonSnapshotDirty = false;
 let jsonSnapshotTimer = null;
 let periodicJsonTimer = null;
@@ -910,6 +917,12 @@ function buildOrganizedJsonBuckets() {
     'messages.json': {
       updatedAt: nowIso(),
       items: Array.from(store.messagesById.values())
+        .sort(
+          (a, b) =>
+            (Number(a?.created_at_ms) || 0) - (Number(b?.created_at_ms) || 0) ||
+            (Number(a?.id) || 0) - (Number(b?.id) || 0)
+        )
+        .slice(-MAX_CACHED_MESSAGES)
     },
     'social.json': {
       updatedAt: nowIso(),
@@ -950,11 +963,40 @@ function buildOrganizedJsonBuckets() {
     'counters.json': {
       updatedAt: nowIso(),
       counters: { ...store.counters }
+    },
+    [BACKUP_META_FILE]: {
+      source: 'firestore-live',
+      savedAt: nowIso(),
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      counts: {
+        users: store.usersById.size,
+        rooms: store.roomsById.size,
+        ranks: store.ranksByKey.size,
+        messages: Math.min(store.messagesById.size, MAX_CACHED_MESSAGES),
+        sessions: store.sessionsById.size
+      }
     }
   };
 }
 
-async function writeAllOrganizedJsonFiles() {
+function hasUsableLocalBackup() {
+  const meta = readJsonFileSafe(BACKUP_META_FILE);
+  if (!meta || meta.source !== 'firestore-live') return false;
+  if (String(meta.projectId || '') !== FIREBASE_PROJECT_ID) return false;
+  if (String(meta.databaseId || '') !== FIRESTORE_DATABASE_ID) return false;
+  const roomsJson = readJsonFileSafe('rooms.json');
+  const usersJson = readJsonFileSafe('users.json');
+  const hasRooms = Array.isArray(roomsJson?.rooms) && roomsJson.rooms.length > 0;
+  const hasUsers = Array.isArray(usersJson?.items) && usersJson.items.length > 0;
+  return hasRooms || hasUsers;
+}
+
+async function writeAllOrganizedJsonFiles({ force = false } = {}) {
+  // Never overwrite a real local backup with degraded empty defaults
+  if (!force && !firestoreHydrated && !hasVerifiedLocalBackup) {
+    return;
+  }
   if (jsonWritePromise) {
     jsonSnapshotDirty = true;
     return jsonWritePromise;
@@ -974,12 +1016,13 @@ async function writeAllOrganizedJsonFiles() {
           await fs.promises.rename(tmp, target);
         }
         lastJsonSavedAt = nowIso();
+        hasVerifiedLocalBackup = true;
       } while (jsonSnapshotDirty && pass < 2);
     } catch (err) {
       console.error('JSON persistence snapshot failed:', err.message);
     } finally {
       jsonWritePromise = null;
-      if (jsonSnapshotDirty && initialized) {
+      if (jsonSnapshotDirty && (firestoreHydrated || hasVerifiedLocalBackup)) {
         scheduleJsonSnapshot();
       }
     }
@@ -988,11 +1031,12 @@ async function writeAllOrganizedJsonFiles() {
 }
 
 function scheduleJsonSnapshot() {
+  if (!firestoreHydrated && !hasVerifiedLocalBackup) return;
   jsonSnapshotDirty = true;
   if (jsonSnapshotTimer) return;
   jsonSnapshotTimer = setTimeout(() => {
     jsonSnapshotTimer = null;
-    if (jsonSnapshotDirty && initialized) {
+    if (jsonSnapshotDirty && (firestoreHydrated || hasVerifiedLocalBackup)) {
       writeAllOrganizedJsonFiles().catch(() => {});
     }
   }, 3000);
@@ -1414,6 +1458,68 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
   }
 }
 
+async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction = 'desc' } = {}) {
+  if (isQuotaCooldownActive()) {
+    const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
+    e.code = 'resource-exhausted';
+    throw e;
+  }
+  const cap = Math.max(1, Math.min(1000, Number(maxDocs) || 300));
+  if (fsMode === 'admin') {
+    if (orderField) {
+      try {
+        const snap = await fsAdminDb.collection(colName).orderBy(orderField, direction).limit(cap).get();
+        lastFirestoreSyncAt = nowIso();
+        if (!lastInitError) lastFirestoreError = null;
+        return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+      } catch (err) {
+        if (isQuotaExhaustedError(err)) {
+          markQuotaExhausted(err, colName);
+          throw err;
+        }
+        if (isNonRetryableFirestoreError(err)) throw err;
+      }
+    }
+    try {
+      const snap = await fsAdminDb.collection(colName).limit(cap).get();
+      lastFirestoreSyncAt = nowIso();
+      if (!lastInitError) lastFirestoreError = null;
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markQuotaExhausted(err, colName);
+      else lastFirestoreError = `${colName}: ${err?.message || err}`;
+      throw err;
+    }
+  }
+  const colRef = collection(fsClientDb, colName);
+  if (orderField) {
+    try {
+      const orderedQuery = query(colRef, orderBy(orderField, direction), limit(cap));
+      const snap = await getDocsFromServer(orderedQuery);
+      lastFirestoreSyncAt = nowIso();
+      if (!lastInitError) lastFirestoreError = null;
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markQuotaExhausted(err, colName);
+        throw err;
+      }
+      if (isNonRetryableFirestoreError(err)) throw err;
+    }
+  }
+  try {
+    const cappedQuery = query(colRef, limit(cap));
+    const snap = await getDocsFromServer(cappedQuery);
+    lastFirestoreSyncAt = nowIso();
+    if (!lastInitError) lastFirestoreError = null;
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markQuotaExhausted(err, colName);
+    else lastFirestoreError = `${colName}: ${err?.message || err}`;
+    throw err;
+  }
+}
+
 async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldown = false } = {}) {
   if (!bypassQuotaCooldown && isQuotaCooldownActive()) {
     const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
@@ -1728,32 +1834,45 @@ function fsListen(colName, onChanges) {
   }
 }
 
+function shouldSkipFirestoreWrite() {
+  return isQuotaCooldownActive() || (localFallbackActive && degradedDefaultsActive && !firestoreHydrated);
+}
+
 function enqueueSet(colName, docId, data, merge = false) {
   scheduleJsonSnapshot();
+  if (shouldSkipFirestoreWrite()) return Promise.resolve();
   return trackWrite(
     fsSetDoc(colName, docId, data, merge).catch((err) => {
-      lastFirestoreError = `enqueueSet(${colName}/${docId}): ${err?.message || err}`;
-      console.error(`[Firestore enqueueSet error] ${colName}/${docId}:`, err?.message || err);
+      if (!isQuotaExhaustedError(err)) {
+        lastFirestoreError = `enqueueSet(${colName}/${docId}): ${err?.message || err}`;
+        console.error(`[Firestore enqueueSet error] ${colName}/${docId}:`, err?.message || err);
+      }
     })
   );
 }
 
 function enqueueDelete(colName, docId) {
   scheduleJsonSnapshot();
+  if (shouldSkipFirestoreWrite()) return Promise.resolve();
   return trackWrite(
     fsDeleteDoc(colName, docId).catch((err) => {
-      lastFirestoreError = `enqueueDelete(${colName}/${docId}): ${err?.message || err}`;
-      console.error(`[Firestore enqueueDelete error] ${colName}/${docId}:`, err?.message || err);
+      if (!isQuotaExhaustedError(err)) {
+        lastFirestoreError = `enqueueDelete(${colName}/${docId}): ${err?.message || err}`;
+        console.error(`[Firestore enqueueDelete error] ${colName}/${docId}:`, err?.message || err);
+      }
     })
   );
 }
 
 function enqueueBatchDelete(colName, docIds) {
   scheduleJsonSnapshot();
+  if (shouldSkipFirestoreWrite()) return Promise.resolve();
   return trackWrite(
     fsBatchDelete(colName, docIds).catch((err) => {
-      lastFirestoreError = `batchDelete(${colName}): ${err?.message || err}`;
-      console.error(`Batch delete error [${colName}]:`, err?.message || err);
+      if (!isQuotaExhaustedError(err)) {
+        lastFirestoreError = `batchDelete(${colName}): ${err?.message || err}`;
+        console.error(`Batch delete error [${colName}]:`, err?.message || err);
+      }
     })
   );
 }
@@ -2673,9 +2792,50 @@ function attachRealtimeListeners() {
   );
 }
 
+function activateLocalFallback(reason = '') {
+  if (hasUsableLocalBackup()) {
+    hydrateMissingStoreFromOrganizedJson({ hasSiteSettings: false });
+    hasVerifiedLocalBackup = true;
+    degradedDefaultsActive = false;
+    localFallbackActive = true;
+    initialized = true;
+    console.warn(
+      `[24/7 Continuity] Loaded verified local backup -> users=${store.usersById.size}, rooms=${store.roomsById.size}, ranks=${store.ranksByKey.size}, messages=${store.messagesById.size}, sessions=${store.sessionsById.size} (${reason})`
+    );
+  } else {
+    // Load safe in-memory defaults ONLY (never written to Firestore) so "الغرفة غير موجودة" never breaks the app during a quota outage
+    if (store.ranksByKey.size === 0) {
+      for (const dr of DEFAULT_RANKS) {
+        const norm = normalizeRankDoc(dr.key, { ...dr, created_at: nowIso() });
+        store.ranksByKey.set(norm.key, norm);
+      }
+    }
+    if (store.roomsById.size === 0) {
+      for (const r of DEFAULT_ROOMS) {
+        store.roomsById.set(r.id, { ...r, isActive: true });
+      }
+    }
+    degradedDefaultsActive = true;
+    localFallbackActive = true;
+    initialized = true;
+    console.warn(
+      `[24/7 Continuity] No verified local backup yet; running on in-memory defaults (Firestore untouched) until daily quota resets (${reason})`
+    );
+  }
+  ensureSupremeOwnersInStore();
+  if (!periodicJsonTimer && hasVerifiedLocalBackup) {
+    periodicJsonTimer = setInterval(() => {
+      if ((firestoreHydrated || hasVerifiedLocalBackup) && jsonSnapshotDirty) {
+        writeAllOrganizedJsonFiles().catch(() => {});
+      }
+    }, 15000);
+    if (typeof periodicJsonTimer.unref === 'function') periodicJsonTimer.unref();
+  }
+}
+
 async function init(eventHooks = {}) {
   hooks = eventHooks || {};
-  if (initialized) return;
+  if (firestoreHydrated && initialized) return;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
@@ -2689,40 +2849,40 @@ async function init(eventHooks = {}) {
         })
       ]);
 
-    // Single-pass hydration: live collections open ONE onSnapshot listener (saves 50% of Firestore reads vs getDocs + onSnapshot)
+    // Ultra-light ONE-SHOT load: ZERO persistent onSnapshot listeners, strict 500-message cap in memory
     const fetchAllCollections = () =>
       Promise.all([
-        fetchInitialViaListener('users'),
-        fetchInitialViaListener('ranks'),
-        fetchInitialViaListener('settings'),
-        fetchInitialViaListener('rooms'),
-        fetchInitialViaListener('room_staff'),
-        fetchInitialViaListener('messages'),
-        fetchInitialViaListener('custom_emojis'),
-        fetchInitialViaListener('banned_users'),
-        fetchInitialViaListener('muted_users'),
-        fsGetAll('bans', { fromServer: true }),
-        fsGetAll('mutes', { fromServer: true }),
-        fetchInitialViaListener('private_messages'),
-        fetchInitialViaListener('friendships'),
-        fetchInitialViaListener('wall_posts'),
-        fetchInitialViaListener('reports'),
-        fetchInitialViaListener('notifications'),
+        fsGetAll('users', { fromServer: true }),
+        fsGetAll('ranks', { fromServer: true }),
+        fsGetAll('settings', { fromServer: true }),
+        fsGetAll('rooms', { fromServer: true }),
+        fsGetAll('room_staff', { fromServer: true }),
+        fsGetLimited('messages', { orderField: 'created_at_ms', maxDocs: MAX_CACHED_MESSAGES, direction: 'desc' }),
+        fsGetAll('custom_emojis', { fromServer: true }),
+        fsGetLimited('banned_users', { maxDocs: 300 }),
+        fsGetLimited('muted_users', { maxDocs: 200 }),
+        fsGetLimited('bans', { maxDocs: 100 }),
+        fsGetLimited('mutes', { maxDocs: 100 }),
+        fsGetLimited('private_messages', { orderField: 'id', maxDocs: 250, direction: 'desc' }),
+        fsGetLimited('friendships', { maxDocs: 500 }),
+        fsGetLimited('wall_posts', { maxDocs: 300 }),
+        fsGetLimited('reports', { maxDocs: 250 }),
+        fsGetLimited('notifications', { orderField: 'id', maxDocs: 150, direction: 'desc' }),
         fsGetAll('counters', { fromServer: true }),
-        fetchInitialViaListener('user_sessions'),
-        fetchInitialViaListener('admin_secrets'),
-        fetchInitialViaListener('scheduled_messages'),
-        fetchInitialViaListener('staff_activity'),
-        fetchInitialViaListener('banned_devices'),
-        fetchInitialViaListener('custom_frames'),
-        fetchInitialViaListener('gifts_catalog'),
-        fetchInitialViaListener('guests')
+        fsGetLimited('user_sessions', { maxDocs: 500 }),
+        fsGetAll('admin_secrets', { fromServer: true }),
+        fsGetAll('scheduled_messages', { fromServer: true }),
+        fsGetLimited('staff_activity', { maxDocs: 200 }),
+        fsGetLimited('banned_devices', { maxDocs: 300 }),
+        fsGetAll('custom_frames', { fromServer: true }),
+        fsGetAll('gifts_catalog', { fromServer: true }),
+        fsGetLimited('guests', { maxDocs: 100 })
       ]);
 
     let loadedCollections;
     createFirestoreDriver();
 
-    // 1-read pre-flight probe: detect quota/permission errors immediately with only 1 read instead of scanning 25 collections
+    // 1-read pre-flight probe: detect quota/permission errors immediately with only 1 read
     try {
       await withTimeout(
         fsGetDoc('settings', 'site', { fromServer: true, bypassQuotaCooldown: true }),
@@ -2733,10 +2893,12 @@ async function init(eventHooks = {}) {
       lastInitError = probeErr?.message || 'Firestore pre-flight probe failed';
       if (isQuotaExhaustedError(probeErr)) {
         markQuotaExhausted(probeErr, 'init probe');
+        activateLocalFallback(lastInitError);
         throw probeErr;
       }
       if (isNonRetryableFirestoreError(probeErr)) {
         lastFirestoreError = lastInitError;
+        activateLocalFallback(lastInitError);
         throw probeErr;
       }
       console.warn('Firestore pre-flight probe warning (continuing init):', probeErr?.message || probeErr);
@@ -2764,7 +2926,14 @@ async function init(eventHooks = {}) {
       cleanupPendingListeners();
       lastInitError = lastInitErr?.message || 'Cloud Firestore connection failed';
       lastFirestoreError = lastInitError;
+      activateLocalFallback(lastInitError);
       throw lastInitErr || new Error('Cloud Firestore connection failed during init.');
+    }
+
+    // Clear degraded defaults cleanly before hydrating real Firestore documents (preserve active sessions in memory!)
+    if (degradedDefaultsActive) {
+      store.roomsById.clear();
+      store.ranksByKey.clear();
     }
 
     const [
@@ -3207,29 +3376,31 @@ async function init(eventHooks = {}) {
     await fsSetDoc('counters', 'sequences', store.counters, true);
 
     ensureSupremeOwnersInStore();
-    await writeAllOrganizedJsonFiles();
-
-    attachRealtimeListeners();
+    firestoreHydrated = true;
+    localFallbackActive = false;
+    degradedDefaultsActive = false;
     initialized = true;
     lastInitError = null;
     quotaExhaustedUntil = 0;
     quotaExhaustedMessage = null;
     lastFirestoreError = null;
     lastFirestoreSyncAt = nowIso();
+    await writeAllOrganizedJsonFiles({ force: true });
+
+    // No persistent onSnapshot listeners attached — keeps daily Firestore reads ultra-low for 24/7 operation
     if (!periodicJsonTimer) {
       periodicJsonTimer = setInterval(() => {
-        if (initialized && jsonSnapshotDirty) {
+        if ((firestoreHydrated || hasVerifiedLocalBackup) && jsonSnapshotDirty) {
           writeAllOrganizedJsonFiles().catch(() => {});
         }
       }, 15000);
       if (typeof periodicJsonTimer.unref === 'function') periodicJsonTimer.unref();
     }
     console.log(
-      `Cloud Firestore connected (${fsMode} mode) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}`
+      `Cloud Firestore connected ONE-SHOT (${fsMode} mode, no persistent listeners) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}, sessions=${store.sessionsById.size}`
     );
   })().catch((err) => {
     cleanupPendingListeners();
-    initialized = false;
     initPromise = null;
     if (!lastInitError) lastInitError = err?.message || String(err);
     throw err;
@@ -3256,7 +3427,12 @@ function getStorageStatus() {
   return {
     provider: 'firebase-firestore',
     mode: fsMode,
-    firestoreHealthy: initialized && !lastFirestoreError && !quotaExhausted,
+    firestoreHealthy: firestoreHydrated && !lastFirestoreError && !quotaExhausted,
+    firestoreHydrated,
+    localFallbackActive,
+    hasVerifiedLocalBackup,
+    degradedDefaultsActive,
+    persistentListeners: false,
     quotaExhausted,
     quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
     initError: lastInitError,
@@ -6509,11 +6685,13 @@ function addMessage({
   }
 
   store.messagesById.set(String(id), msg);
-  if (store.messagesById.size > 1800) {
+  if (store.messagesById.size > MAX_CACHED_MESSAGES + 100) {
     const entries = Array.from(store.messagesById.entries()).sort(
-      (a, b) => (Number(a[1]?.created_at_ms) || 0) - (Number(b[1]?.created_at_ms) || 0)
+      (a, b) =>
+        (Number(a[1]?.created_at_ms) || 0) - (Number(b[1]?.created_at_ms) || 0) ||
+        (Number(a[1]?.id) || 0) - (Number(b[1]?.id) || 0)
     );
-    const excess = entries.length - 1200;
+    const excess = entries.length - MAX_CACHED_MESSAGES;
     for (let i = 0; i < excess; i += 1) {
       store.messagesById.delete(entries[i][0]);
     }
@@ -8356,7 +8534,11 @@ module.exports = {
     const quotaExhausted = isQuotaCooldownActive();
     return {
       mode: fsMode,
-      healthy: initialized && !lastFirestoreError && !quotaExhausted,
+      healthy: firestoreHydrated && !lastFirestoreError && !quotaExhausted,
+      firestoreHydrated,
+      localFallbackActive,
+      hasVerifiedLocalBackup,
+      degradedDefaultsActive,
       quotaExhausted,
       quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
       initError: lastInitError,
