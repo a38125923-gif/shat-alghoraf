@@ -5944,26 +5944,38 @@ async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } 
       .map((x) => Number(x))
       .filter((n) => Number.isFinite(n) && n > 0)
   );
+  // Zero-Read Runtime: collect any additional admin log IDs from RAM instead of scanning Firestore 'reports'
+  if (clearAll && typeof db.getAdminLogs === 'function') {
+    for (const lg of db.getAdminLogs(10000)) {
+      const lid = Number(lg?.id);
+      if (Number.isFinite(lid) && lid > 0) idSet.add(lid);
+    }
+  }
   let deletedCount = 0;
+
+  if (typeof db.deleteAdminLogsFromStore === 'function') {
+    deletedCount = Math.max(deletedCount, db.deleteAdminLogsFromStore([...idSet], { clearAll }));
+  }
+
+  // If bundle mode is active, the 3s debounced bundle flush persists the deletion with zero reads
+  if (health?.bundleModeActive) {
+    for (const id of idSet) deletedAdminLogIds.add(id);
+    if (clearAll) {
+      let maxId = deletedAdminLogsUpToId;
+      for (const id of idSet) {
+        if (id > maxId) maxId = id;
+      }
+      deletedAdminLogsUpToId = maxId;
+    }
+    return { deletedCount: Math.max(deletedCount, idSet.size), deletedIds: [...idSet] };
+  }
 
   if (mode === 'admin') {
     const adminApp = require('firebase-admin/app');
     const adminFs = require('firebase-admin/firestore');
-    if (adminApp.getApps().length > 0) {
+    if (adminApp.getApps().length > 0 && idSet.size > 0 && !health?.quotaExhausted) {
       const fsDb = adminFs.getFirestore(adminApp.getApps()[0], db.FIRESTORE_DATABASE_ID);
-      const docIdsToDelete = new Set([...idSet].map((id) => `log_${id}`));
-      if (clearAll) {
-        const snap = await fsDb.collection('reports').get();
-        snap.forEach((docSnap) => {
-          const d = docSnap.data() || {};
-          if (String(docSnap.id).startsWith('log_') || d.log_type === 'admin_log') {
-            docIdsToDelete.add(String(docSnap.id));
-            const lid = Number(d.id || String(docSnap.id).replace('log_', ''));
-            if (Number.isFinite(lid) && lid > 0) idSet.add(lid);
-          }
-        });
-      }
-      const list = [...docIdsToDelete];
+      const list = [...idSet].map((id) => `log_${id}`);
       for (let i = 0; i < list.length; i += 400) {
         const chunk = list.slice(i, i + 400);
         const batch = fsDb.batch();
@@ -5971,37 +5983,23 @@ async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } 
           batch.delete(fsDb.collection('reports').doc(docId));
         }
         await batch.commit();
-        deletedCount += chunk.length;
+        deletedCount = Math.max(deletedCount, i + chunk.length);
       }
     }
   } else if (mode === 'client') {
     const { getApps } = require('firebase/app');
     const {
       getFirestore,
-      collection,
       doc,
-      getDocs,
       deleteDoc,
       writeBatch
     } = require('firebase/firestore');
-    if (getApps().length > 0) {
+    if (getApps().length > 0 && idSet.size > 0 && !health?.quotaExhausted) {
       const fsDb = getFirestore(getApps()[0], db.FIRESTORE_DATABASE_ID);
-      const docIdsToDelete = new Set([...idSet].map((id) => `log_${id}`));
-      if (clearAll) {
-        const snap = await getDocs(collection(fsDb, 'reports'));
-        snap.forEach((docSnap) => {
-          const d = docSnap.data() || {};
-          if (String(docSnap.id).startsWith('log_') || d.log_type === 'admin_log') {
-            docIdsToDelete.add(String(docSnap.id));
-            const lid = Number(d.id || String(docSnap.id).replace('log_', ''));
-            if (Number.isFinite(lid) && lid > 0) idSet.add(lid);
-          }
-        });
-      }
-      const list = [...docIdsToDelete];
+      const list = [...idSet].map((id) => `log_${id}`);
       if (list.length === 1) {
         await deleteDoc(doc(fsDb, 'reports', list[0]));
-        deletedCount = 1;
+        deletedCount = Math.max(deletedCount, 1);
       } else {
         for (let i = 0; i < list.length; i += 400) {
           const chunk = list.slice(i, i + 400);
@@ -6010,7 +6008,7 @@ async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } 
             batch.delete(doc(fsDb, 'reports', docId));
           }
           await batch.commit();
-          deletedCount += chunk.length;
+          deletedCount = Math.max(deletedCount, i + chunk.length);
         }
       }
     }
@@ -6024,7 +6022,7 @@ async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } 
           if (clearAll) {
             const stmt = localDb.prepare("DELETE FROM kv_docs WHERE col = 'reports' AND doc_id LIKE 'log_%'");
             const info = stmt.run();
-            deletedCount = Number(info?.changes || 0);
+            deletedCount = Math.max(deletedCount, Number(info?.changes || 0));
           } else {
             const stmt = localDb.prepare("DELETE FROM kv_docs WHERE col = 'reports' AND doc_id = ?");
             for (const id of idSet) {
@@ -13475,21 +13473,10 @@ const roomPruneInFlight = new Set();
 const roomLastPrunedAtMap = new Map();
 
 async function pruneRoomMessagesQuietly(roomId) {
+  // Zero-Read Runtime: db.js automatically caps messages in RAM and chunked bundles to the newest 500.
   const rid = String(roomId || '').trim();
-  if (!rid || !dbReady || !dbFirestoreHydrated || roomPruneInFlight.has(rid)) return;
-  if (db.getFirestoreHealth?.()?.quotaExhausted) return;
-  const now = Date.now();
-  const lastAt = Number(roomLastPrunedAtMap.get(rid)) || 0;
-  if (now - lastAt < ROOM_PRUNE_MIN_INTERVAL_MS) return;
-
-  // Check in-memory live count first so we never burn Firestore reads on rooms <= cap
-  if (typeof db.getRoomMessages === 'function') {
-    const cachedMsgs = db.getRoomMessages(rid, ROOM_MESSAGE_RETENTION_CAP + 1);
-    if (Array.isArray(cachedMsgs) && cachedMsgs.length <= ROOM_MESSAGE_RETENTION_CAP) {
-      roomLastPrunedAtMap.set(rid, Date.now());
-      return;
-    }
-  }
+  if (rid) roomLastPrunedAtMap.set(rid, Date.now());
+  return;
 
   roomPruneInFlight.add(rid);
   try {
