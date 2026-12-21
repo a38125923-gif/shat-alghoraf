@@ -15866,3 +15866,340 @@ body.page-visibility-hidden *::after {
   flex-shrink: 0;
 }
 
+/* ==========================================================================
+   3D ELEVATED GLASS MESSAGE CARDS, DROP-SHADOW NAMES & TACTILE BUTTONS
+   (Ultra-fast mobile GPU performance — ZERO backdrop-filter blur on cards)
+   (100% compatible with Free Color Switcher & Theme CSS Variables)
+   ========================================================================== */
+:root {
+  --glass3d-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(241, 245, 249, 0.92) 100%);
+  --glass3d-card-bg-alt: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 0%, rgba(226, 232, 240, 0.72) 100%);
+  --glass3d-top-edge: rgba(255, 255, 255, 0.92);
+  --glass3d-border: var(--border-soft, rgba(15, 23, 42, 0.1));
+  --glass3d-outer-shadow: 0 2px 6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --glass3d-avatar-ring: rgba(255, 255, 255, 0.72);
+  --glass3d-avatar-shadow: 0 3px 8px rgba(15, 23, 42, 0.28), 0 1px 2px rgba(15, 23, 42, 0.18);
+  --glass3d-name-shadow: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.32));
+  --tactile-top-glow: rgba(255, 255, 255, 0.26);
+  --tactile-bottom-lip: rgba(0, 0, 0, 0.28);
+  --tactile-drop-shadow: 0 3px 7px rgba(2, 6, 23, 0.28);
+}
+
+.chat-stage.is-light-stage {
+  --glass3d-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(241, 245, 249, 0.9) 100%);
+  --glass3d-card-bg-alt: linear-gradient(180deg, rgba(248, 250, 252, 0.95) 0%, rgba(226, 232, 240, 0.74) 100%);
+  --glass3d-top-edge: rgba(255, 255, 255, 0.96);
+  --glass3d-border: rgba(15, 23, 42, 0.09);
+  --glass3d-outer-shadow: 0 2px 7px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --glass3d-name-shadow: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.34));
+}
+
+.chat-stage.is-dark-stage,
+.chat-stage.night-atmosphere-active {
+  --glass3d-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(15, 23, 42, 0.28) 100%);
+  --glass3d-card-bg-alt: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(2, 6, 23, 0.36) 100%);
+  --glass3d-top-edge: rgba(255, 255, 255, 0.2);
+  --glass3d-border: var(--border-soft, rgba(148, 163, 184, 0.18));
+  --glass3d-outer-shadow: 0 3px 9px rgba(2, 6, 23, 0.34), 0 1px 2px rgba(2, 6, 23, 0.24);
+  --glass3d-avatar-ring: rgba(255, 255, 255, 0.36);
+  --glass3d-avatar-shadow: 0 3px 10px rgba(2, 6, 23, 0.55), 0 1px 3px rgba(2, 6, 23, 0.35);
+  --glass3d-name-shadow: drop-shadow(0 1px 1.6px rgba(2, 6, 23, 0.72));
+}
+
+#appView.user-custom-theme-active.user-theme-is-light {
+  --glass3d-top-edge: rgba(255, 255, 255, 0.88);
+  --glass3d-border: var(--user-theme-border, rgba(15, 23, 42, 0.14));
+  --glass3d-outer-shadow: 0 2px 7px rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --glass3d-name-shadow: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.34));
+  --tactile-top-glow: rgba(255, 255, 255, 0.65);
+  --tactile-bottom-lip: rgba(15, 23, 42, 0.16);
+  --tactile-drop-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+#appView.user-custom-theme-active.user-theme-is-dark {
+  --glass3d-top-edge: rgba(255, 255, 255, 0.2);
+  --glass3d-border: var(--user-theme-border, rgba(255, 255, 255, 0.14));
+  --glass3d-outer-shadow: 0 3px 9px rgba(2, 6, 23, 0.34), 0 1px 2px rgba(2, 6, 23, 0.22);
+  --glass3d-name-shadow: drop-shadow(0 1px 1.6px rgba(2, 6, 23, 0.72));
+  --tactile-top-glow: rgba(255, 255, 255, 0.22);
+  --tactile-bottom-lip: rgba(0, 0, 0, 0.34);
+  --tactile-drop-shadow: 0 3px 8px rgba(2, 6, 23, 0.34);
+}
+
+/* 1. 3D ELEVATED GLASS MESSAGE CARDS (NO BLUR FOR SMOOTH 60FPS SCROLLING) */
+#chatFeed {
+  padding: 4px 0 6px;
+  gap: 4px;
+}
+
+#chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me) {
+  width: calc(100% - 10px);
+  max-width: calc(100% - 10px);
+  margin: 0 5px;
+  border-radius: 12px;
+  border: 1px solid var(--glass3d-border);
+  border-top: 1px solid var(--glass3d-top-edge);
+  box-shadow: inset 0 1px 0 var(--glass3d-top-edge), var(--glass3d-outer-shadow);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.chat-stage.is-light-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(odd) {
+  background: var(--glass3d-card-bg);
+  border: 1px solid var(--glass3d-border);
+  border-top-color: var(--glass3d-top-edge);
+}
+
+.chat-stage.is-light-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(even) {
+  background: var(--glass3d-card-bg-alt);
+  border: 1px solid var(--glass3d-border);
+  border-top-color: var(--glass3d-top-edge);
+}
+
+.chat-stage.is-dark-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(odd),
+.chat-stage.night-atmosphere-active #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(odd) {
+  background: var(--glass3d-card-bg);
+  border: 1px solid var(--glass3d-border);
+  border-top-color: var(--glass3d-top-edge);
+}
+
+.chat-stage.is-dark-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(even),
+.chat-stage.night-atmosphere-active #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me):nth-child(even) {
+  background: var(--glass3d-card-bg-alt);
+  border: 1px solid var(--glass3d-border);
+  border-top-color: var(--glass3d-top-edge);
+}
+
+/* Free color switcher harmonized card borders & elevation (preserves dynamic theme bg) */
+#appView.user-custom-theme-active #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me) {
+  border: 1px solid var(--user-theme-border, var(--glass3d-border));
+  border-top-color: var(--glass3d-top-edge);
+  box-shadow: inset 0 1px 0 var(--glass3d-top-edge), var(--glass3d-outer-shadow);
+}
+
+/* Subtle rank-tier elevated accents */
+#chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-vip:not(.owner-portal-card) {
+  box-shadow: inset 0 1px 0 var(--glass3d-top-edge), 0 2px 8px rgba(2, 132, 199, 0.16), var(--glass3d-outer-shadow);
+}
+
+#chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-admin:not(.owner-portal-card) {
+  box-shadow: inset 0 1px 0 var(--glass3d-top-edge), 0 2px 8px rgba(37, 99, 235, 0.15), var(--glass3d-outer-shadow);
+}
+
+#chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-owner.owner-gold-glass-fallback {
+  box-shadow: inset 0 1px 0 rgba(254, 243, 199, 0.48), 0 3px 10px rgba(180, 83, 9, 0.22);
+}
+
+/* Elevated spacing & subtle top rim on special/mention/bot cards (keeps golden bot styling intact) */
+#chatFeed > .cody-msg-row.admin-notice-row,
+#chatFeed > .cody-msg-row.gift-msg-row,
+#chatFeed > .cody-msg-row.mention-for-me,
+#chatFeed > .cody-msg-row.welcome-bot-msg-card,
+#chatFeed > .cody-msg-row.quiz-bot-msg-card {
+  width: calc(100% - 10px);
+  max-width: calc(100% - 10px);
+  margin: 1px 5px;
+  border-radius: 12px;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+#chatFeed > .cody-msg-row.admin-notice-row,
+#chatFeed > .cody-msg-row.gift-msg-row,
+#chatFeed > .cody-msg-row.mention-for-me {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62), var(--glass3d-outer-shadow);
+}
+
+#chatFeed > .cody-msg-row.welcome-bot-msg-card.wbot-color-royal_gold,
+#chatFeed > .cody-msg-row.quiz-bot-msg-card.quiz-style-royal_gold {
+  box-shadow: inset 0 1px 0 rgba(254, 243, 199, 0.42), 0 4px 14px rgba(245, 158, 11, 0.26) !important;
+}
+
+#chatFeed > .cody-msg-row.welcome-bot-msg-card:not(.wbot-color-royal_gold),
+#chatFeed > .cody-msg-row.quiz-bot-msg-card:not(.quiz-style-royal_gold) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 12px rgba(2, 6, 23, 0.24);
+}
+
+#chatFeed > .cody-msg-row.owner-royal-msg-row,
+#chatFeed > .cody-msg-row.royal-rank-join-card {
+  box-shadow: inset 0 1px 0 rgba(254, 243, 199, 0.28), 0 4px 12px rgba(2, 6, 23, 0.3);
+}
+
+/* 2. DECORATED GRADIENT NAMES (filter: drop-shadow preserves background-clip: text), GLOSSY 3D RANK BADGES & UNCLIPPED AVATARS */
+.sender-name-btn.name-grad-gold_royal .name-anim-text,
+.sender-name-btn.name-grad-cyan_neon .name-anim-text,
+.sender-name-btn.name-grad-rose_fire .name-anim-text,
+.sender-name-btn.name-grad-emerald_aurora .name-anim-text,
+.sender-name-btn.name-grad-violet_galaxy .name-anim-text,
+.shine-gold_shimmer,
+.shine-rainbow_wave,
+.shine-diamond_sparkle,
+.shine-crimson_pulse,
+.shine-emerald_glitter,
+.shine-royal_aura,
+.owner-hologram-text {
+  text-shadow: none !important;
+  filter: var(--glass3d-name-shadow);
+}
+
+.rank-badge,
+.join-royal-rank-badge,
+.welcome-bot-badge,
+.quiz-bot-badge {
+  border-top-color: rgba(255, 255, 255, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+    0 2px 5px rgba(2, 6, 23, 0.22);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.22);
+}
+
+.rank-icon-mini,
+.rank-badge-img {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 1px 3px rgba(2, 6, 23, 0.26);
+}
+
+/* Circular elevated shadows around avatars & animated frames WITHOUT clipping frames */
+.avatar-wrap,
+.msg-avatar-trigger,
+.avatar-btn,
+.drop-header-avatar-box,
+.drop-header-avatar-box .avatar-wrap {
+  overflow: visible !important;
+}
+
+.avatar-core-circle {
+  box-shadow:
+    0 0 0 1.5px var(--glass3d-avatar-ring),
+    var(--glass3d-avatar-shadow),
+    inset 0 1px 2px rgba(255, 255, 255, 0.28);
+}
+
+.avatar-frame-overlay,
+.avatar-frame-img-overlay {
+  filter: drop-shadow(0 2px 4px rgba(2, 6, 23, 0.34));
+}
+
+/* 3. TACTILE 3D GLASS/METALLIC BUTTONS & ICONS (DUAL SHADOW + ACTIVE PRESS) */
+.cody-topbar .top-icon-btn,
+.cody-footerbar .footer-nav-btn,
+.room-topic-subbar .top-room-name-btn,
+.room-topic-subbar .subbar-mics-toggle-btn,
+.cody-bottom-bar .input-tool-btn,
+.cody-bottom-bar .inside-emoji-btn,
+.cody-bottom-bar .send-circle-btn,
+.radio-switch-mini,
+.divider-circle-btn {
+  transition: transform 0.1s ease, box-shadow 0.14s ease, background-color 0.16s ease, filter 0.14s ease;
+}
+
+.cody-topbar .top-icon-btn {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.03) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 var(--tactile-top-glow),
+    inset 0 -1px 0 var(--tactile-bottom-lip),
+    var(--tactile-drop-shadow);
+}
+
+.cody-topbar .top-icon-btn.gold-tint {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.22) 0%, rgba(180, 83, 9, 0.12) 100%);
+}
+
+.cody-footerbar .footer-nav-btn {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.02) 100%);
+  box-shadow:
+    inset 0 1px 0 var(--tactile-top-glow),
+    inset 0 -1px 0 var(--tactile-bottom-lip),
+    0 2px 5px rgba(2, 6, 23, 0.24);
+}
+
+.room-topic-subbar .top-room-name-btn,
+.room-topic-subbar .subbar-mics-toggle-btn {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+    0 2px 6px rgba(2, 6, 23, 0.2);
+}
+
+.cody-bottom-bar .input-pill-wrap {
+  box-shadow:
+    inset 0 1.5px 3px rgba(2, 6, 23, 0.14),
+    0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.cody-bottom-bar .input-tool-btn,
+.cody-bottom-bar .inside-emoji-btn,
+.radio-switch-mini,
+.divider-circle-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 var(--tactile-top-glow),
+    inset 0 -1px 0 var(--tactile-bottom-lip),
+    0 2px 6px rgba(2, 6, 23, 0.24);
+}
+
+.cody-bottom-bar .send-circle-btn {
+  background: linear-gradient(160deg, var(--user-theme-accent, var(--accent-btn, #1d4ed8)) 0%, var(--accent-btn, #1d4ed8) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.26),
+    0 4px 10px rgba(2, 6, 23, 0.34);
+}
+
+.cody-topbar .top-icon-btn .ti-ico,
+.cody-footerbar .footer-nav-btn .fn-ico,
+.cody-bottom-bar .send-circle-btn i,
+.cody-bottom-bar .input-tool-btn i {
+  filter: drop-shadow(0 1px 1px rgba(2, 6, 23, 0.3));
+}
+
+.cody-topbar .top-icon-btn:active,
+.cody-footerbar .footer-nav-btn:active,
+.room-topic-subbar .top-room-name-btn:active,
+.room-topic-subbar .subbar-mics-toggle-btn:active,
+.cody-bottom-bar .input-tool-btn:active,
+.cody-bottom-bar .inside-emoji-btn:active,
+.cody-bottom-bar .send-circle-btn:active,
+.radio-switch-mini:active,
+.divider-circle-btn:active,
+.btn-primary:active,
+.btn-secondary:active {
+  transform: translateY(1px) scale(0.93);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.3),
+    0 1px 2px rgba(2, 6, 23, 0.2);
+}
+
+/* Honor user-theme light mode contrast on tactile top/footer/tool icons */
+#appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn .ti-ico,
+#appView.user-custom-theme-active.user-theme-is-light .cody-footerbar .footer-nav-btn .fn-ico,
+#appView.user-custom-theme-active.user-theme-is-light .cody-bottom-bar .input-tool-btn i {
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.65));
+}
+
+#appView.user-custom-theme-active.user-theme-is-light .cody-footerbar .footer-nav-btn,
+#appView.user-custom-theme-active.user-theme-is-light .cody-bottom-bar .input-tool-btn {
+  border-color: var(--user-theme-border, rgba(15, 23, 42, 0.14));
+}
+
+/* Keep Simple Lite Mode featherweight */
+body.simple-lite-mode #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.welcome-bot-msg-card):not(.quiz-bot-msg-card) {
+  box-shadow: none !important;
+  border-radius: 6px;
+}
+
+body.simple-lite-mode .sender-name-btn .name-anim-text,
+body.simple-lite-mode .owner-hologram-text,
+body.simple-lite-mode .avatar-frame-overlay,
+body.simple-lite-mode .avatar-frame-img-overlay {
+  filter: none !important;
+}
+
+
