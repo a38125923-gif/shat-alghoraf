@@ -857,7 +857,20 @@ const localEmittedMessageIds = new Set();
 
 const JSON_DATA_DIR = path.join(__dirname, 'data', 'json');
 const BACKUP_META_FILE = 'backup_meta.json';
+const QUOTA_TRACKER_FILE = 'quota_tracker.json';
+const DAILY_READ_QUOTA_LIMIT = 50000;
+const QUOTA_RESET_UTC_HOUR = 8; // 08:00 UTC = 11:00 AM Yemen / Makkah (UTC+3)
 const MAX_CACHED_MESSAGES = 500;
+let quotaTrackerLoaded = false;
+let quotaTrackerSaveTimer = null;
+const quotaTracker = {
+  cycleKey: '',
+  reads: 0,
+  writes: 0,
+  lastReadAt: null,
+  lastWriteAt: null,
+  updatedAt: null
+};
 const BUNDLE_COL = 'settings';
 const BUNDLE_META_DOC_ID = 'bundle_meta';
 const BUNDLE_DOC_PREFIX = 'bundle_';
@@ -1363,6 +1376,138 @@ function isQuotaExhaustedError(err) {
   );
 }
 
+function getQuotaCycleKey(nowMs = Date.now()) {
+  const shifted = new Date(nowMs - QUOTA_RESET_UTC_HOUR * 3600 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getNextQuotaResetIso(nowMs = Date.now()) {
+  const cur = new Date(nowMs);
+  const reset = new Date(
+    Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth(), cur.getUTCDate(), QUOTA_RESET_UTC_HOUR, 0, 0, 0)
+  );
+  if (nowMs >= reset.getTime()) {
+    reset.setUTCDate(reset.getUTCDate() + 1);
+  }
+  return reset.toISOString();
+}
+
+function persistQuotaTrackerLocalSoon() {
+  if (quotaTrackerSaveTimer) return;
+  quotaTrackerSaveTimer = setTimeout(() => {
+    quotaTrackerSaveTimer = null;
+    try {
+      writeJsonAtomicSync(QUOTA_TRACKER_FILE, {
+        cycleKey: quotaTracker.cycleKey,
+        reads: quotaTracker.reads,
+        writes: quotaTracker.writes,
+        lastReadAt: quotaTracker.lastReadAt,
+        lastWriteAt: quotaTracker.lastWriteAt,
+        updatedAt: nowIso()
+      });
+    } catch {
+      // ignore local tracker save error
+    }
+  }, 1500);
+  if (typeof quotaTrackerSaveTimer.unref === 'function') quotaTrackerSaveTimer.unref();
+}
+
+function ensureQuotaCycleCurrent(nowMs = Date.now()) {
+  const currentCycle = getQuotaCycleKey(nowMs);
+  if (!quotaTrackerLoaded) {
+    quotaTrackerLoaded = true;
+    const saved = readJsonFileSafe(QUOTA_TRACKER_FILE);
+    if (saved && saved.cycleKey === currentCycle) {
+      quotaTracker.cycleKey = currentCycle;
+      quotaTracker.reads = Math.max(0, Number(saved.reads) || 0);
+      quotaTracker.writes = Math.max(0, Number(saved.writes) || 0);
+      quotaTracker.lastReadAt = saved.lastReadAt || null;
+      quotaTracker.lastWriteAt = saved.lastWriteAt || null;
+      quotaTracker.updatedAt = saved.updatedAt || null;
+      return currentCycle;
+    }
+  }
+  if (quotaTracker.cycleKey !== currentCycle) {
+    quotaTracker.cycleKey = currentCycle;
+    quotaTracker.reads = 0;
+    quotaTracker.writes = 0;
+    quotaTracker.lastReadAt = null;
+    quotaTracker.lastWriteAt = null;
+    quotaTracker.updatedAt = nowIso();
+    persistQuotaTrackerLocalSoon();
+  }
+  return currentCycle;
+}
+
+function recordFirestoreReads(count = 1) {
+  const delta = Math.max(0, Number(count) || 0);
+  if (delta <= 0) return;
+  ensureQuotaCycleCurrent();
+  quotaTracker.reads += delta;
+  const ts = nowIso();
+  quotaTracker.lastReadAt = ts;
+  quotaTracker.updatedAt = ts;
+  persistQuotaTrackerLocalSoon();
+}
+
+function recordFirestoreWrites(count = 1) {
+  const delta = Math.max(0, Number(count) || 0);
+  if (delta <= 0) return;
+  ensureQuotaCycleCurrent();
+  quotaTracker.writes += delta;
+  const ts = nowIso();
+  quotaTracker.lastWriteAt = ts;
+  quotaTracker.updatedAt = ts;
+  persistQuotaTrackerLocalSoon();
+}
+
+function getDbStats() {
+  ensureQuotaCycleCurrent();
+  const quotaExhausted = isQuotaCooldownActive();
+  const reads = Math.max(0, Number(quotaTracker.reads) || 0);
+  const writes = Math.max(0, Number(quotaTracker.writes) || 0);
+  const dailyLimit = DAILY_READ_QUOTA_LIMIT;
+  const usagePercent = Math.min(100, Number(((reads / dailyLimit) * 100).toFixed(2)));
+  const remainingReads = Math.max(0, dailyLimit - reads);
+  const remainingPercent = Math.max(0, Number((100 - usagePercent).toFixed(2)));
+  const highUsage = !quotaExhausted && usagePercent >= 75;
+  const status = quotaExhausted
+    ? 'quotaExhausted'
+    : highUsage
+      ? 'highUsage'
+      : firestoreHydrated
+        ? 'connected'
+        : 'degraded';
+  return {
+    status,
+    connected: firestoreHydrated && !quotaExhausted,
+    quotaExhausted,
+    highUsage,
+    readsToday: reads,
+    writesToday: writes,
+    dailyLimit,
+    usagePercent,
+    remainingReads,
+    remainingPercent,
+    cycleKey: quotaTracker.cycleKey,
+    resetAtUtc: getNextQuotaResetIso(),
+    resetLabel: '11:00 صباحاً بتوقيت اليمن ومكة المكرمة (08:00 UTC)',
+    lastReadAt: quotaTracker.lastReadAt,
+    lastWriteAt: quotaTracker.lastWriteAt,
+    quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
+    bundleModeActive,
+    lastBundleSavedAt,
+    bundleChunkCounts: { ...lastBundleChunkCounts },
+    zeroReadRuntime: initialized && !quotaExhausted,
+    lastSyncAt: lastFirestoreSyncAt,
+    lastError: lastFirestoreError,
+    checkedAt: nowIso()
+  };
+}
+
 function isQuotaCooldownActive() {
   return quotaExhaustedUntil > Date.now();
 }
@@ -1450,6 +1595,7 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
   if (fsMode === 'admin') {
     try {
       const snap = await fsAdminDb.collection(colName).get();
+      recordFirestoreReads(Math.max(1, snap.docs.length));
       lastFirestoreSyncAt = nowIso();
       if (!lastInitError) lastFirestoreError = null;
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1465,6 +1611,7 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         const snap = await getDocsFromServer(colRef);
+        recordFirestoreReads(Math.max(1, snap.docs.length));
         lastFirestoreSyncAt = nowIso();
         if (!lastInitError) lastFirestoreError = null;
         return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1483,6 +1630,7 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
     }
     try {
       const snap = await getDocs(colRef);
+      recordFirestoreReads(Math.max(1, snap.docs.length));
       lastFirestoreSyncAt = nowIso();
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
     } catch (fallbackErr) {
@@ -1493,6 +1641,7 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
   }
   try {
     const snap = await getDocs(colRef);
+    recordFirestoreReads(Math.max(1, snap.docs.length));
     lastFirestoreSyncAt = nowIso();
     if (!lastInitError) lastFirestoreError = null;
     return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1514,6 +1663,7 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
     if (orderField) {
       try {
         const snap = await fsAdminDb.collection(colName).orderBy(orderField, direction).limit(cap).get();
+        recordFirestoreReads(Math.max(1, snap.docs.length));
         lastFirestoreSyncAt = nowIso();
         if (!lastInitError) lastFirestoreError = null;
         return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1527,6 +1677,7 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
     }
     try {
       const snap = await fsAdminDb.collection(colName).limit(cap).get();
+      recordFirestoreReads(Math.max(1, snap.docs.length));
       lastFirestoreSyncAt = nowIso();
       if (!lastInitError) lastFirestoreError = null;
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1541,6 +1692,7 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
     try {
       const orderedQuery = query(colRef, orderBy(orderField, direction), limit(cap));
       const snap = await getDocsFromServer(orderedQuery);
+      recordFirestoreReads(Math.max(1, snap.docs.length));
       lastFirestoreSyncAt = nowIso();
       if (!lastInitError) lastFirestoreError = null;
       return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1555,6 +1707,7 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
   try {
     const cappedQuery = query(colRef, limit(cap));
     const snap = await getDocsFromServer(cappedQuery);
+    recordFirestoreReads(Math.max(1, snap.docs.length));
     lastFirestoreSyncAt = nowIso();
     if (!lastInitError) lastFirestoreError = null;
     return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
@@ -1574,6 +1727,7 @@ async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldow
   if (fsMode === 'admin') {
     try {
       const snap = await fsAdminDb.collection(colName).doc(String(docId)).get();
+      recordFirestoreReads(1);
       lastFirestoreSyncAt = nowIso();
       quotaExhaustedUntil = 0;
       quotaExhaustedMessage = null;
@@ -1591,6 +1745,7 @@ async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldow
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         const snap = await getDocFromServer(docRef);
+        recordFirestoreReads(1);
         lastFirestoreSyncAt = nowIso();
         quotaExhaustedUntil = 0;
         quotaExhaustedMessage = null;
@@ -1611,6 +1766,7 @@ async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldow
     }
     try {
       const snap = await getDoc(docRef);
+      recordFirestoreReads(1);
       lastFirestoreSyncAt = nowIso();
       return snap.exists() ? snap.data() : null;
     } catch (fallbackErr) {
@@ -1621,6 +1777,7 @@ async function fsGetDoc(colName, docId, { fromServer = false, bypassQuotaCooldow
   }
   try {
     const snap = await getDoc(docRef);
+    recordFirestoreReads(1);
     lastFirestoreSyncAt = nowIso();
     quotaExhaustedUntil = 0;
     quotaExhaustedMessage = null;
@@ -1642,6 +1799,7 @@ async function fsSetDoc(colName, docId, data, merge = false) {
       } else {
         await setDoc(doc(collection(fsClientDb, colName), String(docId)), cleanData, { merge });
       }
+      recordFirestoreWrites(1);
       lastFirestoreSyncAt = nowIso();
       // Preserve init/quota read errors so /api/health does not mask a failed read bootstrap
       if (!lastInitError && !isQuotaCooldownActive()) lastFirestoreError = null;
@@ -1669,6 +1827,7 @@ async function fsDeleteDoc(colName, docId) {
       } else {
         await deleteDoc(doc(collection(fsClientDb, colName), String(docId)));
       }
+      recordFirestoreWrites(1);
       lastFirestoreSyncAt = nowIso();
       return;
     } catch (err) {
@@ -1714,6 +1873,7 @@ async function fsBatchSet(colName, entries) {
       }
       await batch.commit();
     }
+    recordFirestoreWrites(chunk.length);
   }
 }
 
@@ -1741,6 +1901,7 @@ async function fsBatchDelete(colName, docIds) {
       }
       await batch.commit();
     }
+    recordFirestoreWrites(chunk.length);
   }
 }
 
@@ -5996,19 +6157,113 @@ function updateUserCredentials(userId, { email, passwordHash } = {}) {
   return { user: { ...current } };
 }
 
-function deleteUserAccountPermanently(userId) {
-  const uid = Number(userId);
-  const target = store.usersById.get(uid);
-  if (!target) return { error: 'الحساب غير موجود.' };
-  if (isSupremeOwnerEmail(target.email) || target.role === 'site_owner') {
-    return { error: 'حساب صاحب الموقع الأعلى محمي ولا يمكن حذفه نهائياً.' };
+function deleteUserAccountPermanently(targetInput, options = {}) {
+  const activeOwner = options && options.activeOwner ? options.activeOwner : null;
+  const spec =
+    targetInput && typeof targetInput === 'object'
+      ? {
+          id: targetInput.id ?? targetInput.userId ?? '',
+          username: targetInput.username ?? '',
+          email: targetInput.email ?? ''
+        }
+      : { id: targetInput, username: '', email: '' };
+
+  const rawId = spec.id === null || spec.id === undefined ? '' : String(spec.id).trim();
+  const numId = rawId !== '' && /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+  const rawUsername = String(spec.username || '').trim();
+  const cleanEmail = String(spec.email || '').trim().toLowerCase();
+
+  // Strict equality (===) lookup by id, email, or username (supports orphan/corrupt accounts missing numeric ID)
+  let matchedKey = null;
+  let target = null;
+
+  if (Number.isFinite(numId) && numId > 0) {
+    if (store.usersById.has(numId)) {
+      matchedKey = numId;
+      target = store.usersById.get(numId);
+    } else {
+      for (const [k, u] of store.usersById.entries()) {
+        if (Number(u?.id) === numId || String(k) === String(numId)) {
+          matchedKey = k;
+          target = u;
+          break;
+        }
+      }
+    }
   }
+
+  if (!target && rawId && rawId !== '__orphan__') {
+    for (const [k, u] of store.usersById.entries()) {
+      if (String(k) === rawId || (u?.id !== undefined && u?.id !== null && String(u.id) === rawId)) {
+        matchedKey = k;
+        target = u;
+        break;
+      }
+    }
+  }
+
+  if (!target && cleanEmail) {
+    for (const [k, u] of store.usersById.entries()) {
+      const uEmail = String(u?.email || '').trim().toLowerCase();
+      if (uEmail !== '' && uEmail === cleanEmail) {
+        matchedKey = k;
+        target = u;
+        break;
+      }
+    }
+  }
+
+  if (!target && rawUsername) {
+    for (const [k, u] of store.usersById.entries()) {
+      const uName = String(u?.username || '').trim();
+      if (uName !== '' && uName === rawUsername) {
+        matchedKey = k;
+        target = u;
+        break;
+      }
+    }
+  }
+
+  if (!target) return { error: 'الحساب غير موجود.' };
+
+  const targetEmail = String(target.email || '').trim().toLowerCase();
+  const targetUsername = String(target.username || '').trim();
+  const targetNumericId = Number(target.id);
+  const hasValidNumericId = Number.isFinite(targetNumericId) && targetNumericId > 0;
+
+  // Hard guard 1: NEVER delete the primary Supreme Owner email under any circumstances
+  if (isSupremeOwnerEmail(targetEmail)) {
+    return { error: 'حساب المالك الرئيسي الأساسي محمي ولا يمكن حذفه نهائياً مهما كانت الظروف.' };
+  }
+
+  // Hard guard 2: NEVER delete the currently active logged-in Owner account (req.authUser)
+  if (activeOwner) {
+    const activeId = Number(activeOwner.userId ?? activeOwner.id);
+    const activeEmail = String(activeOwner.email || '').trim().toLowerCase();
+    const activeUsername = String(activeOwner.username || '').trim();
+    const matchesActiveId =
+      hasValidNumericId && Number.isFinite(activeId) && activeId > 0 && targetNumericId === activeId;
+    const matchesActiveEmail = activeEmail !== '' && targetEmail !== '' && targetEmail === activeEmail;
+    const matchesActiveUsername =
+      activeUsername !== '' && targetUsername !== '' && targetUsername === activeUsername;
+    if (matchesActiveId || matchesActiveEmail || matchesActiveUsername) {
+      return { error: 'لا يمكنك حذف حساب المالك النشط الحالي أثناء تسجيل الدخول به.' };
+    }
+  }
+
+  const uid = hasValidNumericId ? targetNumericId : matchedKey;
   const targetKey = `user:${uid}`;
-  store.usersById.delete(uid);
-  enqueueDelete('users', String(uid));
+  store.usersById.delete(matchedKey);
+  if (hasValidNumericId && store.usersById.has(targetNumericId)) {
+    store.usersById.delete(targetNumericId);
+  }
+  const docIdToDelete = String(hasValidNumericId ? targetNumericId : matchedKey).trim();
+  if (docIdToDelete) {
+    enqueueDelete('users', docIdToDelete);
+  }
 
   for (const [k, rs] of [...store.roomStaffByKey.entries()]) {
-    if (Number(rs.user_id) === uid) {
+    if (hasValidNumericId && Number(rs.user_id) === targetNumericId) {
       store.roomStaffByKey.delete(k);
       enqueueDelete('room_staff', safeDocId(k));
     }
@@ -6032,7 +6287,23 @@ function deleteUserAccountPermanently(userId) {
     }
   }
   revokeAllSessionsForUser(targetKey);
-  return { ok: true, deletedKey: targetKey, deletedUserId: uid };
+
+  // Force bundle sync across affected buckets & local JSON snapshot so deleted orphan/duplicate never returns
+  dirtyBundleBuckets.add('users');
+  dirtyBundleBuckets.add('core');
+  dirtyBundleBuckets.add('social');
+  dirtyBundleBuckets.add('sessions');
+  scheduleBundleFlush('users');
+  scheduleJsonSnapshot();
+
+  return {
+    ok: true,
+    deletedKey: targetKey,
+    deletedUserId: hasValidNumericId ? targetNumericId : null,
+    deletedMapKey: String(matchedKey),
+    deletedUsername: targetUsername,
+    deletedEmail: targetEmail
+  };
 }
 
 function incrementActivityPoints({ userId, roomId, userDelta = 1, roomDelta = 1 }) {
@@ -9290,6 +9561,7 @@ module.exports = {
   tryClaimScheduledMessageSend,
   recordStaffPresenceDelta,
   getStaffActivityReport,
+  getDbStats,
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
   FIREBASE_WEB_CONFIG,

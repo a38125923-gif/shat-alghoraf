@@ -1118,6 +1118,168 @@
         .join('');
     }
 
+    const PRIMARY_SUPREME_OWNER_EMAIL = 'a38125923@gmail.com';
+    let lastDbStatsPayload = null;
+    let lastDbStatsFetchedAt = 0;
+    let dbStatsFetchInFlight = false;
+    let dbStatsLastError = '';
+
+    function formatQuotaNum(n) {
+      return Number(n || 0).toLocaleString('en-US');
+    }
+
+    function renderDbStatsCardInto(barEl) {
+      if (!barEl) return;
+      let slot = barEl.querySelector('#ownerDbStatsCardSlot');
+      if (!slot) {
+        slot = document.createElement('div');
+        slot.id = 'ownerDbStatsCardSlot';
+        slot.style.cssText = 'margin-top:10px;width:100%;';
+        barEl.appendChild(slot);
+      }
+
+      const d = lastDbStatsPayload;
+      if (!d) {
+        slot.innerHTML = `
+          <div style="background:rgba(15,23,42,0.72);border:1px solid rgba(148,163,184,0.28);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#e2e8f0;">
+              <i class="fa-solid fa-database" style="color:#38bdf8;"></i>
+              <span>مراقبة استهلاك قاعدة البيانات</span>
+              <span style="font-size:11.5px;font-weight:600;color:#94a3b8;">${dbStatsLastError ? escapeHtml(dbStatsLastError) : (dbStatsFetchInFlight ? 'جاري التحديث...' : 'اضغط تحديث لعرض الإحصاءات')}</span>
+            </div>
+            <button type="button" id="ownerDbStatsRefreshBtn" class="btn-secondary btn-xs" ${dbStatsFetchInFlight ? 'disabled' : ''}>
+              <i class="fa-solid fa-rotate ${dbStatsFetchInFlight ? 'fa-spin' : ''}"></i> تحديث
+            </button>
+          </div>
+        `;
+        slot.querySelector('#ownerDbStatsRefreshBtn')?.addEventListener('click', () => fetchAndRenderDbStats(barEl, true));
+        return;
+      }
+
+      const dailyLimit = Math.max(1, Number(d.dailyLimit) || 50000);
+      const reads = Math.max(0, Number(d.readsToday) || 0);
+      const writes = Math.max(0, Number(d.writesToday) || 0);
+      const usagePct = Math.max(0, Math.min(100, Number(d.usagePercent ?? ((reads / dailyLimit) * 100))));
+      const remainingReads = Math.max(0, Number(d.remainingReads ?? (dailyLimit - reads)));
+      const remainingPct = Math.max(0, Math.min(100, Number(d.remainingPercent ?? (100 - usagePct))));
+      const is429 = Boolean(d.quotaExhausted || d.status === 'quotaExhausted');
+      const isHigh = !is429 && Boolean(d.highUsage || d.status === 'highUsage' || usagePct >= 75);
+      const isDegraded = !is429 && !isHigh && d.status === 'degraded';
+
+      const statusBadgeText = is429
+        ? 'وضع التهدئة 429 🔴'
+        : isHigh
+          ? 'استهلاك مرتفع 🟡'
+          : isDegraded
+            ? 'وضع الاحتياط المحلي 🟡'
+            : 'متصل ومستقر 🟢';
+      const statusBadgeStyle = is429
+        ? 'background:rgba(220,38,38,0.22);color:#fca5a5;border:1px solid rgba(248,113,113,0.45);'
+        : (isHigh || isDegraded)
+          ? 'background:rgba(217,119,6,0.22);color:#fcd34d;border:1px solid rgba(251,191,36,0.45);'
+          : 'background:rgba(16,185,129,0.20);color:#6ee7b7;border:1px solid rgba(52,211,153,0.42);';
+      const barColor = is429
+        ? 'linear-gradient(90deg,#dc2626,#ef4444)'
+        : isHigh
+          ? 'linear-gradient(90deg,#d97706,#f59e0b)'
+          : 'linear-gradient(90deg,#059669,#10b981)';
+      const borderColor = is429
+        ? 'rgba(248,113,113,0.45)'
+        : isHigh
+          ? 'rgba(251,191,36,0.45)'
+          : 'rgba(56,189,248,0.28)';
+      const resetLabel = String(d.resetLabel || '11:00 صباحاً بتوقيت اليمن ومكة المكرمة (08:00 UTC)');
+
+      slot.innerHTML = `
+        <div style="background:rgba(15,23,42,0.78);border:1px solid ${borderColor};border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 4px 14px rgba(0,0,0,0.22);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12.5px;font-weight:800;color:#f8fafc;"><i class="fa-solid fa-database" style="color:#38bdf8;margin-left:4px;"></i> مراقبة قراءات قاعدة البيانات</span>
+              <span style="font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:999px;${statusBadgeStyle}">${escapeHtml(statusBadgeText)}</span>
+            </div>
+            <button type="button" id="ownerDbStatsRefreshBtn" class="btn-secondary btn-xs" ${dbStatsFetchInFlight ? 'disabled' : ''}>
+              <i class="fa-solid fa-rotate ${dbStatsFetchInFlight ? 'fa-spin' : ''}"></i> تحديث
+            </button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:#e2e8f0;">
+            <div style="flex:1;min-width:130px;background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.2);border-radius:9px;padding:6px 10px;">
+              <div style="font-size:11px;color:#94a3b8;">القراءات التقديرية اليوم</div>
+              <div style="font-weight:800;color:#f8fafc;direction:ltr;text-align:right;">${escapeHtml(formatQuotaNum(reads))} / ${escapeHtml(formatQuotaNum(dailyLimit))} <span style="font-weight:600;color:#94a3b8;">(${escapeHtml(usagePct.toFixed(1))}%)</span></div>
+            </div>
+            <div style="flex:1;min-width:120px;background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.2);border-radius:9px;padding:6px 10px;">
+              <div style="font-size:11px;color:#94a3b8;">الكتابات التقديرية اليوم</div>
+              <div style="font-weight:800;color:#f8fafc;direction:ltr;text-align:right;">${escapeHtml(formatQuotaNum(writes))}</div>
+            </div>
+            <div style="flex:1;min-width:130px;background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.2);border-radius:9px;padding:6px 10px;">
+              <div style="font-size:11px;color:#94a3b8;">الرصيد المتبقي</div>
+              <div style="font-weight:800;color:${is429 ? '#fca5a5' : isHigh ? '#fcd34d' : '#6ee7b7'};direction:ltr;text-align:right;">${escapeHtml(formatQuotaNum(remainingReads))} (${escapeHtml(remainingPct.toFixed(1))}%)</div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="height:8px;width:100%;background:rgba(30,41,59,0.95);border-radius:999px;overflow:hidden;border:1px solid rgba(148,163,184,0.18);">
+              <div style="height:100%;width:${remainingPct.toFixed(2)}%;background:${barColor};border-radius:999px;transition:width 0.3s ease;"></div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:#94a3b8;">
+              <span>المتبقي من حصة القراءات اليومية: <strong style="color:#e2e8f0;">${escapeHtml(remainingPct.toFixed(1))}%</strong></span>
+              <span>إعادة التصفير: ${escapeHtml(resetLabel)}</span>
+            </div>
+          </div>
+          ${(usagePct >= 75 || isHigh) ? `
+            <div style="background:rgba(217,119,6,0.18);border:1px solid rgba(251,191,36,0.5);border-radius:9px;padding:7px 10px;font-size:12px;font-weight:700;color:#fde68a;display:flex;align-items:center;gap:6px;">
+              <i class="fa-solid fa-triangle-exclamation" style="color:#fbbf24;"></i>
+              <span>تنبيه: استهلاك القراءات مرتفع اليوم — يُنصح بتأجيل رفع التحديثات البرمجية إلى ما بعد الساعة 11:00 صباحاً</span>
+            </div>
+          ` : ''}
+          ${dbStatsLastError ? `<div style="font-size:11px;color:#fca5a5;">${escapeHtml(dbStatsLastError)}</div>` : ''}
+        </div>
+      `;
+      slot.querySelector('#ownerDbStatsRefreshBtn')?.addEventListener('click', () => fetchAndRenderDbStats(barEl, true));
+    }
+
+    async function fetchAndRenderDbStats(barEl, force = false) {
+      if (!barEl) return;
+      if (dbStatsFetchInFlight) return;
+      if (!force && lastDbStatsPayload && (Date.now() - lastDbStatsFetchedAt) < 10000) {
+        renderDbStatsCardInto(barEl);
+        return;
+      }
+      dbStatsFetchInFlight = true;
+      dbStatsLastError = '';
+      renderDbStatsCardInto(barEl);
+      try {
+        const res = await api('/api/admin/db-stats');
+        lastDbStatsPayload = res;
+        lastDbStatsFetchedAt = Date.now();
+        dbStatsLastError = '';
+      } catch (err) {
+        dbStatsLastError = err?.message || 'تعذر تحديث عداد القراءات.';
+      } finally {
+        dbStatsFetchInFlight = false;
+        renderDbStatsCardInto(barEl);
+      }
+    }
+
+    function isDeletableByOwner(u) {
+      if (!u) return false;
+      const targetEmail = String(u.email || '').trim().toLowerCase();
+      if (targetEmail === PRIMARY_SUPREME_OWNER_EMAIL) return false;
+      if (targetEmail === '' && Boolean(u.isSupremeOwner)) return false;
+
+      const myId = Number(state.user?.userId ?? state.user?.id);
+      const tId = Number(u.id);
+      const matchesId = Number.isFinite(myId) && myId > 0 && Number.isFinite(tId) && tId > 0 && tId === myId;
+
+      const myEmail = String(state.user?.email || '').trim().toLowerCase();
+      const matchesEmail = myEmail !== '' && targetEmail !== '' && targetEmail === myEmail;
+
+      const myUsername = String(state.user?.username || '').trim();
+      const tUsername = String(u.username || '').trim();
+      const matchesUsername = myUsername !== '' && tUsername !== '' && tUsername === myUsername;
+
+      if (matchesId || matchesEmail || matchesUsername) return false;
+      return true;
+    }
+
     function renderOwnerEmergencyBar(isOwner, ov, suite) {
       const barEl = rawCtx.isStandalone ? $('standaloneOwnerEmergencyBar') : $('ownerEmergencyBar');
       if (!barEl) return;
@@ -1151,6 +1313,7 @@
             <i class="fa-solid fa-broom"></i> تنظيف جميع الغرف دفعة واحدة
           </button>
         </div>
+        <div id="ownerDbStatsCardSlot" style="margin-top:10px;width:100%;"></div>
       `;
       $('emToggleGuestsBtn')?.addEventListener('click', () => {
         const nextVal = $('emToggleGuestsBtn')?.dataset.next === '1';
@@ -1172,6 +1335,8 @@
         if (!confirm('تنظيف وحذف رسائل جميع الغرف دفعة واحدة الآن؟')) return;
         runOwnerCmdAction({ action: 'clear_all_rooms' }, 'تم تنظيف جميع الغرف دفعة واحدة!');
       });
+      renderDbStatsCardInto(barEl);
+      fetchAndRenderDbStats(barEl, false);
     }
 
     const SECTION_CACHE_TTL_MS = 25000;
@@ -4104,10 +4269,10 @@
                       ${canMod && !u.isSupremeOwner && u.id !== state.user?.userId ? `<button type="button" class="btn-secondary btn-xs adm-ghost-user-btn" data-uid="${u.id}" data-ghosted="${u.isGhosted ? '1' : '0'}"><i class="fa-solid fa-ghost"></i> ${u.isGhosted ? 'إلغاء شبح' : 'شبح'}</button>` : ''}
                       ${canBan && !u.isSupremeOwner && u.id !== state.user?.userId ? `<button type="button" class="btn-danger btn-xs adm-xban-user-btn" data-uid="${u.id}" data-uname="${escapeHtml(u.displayName)}"><i class="fa-solid fa-shield-virus"></i> إكس باند</button>` : ''}
                       ${canBan && !u.isSupremeOwner && u.id !== state.user?.userId ? `<button type="button" class="btn-danger btn-xs adm-ban-user-btn" data-uid="${u.id}" data-uname="${escapeHtml(u.displayName)}"><i class="fa-solid fa-ban"></i> حظر</button>` : ''}
-                      ${isOwner && !u.isSupremeOwner && u.id !== state.user?.userId ? `<button type="button" class="btn-danger btn-xs adm-del-user-btn" data-uid="${u.id}" data-uname="${escapeHtml(u.displayName)}"><i class="fa-solid fa-user-slash"></i> حذف</button>` : ''}
+                      ${isOwner && isDeletableByOwner(u) ? `<button type="button" class="btn-danger btn-xs adm-del-user-btn" data-uid="${escapeHtml(String(u.id ?? ''))}" data-username="${escapeHtml(u.username || '')}" data-email="${escapeHtml(u.email || '')}" data-uname="${escapeHtml(u.displayName || u.username || u.email || 'حساب يتيم')}"><i class="fa-solid fa-user-slash"></i> حذف</button>` : ''}
                     </div>
                   </div>
-                  <div class="adm-user-inline-box hidden" data-uid="${u.id}"></div>
+                  <div class="adm-user-inline-box hidden" data-uid="${escapeHtml(String(u.id ?? ''))}"></div>
                 </div>
               `).join('')}
             </div>
@@ -4496,9 +4661,11 @@
           runOwnerCmdAction({ action: 'ban_ip', ipAddress: b.dataset.ip, deviceId: b.dataset.dev, targetKey: b.dataset.tk, reason: 'حظر IP / جهاز من المالك' }, 'تم حظر IP والجهاز نهائياً!', 'members_control', 'detector');
         });
       });
-      const openInlineUserBox = (uid, title, bodyHtml, confirmText, danger, onConfirm) => {
+      const openInlineUserBox = (uid, title, bodyHtml, confirmText, danger, onConfirm, explicitCardEl = null) => {
         body.querySelectorAll('.adm-user-inline-box').forEach((b) => { b.innerHTML = ''; b.classList.add('hidden'); });
-        const box = body.querySelector(`.adm-user-inline-box[data-uid="${uid}"]`);
+        const box = explicitCardEl
+          ? explicitCardEl.querySelector('.adm-user-inline-box')
+          : body.querySelector(`.adm-user-inline-box[data-uid="${String(uid ?? '').replace(/"/g, '\\"')}"]`);
         if (!box) return;
         box.classList.remove('hidden');
         box.innerHTML = `
@@ -4796,14 +4963,22 @@
       });
       body.querySelectorAll('.adm-del-user-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const uid = Number(btn.dataset.uid);
-          openInlineUserBox(uid, `حذف حساب "${escapeHtml(btn.dataset.uname)}" نهائياً؟`, '<div class="muted">لا يمكن التراجع عن الحذف النهائي.</div>', 'تأكيد الحذف', true, async () => {
+          const rawUid = String(btn.dataset.uid ?? '').trim();
+          const username = String(btn.dataset.username ?? '').trim();
+          const email = String(btn.dataset.email ?? '').trim();
+          const label = btn.dataset.uname || username || email || 'حساب يتيم';
+          const cardEl = btn.closest('.admin-list-card');
+          openInlineUserBox(rawUid, `حذف حساب "${escapeHtml(label)}" نهائياً؟`, '<div class="muted">لا يمكن التراجع عن الحذف النهائي (سيتم الحذف من الذاكرة والحزم المجمّعة والنسخة الاحتياطية فوراً).</div>', 'تأكيد الحذف', true, async () => {
             try {
-              await api(`/api/admin/users/${uid}`, { method: 'DELETE' });
+              const targetSegment = encodeURIComponent(rawUid || '__orphan__');
+              await api(`/api/admin/users/${targetSegment}`, {
+                method: 'DELETE',
+                body: { id: rawUid, username, email }
+              });
               showToast('تم حذف الحساب نهائياً.');
-              refreshPanel('members_control', null, 'detector');
+              refreshPanel('members_control', null, 'detector', false, true);
             } catch (err) { showToast(err.message, true); }
-          });
+          }, cardEl);
         });
       });
 

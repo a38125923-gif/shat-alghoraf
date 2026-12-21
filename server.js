@@ -6066,6 +6066,13 @@ app.get('/api/admin/bootstrap', requirePanelAccess, (req, res) => {
   return res.json(buildAdminOverviewPayload(req.authUser, section));
 });
 
+app.get('/api/admin/db-stats', requireOwner, (_req, res) => {
+  if (typeof db.getDbStats !== 'function') {
+    return res.status(503).json({ error: 'عداد مراقبة قاعدة البيانات غير متاح حالياً.' });
+  }
+  return res.json(db.getDbStats());
+});
+
 app.get('/api/admin/logs', requireOwner, (req, res) => {
   const limit = Math.max(10, Math.min(300, Number(req.query?.limit) || 120));
   return res.json({ logs: getVisibleAdminLogs(limit) });
@@ -7014,13 +7021,33 @@ app.post('/api/admin/ghost', requirePanelAccess, async (req, res) => {
 });
 
 app.delete('/api/admin/users/:id', requireOwner, async (req, res) => {
-  const uid = Number(req.params.id);
-  const result = db.deleteUserAccountPermanently(uid);
+  const rawParamId = decodeURIComponent(String(req.params.id || '')).trim();
+  const targetSpec = {
+    id: rawParamId && rawParamId !== '__orphan__' ? rawParamId : (req.body?.id ?? req.query?.id ?? ''),
+    username: String(req.body?.username ?? req.query?.username ?? '').trim(),
+    email: String(req.body?.email ?? req.query?.email ?? '').trim()
+  };
+  const result = db.deleteUserAccountPermanently(targetSpec, { activeOwner: req.authUser });
   if (result.error) return res.status(400).json({ error: result.error });
-  kickTargetFromPresence(`user:${uid}`, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: true });
-  await db.flushWrites();
-  emitAdminSyncEvent('user_deleted', { userId: uid });
-  return res.json({ ok: true });
+  const kickKey = result.deletedKey || (result.deletedUserId ? `user:${result.deletedUserId}` : '');
+  if (kickKey) {
+    kickTargetFromPresence(kickKey, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: true });
+  }
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'حذف حساب نهائي',
+    targetKey: kickKey || result.deletedUsername || result.deletedEmail || 'orphan',
+    targetName: result.deletedUsername || result.deletedEmail || kickKey || 'حساب يتيم'
+  });
+  await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
+  emitAdminSyncEvent('user_deleted', {
+    userId: result.deletedUserId,
+    username: result.deletedUsername || '',
+    email: result.deletedEmail || ''
+  });
+  return res.json({ ok: true, deleted: result });
 });
 
 app.delete('/api/admin/ban/:key', requirePanelAccess, async (req, res) => {
@@ -12962,14 +12989,33 @@ app.post('/api/mod/delete-account', requireAuth, async (req, res) => {
   const isOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
   if (!isOwner) return res.status(403).json({ error: 'حذف الحسابات متاح لصاحب الموقع فقط.' });
   const uid = Number(req.body?.userId);
+  const targetSpec = {
+    id: req.body?.userId ?? req.body?.id ?? '',
+    username: String(req.body?.username || '').trim(),
+    email: String(req.body?.email || '').trim()
+  };
   if (Number.isFinite(uid) && uid > 0) await db.ensureUserLoadedById(uid);
-  const resDel = db.deleteUserAccountPermanently(uid);
+  const resDel = db.deleteUserAccountPermanently(targetSpec, { activeOwner: entry });
   if (resDel.error) return res.status(400).json({ error: resDel.error });
-  db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'حذف حساب نهائي', targetKey: `user:${uid}` });
-  kickTargetFromPresence(`user:${uid}`, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: false });
-  await db.flushWrites();
-  emitAdminSyncEvent('user_deleted', { userId: uid });
-  return res.json({ ok: true });
+  const kickKey = resDel.deletedKey || (Number.isFinite(uid) && uid > 0 ? `user:${uid}` : '');
+  db.addAdminLog({
+    actorKey: entry.key,
+    actorName: entry.name,
+    actorRole: entry.role,
+    action: 'حذف حساب نهائي',
+    targetKey: kickKey || resDel.deletedUsername || resDel.deletedEmail || 'orphan',
+    targetName: resDel.deletedUsername || resDel.deletedEmail || kickKey || 'حساب يتيم'
+  });
+  if (kickKey) {
+    kickTargetFromPresence(kickKey, { reason: 'تم حذف حسابك نهائياً من قبل صاحب الموقع.', banned: false });
+  }
+  await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
+  emitAdminSyncEvent('user_deleted', {
+    userId: resDel.deletedUserId,
+    username: resDel.deletedUsername || '',
+    email: resDel.deletedEmail || ''
+  });
+  return res.json({ ok: true, deleted: resDel });
 });
 
 app.post('/api/mod/set-role', requireAuth, async (req, res) => {
