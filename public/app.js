@@ -12537,7 +12537,7 @@
           const processed = await processAppImageFile(file, kind === 'cover' ? 'cover' : 'avatar');
           const fd = new FormData();
           fd.append('kind', kind);
-          fd.append('file', processed.file);
+          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || `${kind}.jpg`);
           const res = await api(`/api/admin/users/${targetUserId}/media`, { method: 'POST', body: fd });
           applyTargetUserMediaUpdate(res?.user);
           showToast(kind === 'cover' ? 'تم تحديث صورة الغلاف للعضو.' : 'تم تحديث الصورة الشخصية للعضو.');
@@ -13312,7 +13312,7 @@
       const bodyPayload = {};
       if (state.pendingAvatarBlob) {
         const fdAv = new FormData();
-        fdAv.append('file', state.pendingAvatarBlob);
+        fdAv.append('file', state.pendingAvatarBlob, state.pendingAvatarBlob.name || 'avatar.jpg');
         const avUp = await api('/api/upload/avatar', { method: 'POST', body: fdAv });
         if (avUp?.user) state.user = avUp.user;
         else if (avUp?.url && state.user) state.user.avatarUrl = avUp.url;
@@ -13322,7 +13322,7 @@
 
       if (state.pendingCoverBlob) {
         const fdCov = new FormData();
-        fdCov.append('file', state.pendingCoverBlob);
+        fdCov.append('file', state.pendingCoverBlob, state.pendingCoverBlob.name || 'cover.jpg');
         const covUp = await api('/api/upload/cover', { method: 'POST', body: fdCov });
         if (covUp?.user) state.user = covUp.user;
         else if (covUp?.url && state.user) state.user.coverUrl = covUp.url;
@@ -18358,10 +18358,249 @@
     return String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|apng)$/i.test(file.name || '');
   }
 
+  async function isStrictGifBinary(file) {
+    if (!file) return false;
+    try {
+      if (typeof file.slice === 'function') {
+        const buf = await file.slice(0, 6).arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (bytes.length >= 6) {
+          const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+          if (sig === 'GIF87a' || sig === 'GIF89a') return true;
+        }
+      }
+    } catch {
+      // ignore probe errors
+    }
+    const mime = String(file.type || '').toLowerCase().split(';')[0].trim();
+    return mime === 'image/gif' || /\.gif$/i.test(String(file.name || ''));
+  }
+
+  function dataUrlToBlobSafe(dataUrl) {
+    const parts = String(dataUrl || '').split(',');
+    if (parts.length < 2) throw new Error('تعذر تحويل الصورة المضغوطة.');
+    const mimeMatch = parts[0].match(/data:([^;]+);/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const bin = atob(parts[1]);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+
+  function canvasExportJpegBlob(canvas, quality) {
+    return new Promise((resolve, reject) => {
+      try {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob((blob) => {
+            if (blob && blob.size > 0) return resolve(blob);
+            try {
+              resolve(dataUrlToBlobSafe(canvas.toDataURL('image/jpeg', quality)));
+            } catch (err) {
+              reject(err);
+            }
+          }, 'image/jpeg', quality);
+        } else {
+          resolve(dataUrlToBlobSafe(canvas.toDataURL('image/jpeg', quality)));
+        }
+      } catch (err) {
+        try {
+          resolve(dataUrlToBlobSafe(canvas.toDataURL('image/jpeg', quality)));
+        } catch (fallbackErr) {
+          reject(fallbackErr || err);
+        }
+      }
+    });
+  }
+
+  function decodeImageForCompression(file) {
+    return new Promise((resolve, reject) => {
+      const finishImg = (img, cleanup) => {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w <= 0 || h <= 0) {
+          cleanup();
+          reject(new Error('تعذر قراءة أبعاد الصورة المختارة.'));
+          return;
+        }
+        resolve({ source: img, width: w, height: h, close: cleanup });
+      };
+
+      if (typeof window.createImageBitmap === 'function') {
+        window.createImageBitmap(file)
+          .then((bitmap) => {
+            if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+              resolve({
+                source: bitmap,
+                width: bitmap.width,
+                height: bitmap.height,
+                close: () => { try { bitmap.close(); } catch { /* ignore */ } }
+              });
+            } else {
+              throw new Error('empty bitmap');
+            }
+          })
+          .catch(() => {
+            const img = new Image();
+            let objUrl = '';
+            try { objUrl = URL.createObjectURL(file); } catch { objUrl = ''; }
+            const cleanup = () => {
+              if (objUrl) {
+                try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ }
+                objUrl = '';
+              }
+              try { img.src = ''; } catch { /* ignore */ }
+            };
+            img.onload = () => finishImg(img, cleanup);
+            img.onerror = () => {
+              cleanup();
+              const reader = new FileReader();
+              reader.onload = () => {
+                const img2 = new Image();
+                img2.onload = () => finishImg(img2, () => { try { img2.src = ''; } catch { /* ignore */ } });
+                img2.onerror = () => reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
+                img2.src = String(reader.result || '');
+              };
+              reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة من الجهاز.'));
+              reader.readAsDataURL(file);
+            };
+            if (objUrl) {
+              img.src = objUrl;
+            } else {
+              img.onerror();
+            }
+          });
+        return;
+      }
+
+      const img = new Image();
+      let objUrl = '';
+      try { objUrl = URL.createObjectURL(file); } catch { objUrl = ''; }
+      const cleanup = () => {
+        if (objUrl) {
+          try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ }
+          objUrl = '';
+        }
+        try { img.src = ''; } catch { /* ignore */ }
+      };
+      img.onload = () => finishImg(img, cleanup);
+      img.onerror = () => {
+        cleanup();
+        reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
+      };
+      if (objUrl) {
+        img.src = objUrl;
+      } else {
+        const reader = new FileReader();
+        reader.onload = () => { img.src = String(reader.result || ''); };
+        reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة من الجهاز.'));
+        reader.readAsDataURL(file);
+      }
+    });
+  }
+
+  async function compressImageViaCanvas(file, preset = 'chat_image') {
+    const GIF_MAX_BYTES = 600 * 1024;
+    const TARGET_MAX_BYTES = 150 * 1024;
+    const isGif = await isStrictGifBinary(file);
+    if (isGif) {
+      if ((Number(file.size) || 0) > GIF_MAX_BYTES) {
+        throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 600 كيلوبايت للحفاظ على سرعتها وحركتها.');
+      }
+      const gifName = /\.gif$/i.test(String(file.name || '')) ? file.name : `anim_${Date.now()}.gif`;
+      let outGif = file;
+      if (typeof File === 'function' && (String(file.type || '').toLowerCase() !== 'image/gif' || !/\.gif$/i.test(String(file.name || '')))) {
+        try { outGif = new File([file], gifName, { type: 'image/gif', lastModified: Date.now() }); } catch { outGif = file; }
+      }
+      return {
+        file: outGif,
+        blob: outGif,
+        fileName: outGif.name || gifName,
+        mimeType: 'image/gif',
+        isGif: true,
+        isAnimated: true,
+        sizeBytes: outGif.size || file.size || 0
+      };
+    }
+
+    const isAvatar = preset === 'avatar' || preset === 'bot_avatar';
+    const maxDim = isAvatar ? 400 : 900;
+    const decoded = await decodeImageForCompression(file);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      decoded.close();
+      throw new Error('المتصفح لا يدعم ضغط الصور حالياً.');
+    }
+
+    try {
+      const scales = [1, 0.85, 0.7, 0.55, 0.42];
+      const qualities = [0.80, 0.72, 0.62, 0.50, 0.40];
+      let best = null;
+
+      for (let si = 0; si < scales.length; si += 1) {
+        const cap = Math.max(120, Math.round(maxDim * scales[si]));
+        const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
+        const w = Math.max(1, Math.round(decoded.width * ratio));
+        const h = Math.max(1, Math.round(decoded.height * ratio));
+        canvas.width = w;
+        canvas.height = h;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(decoded.source, 0, 0, w, h);
+
+        for (let qi = 0; qi < qualities.length; qi += 1) {
+          const blob = await canvasExportJpegBlob(canvas, qualities[qi]);
+          if (!best || blob.size < best.blob.size) {
+            best = { blob, width: w, height: h };
+          }
+          if (blob.size <= TARGET_MAX_BYTES) {
+            best = { blob, width: w, height: h };
+            si = scales.length;
+            break;
+          }
+        }
+      }
+
+      if (!best || !best.blob || best.blob.size <= 0) {
+        throw new Error('تعذر ضغط الصورة بالحجم المناسب.');
+      }
+
+      const baseName = String(file.name || preset)
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
+        .slice(0, 36) || preset;
+      const outName = `${baseName}.jpg`;
+      let outFile = best.blob;
+      if (typeof File === 'function') {
+        try { outFile = new File([best.blob], outName, { type: 'image/jpeg', lastModified: Date.now() }); } catch { outFile = best.blob; }
+      }
+      return {
+        file: outFile,
+        blob: best.blob,
+        fileName: outName,
+        mimeType: 'image/jpeg',
+        isGif: false,
+        isAnimated: false,
+        width: best.width,
+        height: best.height,
+        sizeBytes: best.blob.size
+      };
+    } finally {
+      try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
+      decoded.close();
+    }
+  }
+
   async function processAppImageFile(file, preset = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار صورة.');
-    if ((Number(file.size) || 0) > 8 * 1024 * 1024) {
-      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (8 ميجابايت). يرجى اختيار صورة أصغر.');
+    if ((Number(file.size) || 0) > 12 * 1024 * 1024) {
+      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (12 ميجابايت). يرجى اختيار صورة أصغر.');
+    }
+    const canvasPresets = new Set(['avatar', 'bot_avatar', 'cover', 'wallpaper', 'chat_image', 'news']);
+    if (canvasPresets.has(preset)) {
+      return compressImageViaCanvas(file, preset);
     }
     if (window.AsilMediaResizer?.processImage) {
       return window.AsilMediaResizer.processImage(file, preset);
@@ -18372,7 +18611,7 @@
     const isGif = await isGifUploadFile(file);
     const gifCap = preset === 'frame'
       ? 5 * 1024 * 1024
-      : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
+      : (preset === 'emoji' ? 4 * 1024 * 1024 : 600 * 1024);
     if (isGif && file.size > gifCap) {
       throw new Error(
         preset === 'frame'
@@ -20367,7 +20606,7 @@
       try {
         const processed = await processAppImageFile(rawFile, 'chat_image');
         const fd = new FormData();
-        fd.append('file', processed.file);
+        fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'chat.jpg');
         const up = await api('/api/upload/image', { method: 'POST', body: fd });
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'

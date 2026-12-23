@@ -681,8 +681,8 @@ function setNoCacheHeaders(res) {
 }
 
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
-app.use(express.json({ limit: '8mb' }));
-app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.get(['/', '/index.html'], (_req, res) => {
   res.removeHeader('X-Frame-Options');
   const existingCsp = res.getHeader('Content-Security-Policy');
@@ -1793,10 +1793,18 @@ async function validateUploadedFileBinary(file, expectedKind = 'image') {
 function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
   const allowedSet = allowedPrefix === 'audio/' ? ALLOWED_AUDIO_MIMES : ALLOWED_IMAGE_MIMES;
   const storage = multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, path.join(UPLOAD_ROOT, subdir)),
+    destination: (_req, _file, cb) => {
+      const targetDir = path.join(UPLOAD_ROOT, subdir);
+      try {
+        fs.mkdirSync(targetDir, { recursive: true });
+        cb(null, targetDir);
+      } catch (err) {
+        cb(err);
+      }
+    },
     filename: (_req, file, cb) => {
       const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
-      const ext = MIME_TO_EXT[mime] || (allowedPrefix === 'audio/' ? '.mp3' : '.png');
+      const ext = MIME_TO_EXT[mime] || (allowedPrefix === 'audio/' ? '.mp3' : '.jpg');
       cb(null, `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
     }
   });
@@ -1823,15 +1831,15 @@ function makeUploader(subdir, allowedPrefix, maxBytes = 15 * 1024 * 1024) {
 }
 
 const MAX_SOUND_UPLOAD_BYTES = 1024 * 1024; // 1MB safe cap for Firebase Base64 sound storage
-const uploadAvatar = makeUploader('avatars', 'image/', 15 * 1024 * 1024);
-const uploadCover = makeUploader('covers', 'image/', 15 * 1024 * 1024);
-const uploadImage = makeUploader('images', 'image/', 15 * 1024 * 1024);
+const uploadAvatar = makeUploader('avatars', 'image/', 5 * 1024 * 1024);
+const uploadCover = makeUploader('covers', 'image/', 5 * 1024 * 1024);
+const uploadImage = makeUploader('images', 'image/', 5 * 1024 * 1024);
 const uploadAudio = makeUploader('audio', 'audio/', 15 * 1024 * 1024);
-const uploadWallpaper = makeUploader('wallpapers', 'image/', 15 * 1024 * 1024);
-const uploadEmoji = makeUploader('emojis', 'image/', 8 * 1024 * 1024);
-const uploadRankIcon = makeUploader('rank_icons', 'image/', 6 * 1024 * 1024);
-const uploadNewsImg = makeUploader('news', 'image/', 12 * 1024 * 1024);
-const uploadFrame = makeUploader('frames', 'image/', 12 * 1024 * 1024);
+const uploadWallpaper = makeUploader('wallpapers', 'image/', 5 * 1024 * 1024);
+const uploadEmoji = makeUploader('emojis', 'image/', 5 * 1024 * 1024);
+const uploadRankIcon = makeUploader('rank_icons', 'image/', 5 * 1024 * 1024);
+const uploadNewsImg = makeUploader('news', 'image/', 5 * 1024 * 1024);
+const uploadFrame = makeUploader('frames', 'image/', 5 * 1024 * 1024);
 const MAX_PROFILE_MUSIC_BYTES = 4 * 1024 * 1024; // 4MB max for Firestore chunked profile song
 const MAX_PROFILE_MUSIC_SECONDS = 60; // 60 seconds (1 minute) max duration
 const uploadProfileMusic = multer({
@@ -3839,24 +3847,50 @@ async function persistUploadedProfileImage(req, kind, detectedMime = '') {
   return { url: finalUrl, savedInFirebase };
 }
 
+function runSingleUploadSafe(uploader, fieldName = 'file') {
+  return (req, res, next) => {
+    try {
+      uploader.single(fieldName)(req, res, (err) => {
+        if (!err) return next();
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ error: 'حجم الصورة يتجاوز الحد الأقصى المسموح به على الخادم (5 ميجابايت).' });
+        }
+        const msg = String(err.message || '');
+        const isSafeArabic = /^[\u0600-\u06FF\s0-9.,:!؟()/-]+$/.test(msg) && msg.length > 0 && msg.length <= 160;
+        console.warn('[Upload Middleware Error]', err?.message || err);
+        return res.status(400).json({ error: isSafeArabic ? msg : 'تعذر قراءة الصورة المرفوعة، يرجى اختيار صورة أخرى صالحة.' });
+      });
+    } catch (err) {
+      console.error('[Upload Middleware Crash]', err?.message || err);
+      return res.status(500).json({ error: 'تعذر معالجة طلب رفع الصورة حالياً، يرجى المحاولة مرة أخرى.' });
+    }
+  };
+}
+
 app.post('/api/upload/avatar', requireRegistered, (req, res, next) => {
   if (!canPassSettingThreshold(req.authUser, 'min_rank_avatar', 'member')) {
     return res.status(403).json({ error: 'تغيير الصورة الشخصية مقيّد حالياً لرتبة أعلى من رتبتك.' });
   }
   return next();
-}, uploadAvatar.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
-    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
+}, runSingleUploadSafe(uploadAvatar, 'file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
+      if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
+    }
+    const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'avatar', binChk.mime);
+    const updated = db.updateUserCustomization(req.authUser.userId, { avatarUrl: url });
+    syncUserPresence(req.authUser.userId);
+    await db.flushWrites();
+    return res.json({ ok: true, url, savedInFirebase, user: updated ? mapUserRow(updated) : null });
+  } catch (err) {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/avatar error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع وحفظ الصورة الشخصية حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'avatar', binChk.mime);
-  const updated = db.updateUserCustomization(req.authUser.userId, { avatarUrl: url });
-  syncUserPresence(req.authUser.userId);
-  await db.flushWrites();
-  return res.json({ ok: true, url, savedInFirebase, user: updated ? mapUserRow(updated) : null });
 });
 
 app.post('/api/upload/cover', requireRegistered, (req, res, next) => {
@@ -3864,19 +3898,25 @@ app.post('/api/upload/cover', requireRegistered, (req, res, next) => {
     return res.status(403).json({ error: 'تغيير صورة الغلاف مقيّد حالياً لرتبة أعلى من رتبتك.' });
   }
   return next();
-}, uploadCover.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الغلاف.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
-    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
+}, runSingleUploadSafe(uploadCover, 'file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الغلاف.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    if ((binChk.isGif || binChk.isAnimated || (await isUploadedGifFile(req.file))) && !canUserUploadAnimatedGif(req.authUser)) {
+      if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(403).json({ error: 'رفع صور GIF المتحركة متاح للمالك وأعلى رتبتين فقط.' });
+    }
+    const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'cover', binChk.mime);
+    const updated = db.updateUserCustomization(req.authUser.userId, { coverUrl: url });
+    syncUserPresence(req.authUser.userId);
+    await db.flushWrites();
+    return res.json({ ok: true, url, savedInFirebase, user: updated ? mapUserRow(updated) : null });
+  } catch (err) {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/cover error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع وحفظ صورة الغلاف حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  const { url, savedInFirebase } = await persistUploadedProfileImage(req, 'cover', binChk.mime);
-  const updated = db.updateUserCustomization(req.authUser.userId, { coverUrl: url });
-  syncUserPresence(req.authUser.userId);
-  await db.flushWrites();
-  return res.json({ ok: true, url, savedInFirebase, user: updated ? mapUserRow(updated) : null });
 });
 
 app.delete('/api/profile/avatar', requireRegistered, async (req, res) => {
@@ -3916,33 +3956,39 @@ app.post('/api/upload/image', requireAuth, (req, res, next) => {
     return res.status(403).json({ error: 'إرسال الصور والملفات في الدردشة مقيّد حالياً لرتبة أعلى.' });
   }
   return next();
-}, uploadImage.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  let finalUrl = `/uploads/images/${req.file.filename}`;
-  let savedInFirebase = false;
+}, runSingleUploadSafe(uploadImage, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `chatimg_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
-        dataBase64: buf.toString('base64'),
-        kind: 'chat_image',
-        userId: req.authUser.userId || null
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    let finalUrl = `/uploads/images/${req.file.filename}`;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `chatimg_${req.authUser.userId || 'g'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
+          dataBase64: buf.toString('base64'),
+          kind: 'chat_image',
+          userId: req.authUser.userId || null
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/image] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/image] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/image error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع الصورة في الغرفة حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ url: finalUrl, savedInFirebase });
 });
 
 // Owner Exclusive Animated Profile Intro (/api/owner-intro) — Memory-only upload, Firebase chunked (<800KB), Lazy-Load image serving
@@ -13277,6 +13323,7 @@ const server = http.createServer(app);
 io = new SocketIOServer(server, {
   cors: { origin: true, credentials: true },
   transports: ['websocket', 'polling'],
+  maxHttpBufferSize: 5e6,
   pingInterval: 25000,
   pingTimeout: 20000
 });

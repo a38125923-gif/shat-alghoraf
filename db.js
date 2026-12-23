@@ -6435,8 +6435,8 @@ function updateUserCustomization(
           ? String(current.name_style_mode)
           : 'solid',
     name_gradient: nameGradient !== undefined ? String(nameGradient || 'gold_royal').trim().slice(0, 30) : current.name_gradient || 'gold_royal',
-    avatar_url: avatarUrl !== undefined ? sanitizeSafeUrl(avatarUrl, { maxLen: 160000 }) : current.avatar_url,
-    cover_url: coverUrl !== undefined ? sanitizeSafeUrl(coverUrl, { maxLen: 160000 }) : current.cover_url || '',
+    avatar_url: avatarUrl !== undefined ? sanitizeSafeUrl(avatarUrl, { maxLen: 220000 }) : current.avatar_url,
+    cover_url: coverUrl !== undefined ? sanitizeSafeUrl(coverUrl, { maxLen: 220000 }) : current.cover_url || '',
     avatar_frame:
       avatarFrame !== undefined
         ? (avatarFrame === 'owner_sovereign' && current.role !== 'site_owner' && !isSupremeOwnerEmail(current.email)
@@ -9770,7 +9770,7 @@ module.exports = {
     const allowedKinds = new Set(['avatar', 'cover', 'music', 'sound', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
     const safeKind = allowedKinds.has(String(kind)) ? String(kind) : 'avatar';
     const isLazyMusic = safeKind === 'music';
-    const chunkSize = 700000; // < 750KB per Firestore document
+    const chunkSize = 650000; // strictly < 700KB per Firestore document
     const fullRecord = {
       id: cleanId,
       rawId: String(mediaId || ''),
@@ -9790,6 +9790,9 @@ module.exports = {
       scheduleJsonSnapshot();
     } else {
       store.profileMediaById.delete(cleanId);
+    }
+    if (shouldSkipFirestoreWrite()) {
+      return !isLazyMusic;
     }
     try {
       if (!isLazyMusic && rawB64.length <= chunkSize) {
