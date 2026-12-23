@@ -723,13 +723,26 @@
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
       }
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text();
+      let data = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
       if (!res.ok) {
+        const snippet = !data?.error && rawText
+          ? String(rawText).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140)
+          : '';
         const fallback = res.status === 413
           ? 'حجم الملف يتجاوز الحد الأقصى المسموح به على الخادم.'
-          : (res.status === 401 ? 'انتهت جلسة تسجيل الدخول، يرجى إعادة تسجيل الدخول.' : `HTTP ${res.status}`);
-        const err = new Error(data.error || fallback);
+          : (res.status === 401 ? 'انتهت جلسة تسجيل الدخول، يرجى إعادة تسجيل الدخول.' : (snippet || 'رد غير متوقع من الخادم.'));
+        const realMsg = data?.error || data?.message || fallback;
+        const err = new Error(`HTTP ${res.status}: ${realMsg}`);
         err.status = res.status;
+        err.data = data;
         throw err;
       }
       return data;
@@ -1071,42 +1084,48 @@
       return false;
     }
 
+    function adminReadFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('تعذر قراءة بيانات الصورة من الجهاز.'));
+        reader.readAsDataURL(file);
+      });
+    }
+
     async function processAdminMediaFile(file, preset = 'chat_image') {
       if (!file) throw new Error('لم يتم اختيار صورة.');
       if ((Number(file.size) || 0) > 12 * 1024 * 1024) {
         throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (12 ميجابايت). يرجى اختيار صورة أصغر.');
       }
 
+      const GIF_MAX_BYTES = 150 * 1024;
       const isGif = await isStrictAdminGifFile(file);
       if (isGif) {
-        if ((Number(file.size) || 0) >= 250 * 1024) {
-          throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 250 كيلوبايت للحفاظ على حركتها دون تجميد.');
+        if ((Number(file.size) || 0) >= GIF_MAX_BYTES) {
+          throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 150 كيلوبايت للحفاظ على حركتها وسرعة رفعها.');
         }
         const gifName = /\.gif$/i.test(String(file.name || '')) ? file.name : `anim_${Date.now()}.gif`;
-        let outGif = file;
-        if (typeof File === 'function' && (String(file.type || '').toLowerCase() !== 'image/gif' || !/\.gif$/i.test(String(file.name || '')))) {
-          try { outGif = new File([file], gifName, { type: 'image/gif', lastModified: Date.now() }); } catch { outGif = file; }
+        const dataUrl = await adminReadFileAsDataUrl(file);
+        if (!dataUrl || !dataUrl.startsWith('data:')) {
+          throw new Error('تعذر تحويل الصورة المتحركة (GIF) للرفع.');
         }
-        return { file: outGif, fileName: gifName, isGif: true, isAnimated: true, isWebp: false, mimeType: 'image/gif' };
-      }
-
-      // Preserve emoji sticker pipeline if non-GIF emoji
-      if (preset === 'emoji' && window.AsilMediaResizer?.processImage) {
-        const res = await window.AsilMediaResizer.processImage(file, preset);
         return {
-          file: res.file || file,
-          fileName: (res.file && res.file.name) || file.name || 'emoji.png',
-          isGif: Boolean(res.isGif),
-          isAnimated: Boolean(res.isAnimated || res.isGif),
-          isWebp: Boolean(res.isWebp),
-          mimeType: res.mimeType || ''
+          file,
+          dataUrl,
+          fileName: gifName,
+          isGif: true,
+          isAnimated: true,
+          isWebp: false,
+          mimeType: 'image/gif',
+          sizeBytes: Number(file.size) || 0
         };
       }
 
-      const SQUARE_PNG = new Set(['logo', 'frame', 'avatar', 'bot_avatar', 'room_icon', 'rank_icon']);
+      const SQUARE_PNG = new Set(['logo', 'frame', 'avatar', 'bot_avatar', 'room_icon', 'rank_icon', 'emoji']);
       const isSquare = SQUARE_PNG.has(preset);
-      const maxBytes = isSquare ? 120 * 1024 : 250 * 1024;
-      const maxDim = isSquare ? 250 : 900;
+      const maxBytes = 65 * 1024;
+      const maxDim = isSquare ? 180 : 650;
       const decoded = await decodeAdminImage(file);
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
@@ -1120,13 +1139,30 @@
         .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
         .slice(0, 36) || preset;
 
-      const wrapOut = (blob, mime, ext) => {
+      const wrapOut = async (blob, mime, ext, directDataUrl = '') => {
         const outName = `${baseName}.${ext}`;
+        const dataUrl = directDataUrl || await adminReadFileAsDataUrl(blob);
         let outFile = blob;
         if (typeof File === 'function') {
           try { outFile = new File([blob], outName, { type: mime, lastModified: Date.now() }); } catch { outFile = blob; }
         }
-        return { file: outFile, fileName: outName, isGif: false, isAnimated: false, isWebp: false, mimeType: mime, sizeBytes: blob.size };
+        return {
+          file: outFile,
+          dataUrl,
+          fileName: outName,
+          isGif: false,
+          isAnimated: false,
+          isWebp: false,
+          mimeType: mime,
+          sizeBytes: blob.size || Math.round((dataUrl.length * 3) / 4)
+        };
+      };
+
+      const estimateDataUrlBytes = (durl) => {
+        const idx = String(durl || '').indexOf(',');
+        if (idx < 0) return Number.MAX_SAFE_INTEGER;
+        const b64 = durl.slice(idx + 1);
+        return Math.floor((b64.length * 3) / 4);
       };
 
       try {
@@ -1135,7 +1171,7 @@
           let bestPng = null;
           let hasAlpha = false;
           for (let i = 0; i < scales.length; i += 1) {
-            const cap = Math.max(64, Math.round(maxDim * scales[i]));
+            const cap = Math.max(48, Math.round(maxDim * scales[i]));
             const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
             const w = Math.max(1, Math.round(decoded.width * ratio));
             const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -1146,17 +1182,24 @@
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(decoded.source, 0, 0, w, h);
             if (i === 0) hasAlpha = adminHasAlphaPixels(ctx, w, h);
-            const pngBlob = await adminCanvasToBlob(canvas, 'image/png', 0.92);
-            if (!bestPng || pngBlob.size < bestPng.size) bestPng = pngBlob;
-            if (pngBlob.size < maxBytes) return wrapOut(pngBlob, 'image/png', 'png');
+            const pngDataUrl = canvas.toDataURL('image/png');
+            const pngBytes = estimateDataUrlBytes(pngDataUrl);
+            if (!bestPng || pngBytes < bestPng.bytes) {
+              bestPng = { dataUrl: pngDataUrl, bytes: pngBytes };
+            }
+            if (pngBytes < maxBytes) {
+              return wrapOut(adminDataUrlToBlob(pngDataUrl), 'image/png', 'png', pngDataUrl);
+            }
           }
-          if (hasAlpha && bestPng) return wrapOut(bestPng, 'image/png', 'png');
+          if (hasAlpha && bestPng) {
+            return wrapOut(adminDataUrlToBlob(bestPng.dataUrl), 'image/png', 'png', bestPng.dataUrl);
+          }
 
-          const jpgScales = [1, 0.85, 0.72];
-          const jpgQ = [0.84, 0.76, 0.66, 0.56];
+          const jpgScales = [1, 0.86, 0.72, 0.58];
+          const jpgQ = [0.72, 0.64, 0.56, 0.48, 0.40];
           let bestJpg = null;
           for (let si = 0; si < jpgScales.length; si += 1) {
-            const cap = Math.max(96, Math.round(maxDim * jpgScales[si]));
+            const cap = Math.max(72, Math.round(maxDim * jpgScales[si]));
             const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
             const w = Math.max(1, Math.round(decoded.width * ratio));
             const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -1168,22 +1211,25 @@
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(decoded.source, 0, 0, w, h);
             for (let qi = 0; qi < jpgQ.length; qi += 1) {
-              const jb = await adminCanvasToBlob(canvas, 'image/jpeg', jpgQ[qi]);
-              if (!bestJpg || jb.size < bestJpg.size) bestJpg = jb;
-              if (jb.size < maxBytes) return wrapOut(jb, 'image/jpeg', 'jpg');
+              const jUrl = canvas.toDataURL('image/jpeg', jpgQ[qi]);
+              const jBytes = estimateDataUrlBytes(jUrl);
+              if (!bestJpg || jBytes < bestJpg.bytes) bestJpg = { dataUrl: jUrl, bytes: jBytes };
+              if (jBytes < maxBytes) {
+                return wrapOut(adminDataUrlToBlob(jUrl), 'image/jpeg', 'jpg', jUrl);
+              }
             }
           }
-          if (bestJpg) return wrapOut(bestJpg, 'image/jpeg', 'jpg');
-          if (bestPng) return wrapOut(bestPng, 'image/png', 'png');
+          if (bestJpg) return wrapOut(adminDataUrlToBlob(bestJpg.dataUrl), 'image/jpeg', 'jpg', bestJpg.dataUrl);
+          if (bestPng) return wrapOut(adminDataUrlToBlob(bestPng.dataUrl), 'image/png', 'png', bestPng.dataUrl);
           throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
         }
 
-        // News/Wallpapers/Covers: max width 900px preserving aspect ratio, JPEG < 250KB
-        const wScales = [1, 0.88, 0.76, 0.64, 0.52];
-        const wQ = [0.86, 0.78, 0.70, 0.62, 0.52, 0.44];
+        // News/Wallpapers/Covers: max width 650px preserving aspect ratio, JPEG quality 0.72 -> < 65KB
+        const wScales = [1, 0.86, 0.72, 0.58, 0.46];
+        const wQ = [0.72, 0.64, 0.56, 0.48, 0.40, 0.32];
         let best = null;
         for (let si = 0; si < wScales.length; si += 1) {
-          const capW = Math.max(240, Math.round(maxDim * wScales[si]));
+          const capW = Math.max(220, Math.round(maxDim * wScales[si]));
           const ratio = Math.min(1, capW / decoded.width);
           const w = Math.max(1, Math.round(decoded.width * ratio));
           const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -1195,12 +1241,15 @@
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(decoded.source, 0, 0, w, h);
           for (let qi = 0; qi < wQ.length; qi += 1) {
-            const jb = await adminCanvasToBlob(canvas, 'image/jpeg', wQ[qi]);
-            if (!best || jb.size < best.size) best = jb;
-            if (jb.size < maxBytes) return wrapOut(jb, 'image/jpeg', 'jpg');
+            const jUrl = canvas.toDataURL('image/jpeg', wQ[qi]);
+            const jBytes = estimateDataUrlBytes(jUrl);
+            if (!best || jBytes < best.bytes) best = { dataUrl: jUrl, bytes: jBytes };
+            if (jBytes < maxBytes) {
+              return wrapOut(adminDataUrlToBlob(jUrl), 'image/jpeg', 'jpg', jUrl);
+            }
           }
         }
-        if (best) return wrapOut(best, 'image/jpeg', 'jpg');
+        if (best) return wrapOut(adminDataUrlToBlob(best.dataUrl), 'image/jpeg', 'jpg', best.dataUrl);
         throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
       } finally {
         try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
@@ -2151,9 +2200,10 @@
         if (!rawFile) return;
         try {
           const processed = await processAdminMediaFile(rawFile, 'rank_icon');
-          const fd = new FormData();
-          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'rank-icon.png');
-          const up = await api('/api/upload/rank-icon', { method: 'POST', body: fd });
+          const up = await api('/api/upload/rank-icon', {
+            method: 'POST',
+            body: { imageData: processed.dataUrl, fileName: processed.fileName || 'rank-icon.png' }
+          });
           if (up?.url) {
             if ($('rkImgUrl')) $('rkImgUrl').value = up.url;
             updateRkPreview(up.url);
@@ -2768,9 +2818,10 @@
           const wpFile = $('admRoomWallpaperFile')?.files?.[0];
           if (wpFile) {
             const processed = await processAdminMediaFile(wpFile, 'wallpaper');
-            const fd = new FormData();
-            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'wallpaper.jpg');
-            const up = await api('/api/upload/wallpaper', { method: 'POST', body: fd });
+            const up = await api('/api/upload/wallpaper', {
+              method: 'POST',
+              body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
+            });
             wallpaperUrl = up.url;
           }
           const iconUrl = isOwner ? ($('admRoomIconUrlVal')?.value?.trim() || '') : '';
@@ -3083,12 +3134,13 @@
           let imageUrl = ($('sfImgUrl')?.value || '').trim();
           const rawFile = $('sfImgFile')?.files?.[0];
           if (pendingFrameProcessed?.file || rawFile) {
-            const uploadTarget = pendingFrameProcessed?.file
+            const uploadTarget = pendingFrameProcessed?.dataUrl
               ? pendingFrameProcessed
               : await processAdminMediaFile(rawFile, 'frame');
-            const fd = new FormData();
-            fd.append('file', uploadTarget.file, uploadTarget.fileName || (uploadTarget.file && uploadTarget.file.name) || 'frame.png');
-            const up = await api('/api/upload/frame', { method: 'POST', body: fd });
+            const up = await api('/api/upload/frame', {
+              method: 'POST',
+              body: { imageData: uploadTarget.dataUrl, fileName: uploadTarget.fileName || 'frame.png' }
+            });
             imageUrl = up.url;
           }
           if (!imageUrl) {
@@ -3919,9 +3971,10 @@
       const uploadBotAvatarFile = async (file) => {
         if (!file) return null;
         const processed = await processAdminMediaFile(file, 'bot_avatar');
-        const form = new FormData();
-        form.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'bot-avatar.png');
-        const up = await api('/api/upload/bot-avatar', { method: 'POST', body: form });
+        const up = await api('/api/upload/bot-avatar', {
+          method: 'POST',
+          body: { imageData: processed.dataUrl, fileName: processed.fileName || 'bot-avatar.png' }
+        });
         return up.url || null;
       };
       $('wbToggleKeyVisBtn')?.addEventListener('click', () => {
@@ -5017,10 +5070,10 @@
             if (!file) return;
             try {
               const processed = await processAdminMediaFile(file, 'avatar');
-              const fd = new FormData();
-              fd.append('kind', 'avatar');
-              fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'avatar.png');
-              await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
+              await api(`/api/admin/users/${uid}/media`, {
+                method: 'POST',
+                body: { kind: 'avatar', imageData: processed.dataUrl, fileName: processed.fileName || 'avatar.png' }
+              });
               showToast('تم رفع وتحديث الصورة الشخصية للعضو.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
@@ -5031,10 +5084,10 @@
             if (!file) return;
             try {
               const processed = await processAdminMediaFile(file, 'cover');
-              const fd = new FormData();
-              fd.append('kind', 'cover');
-              fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'cover.jpg');
-              await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
+              await api(`/api/admin/users/${uid}/media`, {
+                method: 'POST',
+                body: { kind: 'cover', imageData: processed.dataUrl, fileName: processed.fileName || 'cover.jpg' }
+              });
               showToast('تم رفع وتحديث صورة الغلاف للعضو.');
               refreshPanel('members_control', null, 'detector');
             } catch (err) { showToast(err.message, true); }
@@ -5289,9 +5342,10 @@
         if (!file) return;
         try {
           const processed = await processAdminMediaFile(file, 'logo');
-          const fd = new FormData();
-          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'site-logo.png');
-          const up = await api('/api/upload/site-logo', { method: 'POST', body: fd });
+          const up = await api('/api/upload/site-logo', {
+            method: 'POST',
+            body: { imageData: processed.dataUrl, fileName: processed.fileName || 'site-logo.png' }
+          });
           if (up?.url) {
             siteLogoTouched = true;
             if ($('cmsSiteLogo')) $('cmsSiteLogo').value = up.url;
@@ -5575,9 +5629,10 @@
           const file = $('admNewsFile')?.files?.[0];
           if (file) {
             const processed = await processAdminMediaFile(file, 'news');
-            const fd = new FormData();
-            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'news.jpg');
-            const up = await api('/api/upload/news', { method: 'POST', body: fd });
+            const up = await api('/api/upload/news', {
+              method: 'POST',
+              body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
+            });
             imageUrl = up.url;
           }
           await api('/api/news', { method: 'POST', body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
@@ -5955,9 +6010,10 @@
           for (let i = 0; i < files.length; i += 1) {
             const rawFile = files[i];
             const processed = await processAdminMediaFile(rawFile, 'emoji');
-            const fd = new FormData();
-            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'emoji.png');
-            const up = await api('/api/upload/emoji', { method: 'POST', body: fd });
+            const up = await api('/api/upload/emoji', {
+              method: 'POST',
+              body: { imageData: processed.dataUrl, fileName: processed.fileName || 'emoji.png' }
+            });
             const baseName = String(rawFile.name || `sticker_${Date.now()}_${i + 1}`)
               .replace(/\.[^.]+$/, '')
               .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')

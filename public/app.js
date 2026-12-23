@@ -1768,12 +1768,24 @@
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
     }
-    const data = await res.json().catch(() => ({}));
+    const rawText = await res.text();
+    let data = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = {};
+      }
+    }
     if (!res.ok) {
+      const snippet = !data?.error && rawText
+        ? String(rawText).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140)
+        : '';
       const fallbackErr = res.status === 413
-        ? 'حجم الملف يتجاوز الحد الأقصى المسموح به للخادم (4 ميجابايت).'
-        : 'حدث خطأ في الاتصال بالخادم.';
-      const err = new Error(data.error || fallbackErr);
+        ? 'حجم الملف يتجاوز الحد الأقصى المسموح به للخادم (5 ميجابايت).'
+        : (res.status === 401 ? 'انتهت جلسة تسجيل الدخول، يرجى إعادة تسجيل الدخول.' : (snippet || 'رد غير متوقع من الخادم.'));
+      const realMsg = data?.error || data?.message || fallbackErr;
+      const err = new Error(`HTTP ${res.status}: ${realMsg}`);
       err.status = res.status;
       err.data = data;
       err.banned = Boolean(data.banned);
@@ -4056,10 +4068,11 @@
 
   async function uploadAndCompressRoomIcon(file, roomId = '') {
     const processed = await compressImageViaCanvas(file, 'room_icon');
-    const fd = new FormData();
-    fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'room-icon.png');
     const qs = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
-    const up = await api(`/api/upload/wallpaper${qs}`, { method: 'POST', body: fd });
+    const up = await api(`/api/upload/wallpaper${qs}`, {
+      method: 'POST',
+      body: { imageData: processed.dataUrl, fileName: processed.fileName || 'room-icon.png' }
+    });
     if (!up?.url) throw new Error('تعذر رفع أيقونة الغرفة.');
     return up.url;
   }
@@ -12486,10 +12499,10 @@
         if (!file) return;
         try {
           const processed = await processAppImageFile(file, kind === 'cover' ? 'cover' : 'avatar');
-          const fd = new FormData();
-          fd.append('kind', kind);
-          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || `${kind}.jpg`);
-          const res = await api(`/api/admin/users/${targetUserId}/media`, { method: 'POST', body: fd });
+          const res = await api(`/api/admin/users/${targetUserId}/media`, {
+            method: 'POST',
+            body: { kind, imageData: processed.dataUrl, fileName: processed.fileName || `${kind}.jpg` }
+          });
           applyTargetUserMediaUpdate(res?.user);
           showToast(kind === 'cover' ? 'تم تحديث صورة الغلاف للعضو.' : 'تم تحديث الصورة الشخصية للعضو.');
         } catch (err) {
@@ -13262,9 +13275,13 @@
     try {
       const bodyPayload = {};
       if (state.pendingAvatarBlob) {
-        const fdAv = new FormData();
-        fdAv.append('file', state.pendingAvatarBlob, state.pendingAvatarBlob.name || 'avatar.jpg');
-        const avUp = await api('/api/upload/avatar', { method: 'POST', body: fdAv });
+        const avDataUrl = String(state.pendingAvatarDataUrl || '').startsWith('data:')
+          ? state.pendingAvatarDataUrl
+          : await readFileAsDataUrlSafe(state.pendingAvatarBlob);
+        const avUp = await api('/api/upload/avatar', {
+          method: 'POST',
+          body: { imageData: avDataUrl, fileName: state.pendingAvatarBlob.name || 'avatar.png' }
+        });
         if (avUp?.user) state.user = avUp.user;
         else if (avUp?.url && state.user) state.user.avatarUrl = avUp.url;
       } else if (state.pendingAvatarDataUrl !== undefined) {
@@ -13272,9 +13289,13 @@
       }
 
       if (state.pendingCoverBlob) {
-        const fdCov = new FormData();
-        fdCov.append('file', state.pendingCoverBlob, state.pendingCoverBlob.name || 'cover.jpg');
-        const covUp = await api('/api/upload/cover', { method: 'POST', body: fdCov });
+        const covDataUrl = String(state.pendingCoverDataUrl || '').startsWith('data:')
+          ? state.pendingCoverDataUrl
+          : await readFileAsDataUrlSafe(state.pendingCoverBlob);
+        const covUp = await api('/api/upload/cover', {
+          method: 'POST',
+          body: { imageData: covDataUrl, fileName: state.pendingCoverBlob.name || 'cover.jpg' }
+        });
         if (covUp?.user) state.user = covUp.user;
         else if (covUp?.url && state.user) state.user.coverUrl = covUp.url;
       } else if (state.pendingCoverDataUrl !== undefined) {
@@ -14442,9 +14463,10 @@
           const file = $('newsImageFile')?.files?.[0];
           if (file) {
             const processed = await processAppImageFile(file, 'news');
-            const fd = new FormData();
-            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'news.jpg');
-            const up = await api('/api/upload/news', { method: 'POST', body: fd });
+            const up = await api('/api/upload/news', {
+              method: 'POST',
+              body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
+            });
             imageUrl = up.url;
           }
           await api('/api/news', {
@@ -16695,11 +16717,9 @@
       if (!rawFile || !rm) return;
       try {
         const processed = await processAppImageFile(rawFile, 'wallpaper');
-        const fd = new FormData();
-        fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'wallpaper.jpg');
         const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(rm.id)}`, {
           method: 'POST',
-          body: fd
+          body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
         });
         syncRoomWpPreview(up?.url || '');
         showToast('تم رفع الخلفية؛ اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
@@ -18446,14 +18466,33 @@
     return false;
   }
 
+  function readFileAsDataUrlSafe(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('تعذر قراءة بيانات الصورة من الجهاز.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function estimateDataUrlByteLen(durl) {
+    const idx = String(durl || '').indexOf(',');
+    if (idx < 0) return Number.MAX_SAFE_INTEGER;
+    return Math.floor((durl.slice(idx + 1).length * 3) / 4);
+  }
+
   async function compressImageViaCanvas(file, preset = 'chat_image') {
-    const GIF_MAX_BYTES = 250 * 1024;
+    const GIF_MAX_BYTES = 150 * 1024;
     const isGif = await isStrictGifBinary(file);
     if (isGif) {
       if ((Number(file.size) || 0) >= GIF_MAX_BYTES) {
-        throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 250 كيلوبايت للحفاظ على حركتها وسرعة رفعها.');
+        throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 150 كيلوبايت للحفاظ على حركتها وسرعة رفعها.');
       }
       const gifName = /\.gif$/i.test(String(file.name || '')) ? file.name : `anim_${Date.now()}.gif`;
+      const dataUrl = await readFileAsDataUrlSafe(file);
+      if (!dataUrl || !dataUrl.startsWith('data:')) {
+        throw new Error('تعذر تحويل الصورة المتحركة (GIF) للرفع.');
+      }
       let outGif = file;
       if (typeof File === 'function' && (String(file.type || '').toLowerCase() !== 'image/gif' || !/\.gif$/i.test(String(file.name || '')))) {
         try { outGif = new File([file], gifName, { type: 'image/gif', lastModified: Date.now() }); } catch { outGif = file; }
@@ -18461,6 +18500,7 @@
       return {
         file: outGif,
         blob: outGif,
+        dataUrl,
         fileName: outGif.name || gifName,
         mimeType: 'image/gif',
         isGif: true,
@@ -18469,10 +18509,10 @@
       };
     }
 
-    const SQUARE_PNG_PRESETS = new Set(['logo', 'frame', 'avatar', 'bot_avatar', 'room_icon', 'rank_icon']);
+    const SQUARE_PNG_PRESETS = new Set(['logo', 'frame', 'avatar', 'bot_avatar', 'room_icon', 'rank_icon', 'emoji']);
     const isSquareAsset = SQUARE_PNG_PRESETS.has(preset);
-    const TARGET_MAX_BYTES = isSquareAsset ? 120 * 1024 : 250 * 1024;
-    const maxDim = isSquareAsset ? 250 : 900;
+    const TARGET_MAX_BYTES = 65 * 1024;
+    const maxDim = isSquareAsset ? 180 : 650;
 
     const decoded = await decodeImageForCompression(file);
     const canvas = document.createElement('canvas');
@@ -18487,8 +18527,9 @@
       .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
       .slice(0, 36) || preset;
 
-    const buildReturn = (blob, mimeType, ext, width, height) => {
+    const buildReturn = (dataUrl, mimeType, ext, width, height) => {
       const outName = `${baseName}.${ext}`;
+      const blob = dataUrlToBlobSafe(dataUrl);
       let outFile = blob;
       if (typeof File === 'function') {
         try { outFile = new File([blob], outName, { type: mimeType, lastModified: Date.now() }); } catch { outFile = blob; }
@@ -18496,13 +18537,14 @@
       return {
         file: outFile,
         blob,
+        dataUrl,
         fileName: outName,
         mimeType,
         isGif: false,
         isAnimated: false,
         width,
         height,
-        sizeBytes: blob.size
+        sizeBytes: blob.size || estimateDataUrlByteLen(dataUrl)
       };
     };
 
@@ -18524,7 +18566,7 @@
         const pngScales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
         let bestPng = null;
         for (let si = 0; si < pngScales.length; si += 1) {
-          const cap = Math.max(64, Math.round(maxDim * pngScales[si]));
+          const cap = Math.max(48, Math.round(maxDim * pngScales[si]));
           const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
           const w = Math.max(1, Math.round(decoded.width * ratio));
           const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -18535,28 +18577,25 @@
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(decoded.source, 0, 0, w, h);
 
-          const pngBlob = await canvasExportBlobSafe(canvas, 'image/png', 0.92);
-          if (!bestPng || pngBlob.size < bestPng.blob.size) {
-            bestPng = { blob: pngBlob, width: w, height: h };
+          const pngUrl = canvas.toDataURL('image/png');
+          const pngBytes = estimateDataUrlByteLen(pngUrl);
+          if (!bestPng || pngBytes < bestPng.bytes) {
+            bestPng = { dataUrl: pngUrl, bytes: pngBytes, width: w, height: h };
           }
-          if (pngBlob.size < TARGET_MAX_BYTES) {
-            return buildReturn(pngBlob, 'image/png', 'png', w, h);
+          if (pngBytes < TARGET_MAX_BYTES) {
+            return buildReturn(pngUrl, 'image/png', 'png', w, h);
           }
         }
 
-        if (isAlphaSource && bestPng && bestPng.blob.size < TARGET_MAX_BYTES) {
-          return buildReturn(bestPng.blob, 'image/png', 'png', bestPng.width, bestPng.height);
-        }
-        // If transparent PNG still exceeds 120KB, keep best small transparent PNG when alpha exists; otherwise export crisp JPEG
         if (isAlphaSource && hasAlphaPixelsOnCanvas(ctx, canvas.width, canvas.height) && bestPng) {
-          return buildReturn(bestPng.blob, 'image/png', 'png', bestPng.width, bestPng.height);
+          return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
         }
 
-        const jpgScales = [1, 0.85, 0.72];
-        const jpgQualities = [0.84, 0.76, 0.66, 0.56];
+        const jpgScales = [1, 0.86, 0.72, 0.58];
+        const jpgQualities = [0.72, 0.64, 0.56, 0.48, 0.40];
         let bestJpg = null;
         for (let si = 0; si < jpgScales.length; si += 1) {
-          const cap = Math.max(96, Math.round(maxDim * jpgScales[si]));
+          const cap = Math.max(72, Math.round(maxDim * jpgScales[si]));
           const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
           const w = Math.max(1, Math.round(decoded.width * ratio));
           const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -18569,27 +18608,28 @@
           ctx.drawImage(decoded.source, 0, 0, w, h);
 
           for (let qi = 0; qi < jpgQualities.length; qi += 1) {
-            const jpgBlob = await canvasExportBlobSafe(canvas, 'image/jpeg', jpgQualities[qi]);
-            if (!bestJpg || jpgBlob.size < bestJpg.blob.size) {
-              bestJpg = { blob: jpgBlob, width: w, height: h };
+            const jpgUrl = canvas.toDataURL('image/jpeg', jpgQualities[qi]);
+            const jpgBytes = estimateDataUrlByteLen(jpgUrl);
+            if (!bestJpg || jpgBytes < bestJpg.bytes) {
+              bestJpg = { dataUrl: jpgUrl, bytes: jpgBytes, width: w, height: h };
             }
-            if (jpgBlob.size < TARGET_MAX_BYTES) {
-              return buildReturn(jpgBlob, 'image/jpeg', 'jpg', w, h);
+            if (jpgBytes < TARGET_MAX_BYTES) {
+              return buildReturn(jpgUrl, 'image/jpeg', 'jpg', w, h);
             }
           }
         }
-        if (bestJpg) return buildReturn(bestJpg.blob, 'image/jpeg', 'jpg', bestJpg.width, bestJpg.height);
-        if (bestPng) return buildReturn(bestPng.blob, 'image/png', 'png', bestPng.width, bestPng.height);
+        if (bestJpg) return buildReturn(bestJpg.dataUrl, 'image/jpeg', 'jpg', bestJpg.width, bestJpg.height);
+        if (bestPng) return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
         throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
       }
 
-      // News/Wall, Room Wallpaper, Cover, Chat Image: max width 900px preserving aspect ratio, JPEG < 250KB
-      const widthScales = [1, 0.88, 0.76, 0.64, 0.52];
-      const qualities = [0.86, 0.78, 0.70, 0.62, 0.52, 0.44];
+      // News/Wall, Room Wallpaper, Cover, Chat Image: max width 650px preserving aspect ratio, JPEG 0.72 -> < 65KB
+      const widthScales = [1, 0.86, 0.72, 0.58, 0.46];
+      const qualities = [0.72, 0.64, 0.56, 0.48, 0.40, 0.32];
       let best = null;
 
       for (let si = 0; si < widthScales.length; si += 1) {
-        const capW = Math.max(240, Math.round(maxDim * widthScales[si]));
+        const capW = Math.max(220, Math.round(maxDim * widthScales[si]));
         const ratio = Math.min(1, capW / decoded.width);
         const w = Math.max(1, Math.round(decoded.width * ratio));
         const h = Math.max(1, Math.round(decoded.height * ratio));
@@ -18602,20 +18642,21 @@
         ctx.drawImage(decoded.source, 0, 0, w, h);
 
         for (let qi = 0; qi < qualities.length; qi += 1) {
-          const blob = await canvasExportBlobSafe(canvas, 'image/jpeg', qualities[qi]);
-          if (!best || blob.size < best.blob.size) {
-            best = { blob, width: w, height: h };
+          const jUrl = canvas.toDataURL('image/jpeg', qualities[qi]);
+          const jBytes = estimateDataUrlByteLen(jUrl);
+          if (!best || jBytes < best.bytes) {
+            best = { dataUrl: jUrl, bytes: jBytes, width: w, height: h };
           }
-          if (blob.size < TARGET_MAX_BYTES) {
-            return buildReturn(blob, 'image/jpeg', 'jpg', w, h);
+          if (jBytes < TARGET_MAX_BYTES) {
+            return buildReturn(jUrl, 'image/jpeg', 'jpg', w, h);
           }
         }
       }
 
-      if (!best || !best.blob || best.blob.size <= 0) {
+      if (!best || !best.dataUrl) {
         throw new Error('تعذر ضغط الصورة بالحجم المناسب.');
       }
-      return buildReturn(best.blob, 'image/jpeg', 'jpg', best.width, best.height);
+      return buildReturn(best.dataUrl, 'image/jpeg', 'jpg', best.width, best.height);
     } finally {
       try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
       decoded.close();
@@ -18629,7 +18670,7 @@
     }
     const canvasPresets = new Set([
       'avatar', 'bot_avatar', 'logo', 'frame', 'room_icon', 'rank_icon',
-      'cover', 'wallpaper', 'chat_image', 'news'
+      'cover', 'wallpaper', 'chat_image', 'news', 'emoji'
     ]);
     if (canvasPresets.has(preset)) {
       return compressImageViaCanvas(file, preset);
@@ -18638,11 +18679,12 @@
       return window.AsilMediaResizer.processImage(file, preset);
     }
     const isGif = await isStrictGifBinary(file);
-    const gifCap = preset === 'emoji' ? 4 * 1024 * 1024 : 250 * 1024;
+    const gifCap = 150 * 1024;
     if (isGif && file.size >= gifCap) {
-      throw new Error('حجم الصورة المتحركة يجب أن يكون أقل من الحد المسموح.');
+      throw new Error('حجم الصورة المتحركة يجب أن يكون أقل من 150 كيلوبايت.');
     }
-    return { file, blob: file, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
+    const dataUrl = await readFileAsDataUrlSafe(file);
+    return { file, blob: file, dataUrl, isGif, mimeType: file.type || '', sizeBytes: file.size || 0 };
   }
 
   function closeChatPlusMenu() {
@@ -20628,9 +20670,10 @@
       if (!rawFile) return;
       try {
         const processed = await processAppImageFile(rawFile, 'chat_image');
-        const fd = new FormData();
-        fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'chat.jpg');
-        const up = await api('/api/upload/image', { method: 'POST', body: fd });
+        const up = await api('/api/upload/image', {
+          method: 'POST',
+          body: { imageData: processed.dataUrl, fileName: processed.fileName || 'chat.jpg' }
+        });
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'
           ? await window.AsilRealtime.sendMessage(imgPayload)
@@ -21040,7 +21083,7 @@
         const processed = await processAppImageFile(rawFile, 'avatar');
         revokeBlobUrlSafe(state.pendingAvatarDataUrl);
         state.pendingAvatarBlob = processed.file;
-        state.pendingAvatarDataUrl = URL.createObjectURL(processed.file);
+        state.pendingAvatarDataUrl = processed.dataUrl || URL.createObjectURL(processed.file);
         updateCustomizePreview();
         const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
         showToast(`تم تجهيز الصورة الشخصية (${kbSize}KB) — اضغط "حفظ الصورة" للتثبيت في Firebase.`);
@@ -21110,7 +21153,7 @@
         const processed = await processAppImageFile(rawFile, 'cover');
         revokeBlobUrlSafe(state.pendingCoverDataUrl);
         state.pendingCoverBlob = processed.file;
-        state.pendingCoverDataUrl = URL.createObjectURL(processed.file);
+        state.pendingCoverDataUrl = processed.dataUrl || URL.createObjectURL(processed.file);
         updateCustomizePreview();
         const kbSize = Math.max(1, Math.round((processed.sizeBytes || processed.file.size || 0) / 1024));
         showToast(`تم تجهيز صورة الغلاف (${kbSize}KB) — اضغط "حفظ الصورة" للتثبيت في Firebase.`);
