@@ -502,7 +502,7 @@ const SITEMAP_XML_FALLBACK = [
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   '  <url>',
   '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-18</lastmod>',
+  '    <lastmod>2026-12-23</lastmod>',
   '    <changefreq>daily</changefreq>',
   '    <priority>1.0</priority>',
   '  </url>',
@@ -522,15 +522,20 @@ app.get('/sitemap.xml', (_req, res) => {
   return res.status(200).send(SITEMAP_XML_CONTENT);
 });
 
-const ROBOTS_TXT_CONTENT = [
+const ROBOTS_TXT_FALLBACK = [
   'User-agent: *',
   'Allow: /',
   'Disallow: /admin',
-  'Disallow: /private_admin/',
-  'Disallow: /api/admin/',
-  'Disallow: /api/owner/',
+  'Disallow: /private_admin',
   'Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml'
 ].join('\n') + '\n';
+
+let ROBOTS_TXT_CONTENT = ROBOTS_TXT_FALLBACK;
+try {
+  ROBOTS_TXT_CONTENT = fs.readFileSync(path.join(__dirname, 'public', 'robots.txt'), 'utf8');
+} catch {
+  ROBOTS_TXT_CONTENT = ROBOTS_TXT_FALLBACK;
+}
 
 app.get('/robots.txt', (_req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
