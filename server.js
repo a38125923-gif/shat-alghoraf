@@ -4181,107 +4181,125 @@ app.post('/api/upload/wallpaper', requireRegistered, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-}, uploadWallpaper.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة خلفية.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  let finalUrl = `/uploads/wallpapers/${req.file.filename}`;
-  let savedInFirebase = false;
+}, runSingleUploadSafe(uploadWallpaper, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `wallpaper_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
-        dataBase64: buf.toString('base64'),
-        kind: 'wallpaper',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة خلفية.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    let finalUrl = `/uploads/wallpapers/${req.file.filename}`;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `wallpaper_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
+          dataBase64: buf.toString('base64'),
+          kind: 'wallpaper',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/wallpaper] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/wallpaper] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/wallpaper error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع صورة الخلفية أو الأيقونة حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ url: finalUrl, savedInFirebase });
 });
 
-app.post('/api/upload/emoji', requirePanelAccess, uploadEmoji.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة إيموجي.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  const mime = String(binChk.mime || req.file.mimetype || 'image/png').toLowerCase();
-  const ext = binChk.ext || MIME_TO_EXT[mime] || '.png';
-  const isAnimated = Boolean(
-    binChk.isAnimated ||
-    binChk.isGif ||
-    mime === 'image/gif' ||
-    mime === 'image/apng' ||
-    /\.(gif|apng)$/i.test(ext) ||
-    /\.(gif|webp|apng)$/i.test(String(req.file.originalname || ''))
-  );
-  const fallbackUrl = `/uploads/emojis/${req.file.filename}`;
-  let finalUrl = fallbackUrl;
-  let savedInFirebase = false;
+app.post('/api/upload/emoji', requirePanelAccess, runSingleUploadSafe(uploadEmoji, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `emoji_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: mime,
-        dataBase64: buf.toString('base64'),
-        kind: 'emoji',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة إيموجي.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    const mime = String(binChk.mime || req.file.mimetype || 'image/png').toLowerCase();
+    const ext = binChk.ext || MIME_TO_EXT[mime] || '.png';
+    const isAnimated = Boolean(
+      binChk.isAnimated ||
+      binChk.isGif ||
+      mime === 'image/gif' ||
+      mime === 'image/apng' ||
+      /\.(gif|apng)$/i.test(ext) ||
+      /\.(gif|webp|apng)$/i.test(String(req.file.originalname || ''))
+    );
+    const fallbackUrl = `/uploads/emojis/${req.file.filename}`;
+    let finalUrl = fallbackUrl;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `emoji_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: mime,
+          dataBase64: buf.toString('base64'),
+          kind: 'emoji',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/emoji] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, isAnimated, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/emoji] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/emoji error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع الإيموجي حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, isAnimated, savedInFirebase });
 });
 
-app.post('/api/upload/frame', requireOwner, uploadFrame.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  if ((req.file.size || 0) > 5 * 1024 * 1024) {
-    if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
-    return res.status(400).json({ error: 'حجم الإطار يجب ألا يتجاوز 5 ميجابايت.' });
-  }
-  const fallbackUrl = `/uploads/frames/${req.file.filename}`;
-  let finalUrl = fallbackUrl;
-  let savedInFirebase = false;
+app.post('/api/upload/frame', requireOwner, runSingleUploadSafe(uploadFrame, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `frame_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/png',
-        dataBase64: buf.toString('base64'),
-        kind: 'frame',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
-      }
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة أو GIF الإطار.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    if ((req.file.size || 0) > 5 * 1024 * 1024) {
+      if (req.file.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(400).json({ error: 'حجم الإطار يجب ألا يتجاوز 5 ميجابايت.' });
     }
+    const fallbackUrl = `/uploads/frames/${req.file.filename}`;
+    let finalUrl = fallbackUrl;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `frame_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/png',
+          dataBase64: buf.toString('base64'),
+          kind: 'frame',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn('[upload/frame] Firestore save failed:', err?.message || err);
+    }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/frame] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/frame error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع الإطار حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, savedInFirebase });
 });
 
 app.post('/api/upload/profile-music', requireRegistered, (req, res, next) => {
@@ -4481,66 +4499,85 @@ app.post('/api/upload/sound', requireOwner, (req, res, next) => {
   return res.json({ ok: true, soundKey, url: finalUrl, savedInFirebase, settings: pubSettings });
 });
 
-app.post('/api/upload/rank-icon', requirePanelAccess, uploadRankIcon.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق أيقونة رتبة.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  let finalUrl = `/uploads/rank_icons/${req.file.filename}`;
-  let savedInFirebase = false;
+app.post('/api/upload/rank-icon', requirePanelAccess, runSingleUploadSafe(uploadRankIcon, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `rank_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/png',
-        dataBase64: buf.toString('base64'),
-        kind: 'rank_icon',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق أيقونة رتبة.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    let finalUrl = `/uploads/rank_icons/${req.file.filename}`;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `rank_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/png',
+          dataBase64: buf.toString('base64'),
+          kind: 'rank_icon',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/rank-icon] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/rank-icon] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/rank-icon error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع أيقونة الرتبة حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ url: finalUrl, savedInFirebase });
 });
 
-app.post('/api/upload/site-logo', requirePanelAccess, uploadAvatar.single('file'), async (req, res) => {
-  if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'access_panel')) {
-    return res.status(403).json({ error: 'صلاحية تعديل الشعار غير متوفرة.' });
-  }
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الشعار.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  let finalUrl = `/uploads/avatars/${req.file.filename}`;
-  let savedInFirebase = false;
+app.post('/api/upload/site-logo', requirePanelAccess, runSingleUploadSafe(uploadAvatar, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `logo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/png',
-        dataBase64: buf.toString('base64'),
-        kind: 'logo',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
-      }
+    if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'access_panel')) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(403).json({ error: 'صلاحية تعديل الشعار غير متوفرة.' });
     }
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الشعار.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    let finalUrl = `/uploads/avatars/${req.file.filename}`;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `logo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/png',
+          dataBase64: buf.toString('base64'),
+          kind: 'logo',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn('[upload/site-logo] Firestore save failed:', err?.message || err);
+    }
+    const nextIconVer = Date.now();
+    const updatedSettings = db.updateSiteSettings({ site_logo: finalUrl, iconUpdatedAt: nextIconVer });
+    invalidateDynamicAppIconCache();
+    if (typeof rebuildCachedIconVersionOutputs === 'function') {
+      rebuildCachedIconVersionOutputs(updatedSettings?.iconUpdatedAt || nextIconVer);
+    }
+    await db.flushWrites();
+    if (io) io.emit('settings', db.getPublicSiteSettings());
+    return res.json({ ok: true, url: finalUrl, savedInFirebase, iconVersion: updatedSettings?.iconUpdatedAt || nextIconVer });
   } catch (err) {
-    console.warn('[upload/site-logo] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/site-logo error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع شعار الموقع حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  invalidateDynamicAppIconCache();
-  await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, savedInFirebase });
 });
 
 app.post('/api/upload/news', requireRegistered, async (req, res, next) => {
@@ -4556,63 +4593,75 @@ app.post('/api/upload/news', requireRegistered, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-}, uploadNewsImg.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الخبر.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  let finalUrl = `/uploads/news/${req.file.filename}`;
-  let savedInFirebase = false;
+}, runSingleUploadSafe(uploadNewsImg, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `news_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
-        dataBase64: buf.toString('base64'),
-        kind: 'news',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة الخبر.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    let finalUrl = `/uploads/news/${req.file.filename}`;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `news_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
+          dataBase64: buf.toString('base64'),
+          kind: 'news',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/news] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/news] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/news error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع صورة الحائط أو الخبر حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ url: finalUrl, savedInFirebase });
 });
 
-app.post('/api/upload/bot-avatar', requireBotAccess, uploadAvatar.single('file'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
-  const binChk = await validateUploadedFileBinary(req.file, 'image');
-  if (!binChk.ok) return res.status(400).json({ error: binChk.error });
-  const fallbackUrl = `/uploads/avatars/${req.file.filename}`;
-  let finalUrl = fallbackUrl;
-  let savedInFirebase = false;
+app.post('/api/upload/bot-avatar', requireBotAccess, runSingleUploadSafe(uploadAvatar, 'file'), async (req, res) => {
   try {
-    const buf = await fs.promises.readFile(req.file.path);
-    if (buf.length > 0) {
-      const mediaId = `bot_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const ok = await db.saveProfileMedia(mediaId, {
-        mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
-        dataBase64: buf.toString('base64'),
-        kind: 'bot_avatar',
-        userId: req.authUser.userId
-      });
-      if (ok) {
-        finalUrl = `/api/profile-media/${mediaId}`;
-        savedInFirebase = true;
-        fs.promises.unlink(req.file.path).catch(() => {});
+    if (!req.file) return res.status(400).json({ error: 'لم يتم إرفاق صورة.' });
+    const binChk = await validateUploadedFileBinary(req.file, 'image');
+    if (!binChk.ok) return res.status(400).json({ error: binChk.error });
+    const fallbackUrl = `/uploads/avatars/${req.file.filename}`;
+    let finalUrl = fallbackUrl;
+    let savedInFirebase = false;
+    try {
+      const buf = await fs.promises.readFile(req.file.path);
+      if (buf.length > 0) {
+        const mediaId = `bot_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const ok = await db.saveProfileMedia(mediaId, {
+          mimeType: binChk.mime || req.file.mimetype || 'image/jpeg',
+          dataBase64: buf.toString('base64'),
+          kind: 'bot_avatar',
+          userId: req.authUser.userId
+        });
+        if (ok) {
+          finalUrl = `/api/profile-media/${mediaId}`;
+          savedInFirebase = true;
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
+    } catch (err) {
+      console.warn('[upload/bot-avatar] Firestore save failed:', err?.message || err);
     }
+    await db.flushWrites();
+    return res.json({ ok: true, url: finalUrl, savedInFirebase });
   } catch (err) {
-    console.warn('[upload/bot-avatar] Firestore save failed:', err?.message || err);
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[upload/bot-avatar error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع صورة البوت حالياً، يرجى المحاولة مرة أخرى.' });
   }
-  await db.flushWrites();
-  return res.json({ ok: true, url: finalUrl, savedInFirebase });
 });
 
 // ==========================================
@@ -6869,9 +6918,13 @@ app.put('/api/admin/users/:id', requirePanelAccess, async (req, res) => {
   return res.json({ user: mapUserRow(refreshedTarget) });
 });
 
-app.post('/api/admin/users/:id/media', requireOwner, uploadAvatar.single('file'), async (req, res) => {
-  const target = db.findUserById(req.params.id);
-  if (!target) return res.status(404).json({ error: 'الحساب غير موجود.' });
+app.post('/api/admin/users/:id/media', requireOwner, runSingleUploadSafe(uploadAvatar, 'file'), async (req, res) => {
+  try {
+    const target = db.findUserById(req.params.id);
+    if (!target) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(404).json({ error: 'الحساب غير موجود.' });
+    }
   if (db.isSupremeOwnerEmail(target.email) && !db.isSupremeOwnerEmail(req.authUser.email)) {
     return res.status(403).json({ error: 'حساب صاحب الموقع محمي ولا يمكن تعديله.' });
   }
@@ -6932,6 +6985,11 @@ app.post('/api/admin/users/:id/media', requireOwner, uploadAvatar.single('file')
   syncUserPresence(target.id);
   await db.flushWrites();
   return res.json({ ok: true, url: nextMediaUrl, user: mapUserRow(updated) });
+  } catch (err) {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+    console.error('[admin/users/media error]', err?.message || err);
+    return res.status(500).json({ error: 'تعذر رفع وتحديث صورة العضو حالياً، يرجى المحاولة مرة أخرى.' });
+  }
 });
 
 app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {

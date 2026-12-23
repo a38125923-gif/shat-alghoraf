@@ -691,6 +691,8 @@
     }
 
     async function api(url, reqOpts = {}) {
+      const freshToken = String(token || localStorage.getItem(tokenKey) || '').trim();
+      if (freshToken) token = freshToken;
       const headers = {
         'X-Device-Id': deviceId,
         'X-Client-Fingerprint': deviceId,
@@ -702,10 +704,31 @@
         headers['Content-Type'] = 'application/json';
         body = JSON.stringify(body);
       }
-      const res = await fetch(url, { method: reqOpts.method || 'GET', headers, body });
+      const timeoutMs = Number(reqOpts.timeoutMs) > 0 ? Number(reqOpts.timeoutMs) : 45000;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      let res;
+      try {
+        res = await fetch(url, {
+          method: reqOpts.method || 'GET',
+          headers,
+          body,
+          signal: controller ? controller.signal : undefined
+        });
+      } catch (netErr) {
+        if (netErr?.name === 'AbortError') {
+          throw new Error('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.');
+        }
+        throw new Error('تعذر الاتصال بالخادم حالياً، يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = new Error(data.error || `HTTP ${res.status}`);
+        const fallback = res.status === 413
+          ? 'حجم الملف يتجاوز الحد الأقصى المسموح به على الخادم.'
+          : (res.status === 401 ? 'انتهت جلسة تسجيل الدخول، يرجى إعادة تسجيل الدخول.' : `HTTP ${res.status}`);
+        const err = new Error(data.error || fallback);
         err.status = res.status;
         throw err;
       }
@@ -964,33 +987,225 @@
       }
     }
 
+    async function isStrictAdminGifFile(file) {
+      if (!file) return false;
+      try {
+        if (typeof file.slice === 'function') {
+          const buf = await file.slice(0, 6).arrayBuffer();
+          const b = new Uint8Array(buf);
+          if (b.length >= 6) {
+            const sig = String.fromCharCode(b[0], b[1], b[2], b[3], b[4], b[5]);
+            if (sig === 'GIF87a' || sig === 'GIF89a') return true;
+          }
+        }
+      } catch { /* ignore */ }
+      return String(file.type || '').toLowerCase().split(';')[0].trim() === 'image/gif' || /\.gif$/i.test(String(file.name || ''));
+    }
+
+    function adminDataUrlToBlob(dataUrl) {
+      const parts = String(dataUrl || '').split(',');
+      const mimeMatch = parts[0].match(/data:([^;]+);/i);
+      const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+      const bin = atob(parts[1] || '');
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    }
+
+    function adminCanvasToBlob(canvas, mimeType, quality) {
+      return new Promise((resolve, reject) => {
+        try {
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((blob) => {
+              if (blob && blob.size > 0) return resolve(blob);
+              try { resolve(adminDataUrlToBlob(canvas.toDataURL(mimeType, quality))); }
+              catch (err) { reject(err); }
+            }, mimeType, quality);
+          } else {
+            resolve(adminDataUrlToBlob(canvas.toDataURL(mimeType, quality)));
+          }
+        } catch (err) {
+          try { resolve(adminDataUrlToBlob(canvas.toDataURL(mimeType, quality))); }
+          catch (fbErr) { reject(fbErr || err); }
+        }
+      });
+    }
+
+    function decodeAdminImage(file) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        let objUrl = '';
+        try { objUrl = URL.createObjectURL(file); } catch { objUrl = ''; }
+        const cleanup = () => {
+          if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ } objUrl = ''; }
+          try { img.src = ''; } catch { /* ignore */ }
+        };
+        img.onload = () => {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (w <= 0 || h <= 0) { cleanup(); return reject(new Error('تعذر قراءة أبعاد الصورة المختارة.')); }
+          resolve({ source: img, width: w, height: h, close: cleanup });
+        };
+        img.onerror = () => {
+          cleanup();
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img2 = new Image();
+            img2.onload = () => resolve({ source: img2, width: img2.naturalWidth || img2.width || 1, height: img2.naturalHeight || img2.height || 1, close: () => { try { img2.src = ''; } catch { /* ignore */ } } });
+            img2.onerror = () => reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
+            img2.src = String(reader.result || '');
+          };
+          reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة من الجهاز.'));
+          reader.readAsDataURL(file);
+        };
+        if (objUrl) img.src = objUrl;
+        else img.onerror();
+      });
+    }
+
+    function adminHasAlphaPixels(ctx, w, h) {
+      try {
+        const d = ctx.getImageData(0, 0, w, h).data;
+        for (let i = 3; i < d.length; i += 16) if (d[i] < 245) return true;
+      } catch { /* ignore */ }
+      return false;
+    }
+
     async function processAdminMediaFile(file, preset = 'chat_image') {
       if (!file) throw new Error('لم يتم اختيار صورة.');
-      if ((Number(file.size) || 0) > 8 * 1024 * 1024) {
-        throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (8 ميجابايت). يرجى اختيار صورة أصغر.');
+      if ((Number(file.size) || 0) > 12 * 1024 * 1024) {
+        throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (12 ميجابايت). يرجى اختيار صورة أصغر.');
       }
-      if (window.AsilMediaResizer?.processImage) {
+
+      const isGif = await isStrictAdminGifFile(file);
+      if (isGif) {
+        if ((Number(file.size) || 0) >= 250 * 1024) {
+          throw new Error('حجم الصورة المتحركة (GIF) يجب أن يكون أقل من 250 كيلوبايت للحفاظ على حركتها دون تجميد.');
+        }
+        const gifName = /\.gif$/i.test(String(file.name || '')) ? file.name : `anim_${Date.now()}.gif`;
+        let outGif = file;
+        if (typeof File === 'function' && (String(file.type || '').toLowerCase() !== 'image/gif' || !/\.gif$/i.test(String(file.name || '')))) {
+          try { outGif = new File([file], gifName, { type: 'image/gif', lastModified: Date.now() }); } catch { outGif = file; }
+        }
+        return { file: outGif, fileName: gifName, isGif: true, isAnimated: true, isWebp: false, mimeType: 'image/gif' };
+      }
+
+      // Preserve emoji sticker pipeline if non-GIF emoji
+      if (preset === 'emoji' && window.AsilMediaResizer?.processImage) {
         const res = await window.AsilMediaResizer.processImage(file, preset);
         return {
           file: res.file || file,
+          fileName: (res.file && res.file.name) || file.name || 'emoji.png',
           isGif: Boolean(res.isGif),
           isAnimated: Boolean(res.isAnimated || res.isGif),
           isWebp: Boolean(res.isWebp),
           mimeType: res.mimeType || ''
         };
       }
-      const isGif = String(file.type || '').toLowerCase() === 'image/gif' || /\.(gif|apng)$/i.test(file.name || '');
-      const gifCap = preset === 'frame' ? 5 * 1024 * 1024 : (preset === 'emoji' ? 4 * 1024 * 1024 : Math.round(2.5 * 1024 * 1024));
-      if (isGif && file.size > gifCap) {
-        throw new Error(
-          preset === 'frame'
-            ? 'حجم الإطار المتحرك يجب ألا يتجاوز 5 ميجابايت.'
-            : preset === 'emoji'
-              ? 'حجم الفيس المتحرك يجب ألا يتجاوز 4 ميجابايت.'
-              : 'حجم الصورة المتحركة يجب ألا يتجاوز 2.5 ميجابايت.'
-        );
+
+      const SQUARE_PNG = new Set(['logo', 'frame', 'avatar', 'bot_avatar', 'room_icon', 'rank_icon']);
+      const isSquare = SQUARE_PNG.has(preset);
+      const maxBytes = isSquare ? 120 * 1024 : 250 * 1024;
+      const maxDim = isSquare ? 250 : 900;
+      const decoded = await decodeAdminImage(file);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        decoded.close();
+        throw new Error('المتصفح لا يدعم معالجة الصور حالياً.');
       }
-      return { file, isGif, isAnimated: isGif, isWebp: /\.webp$/i.test(file.name || '') || String(file.type || '').toLowerCase() === 'image/webp', mimeType: file.type || '' };
+
+      const baseName = String(file.name || preset)
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
+        .slice(0, 36) || preset;
+
+      const wrapOut = (blob, mime, ext) => {
+        const outName = `${baseName}.${ext}`;
+        let outFile = blob;
+        if (typeof File === 'function') {
+          try { outFile = new File([blob], outName, { type: mime, lastModified: Date.now() }); } catch { outFile = blob; }
+        }
+        return { file: outFile, fileName: outName, isGif: false, isAnimated: false, isWebp: false, mimeType: mime, sizeBytes: blob.size };
+      };
+
+      try {
+        if (isSquare) {
+          const scales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
+          let bestPng = null;
+          let hasAlpha = false;
+          for (let i = 0; i < scales.length; i += 1) {
+            const cap = Math.max(64, Math.round(maxDim * scales[i]));
+            const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
+            const w = Math.max(1, Math.round(decoded.width * ratio));
+            const h = Math.max(1, Math.round(decoded.height * ratio));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.clearRect(0, 0, w, h);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(decoded.source, 0, 0, w, h);
+            if (i === 0) hasAlpha = adminHasAlphaPixels(ctx, w, h);
+            const pngBlob = await adminCanvasToBlob(canvas, 'image/png', 0.92);
+            if (!bestPng || pngBlob.size < bestPng.size) bestPng = pngBlob;
+            if (pngBlob.size < maxBytes) return wrapOut(pngBlob, 'image/png', 'png');
+          }
+          if (hasAlpha && bestPng) return wrapOut(bestPng, 'image/png', 'png');
+
+          const jpgScales = [1, 0.85, 0.72];
+          const jpgQ = [0.84, 0.76, 0.66, 0.56];
+          let bestJpg = null;
+          for (let si = 0; si < jpgScales.length; si += 1) {
+            const cap = Math.max(96, Math.round(maxDim * jpgScales[si]));
+            const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
+            const w = Math.max(1, Math.round(decoded.width * ratio));
+            const h = Math.max(1, Math.round(decoded.height * ratio));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, w, h);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(decoded.source, 0, 0, w, h);
+            for (let qi = 0; qi < jpgQ.length; qi += 1) {
+              const jb = await adminCanvasToBlob(canvas, 'image/jpeg', jpgQ[qi]);
+              if (!bestJpg || jb.size < bestJpg.size) bestJpg = jb;
+              if (jb.size < maxBytes) return wrapOut(jb, 'image/jpeg', 'jpg');
+            }
+          }
+          if (bestJpg) return wrapOut(bestJpg, 'image/jpeg', 'jpg');
+          if (bestPng) return wrapOut(bestPng, 'image/png', 'png');
+          throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
+        }
+
+        // News/Wallpapers/Covers: max width 900px preserving aspect ratio, JPEG < 250KB
+        const wScales = [1, 0.88, 0.76, 0.64, 0.52];
+        const wQ = [0.86, 0.78, 0.70, 0.62, 0.52, 0.44];
+        let best = null;
+        for (let si = 0; si < wScales.length; si += 1) {
+          const capW = Math.max(240, Math.round(maxDim * wScales[si]));
+          const ratio = Math.min(1, capW / decoded.width);
+          const w = Math.max(1, Math.round(decoded.width * ratio));
+          const h = Math.max(1, Math.round(decoded.height * ratio));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(0, 0, w, h);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(decoded.source, 0, 0, w, h);
+          for (let qi = 0; qi < wQ.length; qi += 1) {
+            const jb = await adminCanvasToBlob(canvas, 'image/jpeg', wQ[qi]);
+            if (!best || jb.size < best.size) best = jb;
+            if (jb.size < maxBytes) return wrapOut(jb, 'image/jpeg', 'jpg');
+          }
+        }
+        if (best) return wrapOut(best, 'image/jpeg', 'jpg');
+        throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
+      } finally {
+        try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
+        decoded.close();
+      }
     }
 
     function countryFlagEmoji(rawCountry) {
@@ -1937,7 +2152,7 @@
         try {
           const processed = await processAdminMediaFile(rawFile, 'rank_icon');
           const fd = new FormData();
-          fd.append('file', processed.file);
+          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'rank-icon.png');
           const up = await api('/api/upload/rank-icon', { method: 'POST', body: fd });
           if (up?.url) {
             if ($('rkImgUrl')) $('rkImgUrl').value = up.url;
@@ -2554,7 +2769,7 @@
           if (wpFile) {
             const processed = await processAdminMediaFile(wpFile, 'wallpaper');
             const fd = new FormData();
-            fd.append('file', processed.file);
+            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'wallpaper.jpg');
             const up = await api('/api/upload/wallpaper', { method: 'POST', body: fd });
             wallpaperUrl = up.url;
           }
@@ -2872,7 +3087,7 @@
               ? pendingFrameProcessed
               : await processAdminMediaFile(rawFile, 'frame');
             const fd = new FormData();
-            fd.append('file', uploadTarget.file);
+            fd.append('file', uploadTarget.file, uploadTarget.fileName || (uploadTarget.file && uploadTarget.file.name) || 'frame.png');
             const up = await api('/api/upload/frame', { method: 'POST', body: fd });
             imageUrl = up.url;
           }
@@ -3705,7 +3920,7 @@
         if (!file) return null;
         const processed = await processAdminMediaFile(file, 'bot_avatar');
         const form = new FormData();
-        form.append('file', processed.file);
+        form.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'bot-avatar.png');
         const up = await api('/api/upload/bot-avatar', { method: 'POST', body: form });
         return up.url || null;
       };
@@ -4804,7 +5019,7 @@
               const processed = await processAdminMediaFile(file, 'avatar');
               const fd = new FormData();
               fd.append('kind', 'avatar');
-              fd.append('file', processed.file);
+              fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'avatar.png');
               await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
               showToast('تم رفع وتحديث الصورة الشخصية للعضو.');
               refreshPanel('members_control', null, 'detector');
@@ -4818,7 +5033,7 @@
               const processed = await processAdminMediaFile(file, 'cover');
               const fd = new FormData();
               fd.append('kind', 'cover');
-              fd.append('file', processed.file);
+              fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'cover.jpg');
               await api(`/api/admin/users/${uid}/media`, { method: 'POST', body: fd });
               showToast('تم رفع وتحديث صورة الغلاف للعضو.');
               refreshPanel('members_control', null, 'detector');
@@ -5075,7 +5290,7 @@
         try {
           const processed = await processAdminMediaFile(file, 'logo');
           const fd = new FormData();
-          fd.append('file', processed.file);
+          fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'site-logo.png');
           const up = await api('/api/upload/site-logo', { method: 'POST', body: fd });
           if (up?.url) {
             siteLogoTouched = true;
@@ -5361,7 +5576,7 @@
           if (file) {
             const processed = await processAdminMediaFile(file, 'news');
             const fd = new FormData();
-            fd.append('file', processed.file);
+            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'news.jpg');
             const up = await api('/api/upload/news', { method: 'POST', body: fd });
             imageUrl = up.url;
           }
@@ -5741,7 +5956,7 @@
             const rawFile = files[i];
             const processed = await processAdminMediaFile(rawFile, 'emoji');
             const fd = new FormData();
-            fd.append('file', processed.file);
+            fd.append('file', processed.file, processed.fileName || (processed.file && processed.file.name) || 'emoji.png');
             const up = await api('/api/upload/emoji', { method: 'POST', body: fd });
             const baseName = String(rawFile.name || `sticker_${Date.now()}_${i + 1}`)
               .replace(/\.[^.]+$/, '')
