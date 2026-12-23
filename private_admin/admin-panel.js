@@ -5340,20 +5340,37 @@
       $('cmsSiteLogoFile')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        const uploadLbl = document.querySelector('label[for="cmsSiteLogoFile"]');
+        const prevLblHtml = uploadLbl ? uploadLbl.innerHTML : '';
+        if (uploadLbl) {
+          uploadLbl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري رفع الشعار...';
+          uploadLbl.style.pointerEvents = 'none';
+          uploadLbl.style.opacity = '0.7';
+        }
         try {
           const processed = await processAdminMediaFile(file, 'logo');
           const up = await api('/api/upload/site-logo', {
             method: 'POST',
+            timeoutMs: 25000,
             body: { imageData: processed.dataUrl, fileName: processed.fileName || 'site-logo.png' }
           });
           if (up?.url) {
-            siteLogoTouched = true;
+            s.site_logo = up.url;
+            savedSiteLogoSnapshot = up.url;
+            siteLogoTouched = false;
             if ($('cmsSiteLogo')) $('cmsSiteLogo').value = up.url;
             updateLogoPrev(up.url);
-            showToast('تم رفع الشعار! اضغط حفظ وتحديث المظهر لتطبيقه.');
+            showToast('تم رفع وحفظ شعار الموقع وتحديث أيقونته بنجاح!');
           }
         } catch (err) { showToast(err.message, true); }
-        finally { e.target.value = ''; }
+        finally {
+          e.target.value = '';
+          if (uploadLbl) {
+            uploadLbl.innerHTML = prevLblHtml || '<i class="fa-solid fa-upload"></i> رفع شعار';
+            uploadLbl.style.pointerEvents = '';
+            uploadLbl.style.opacity = '';
+          }
+        }
       });
 
       $('cmsDefMsgTextColor')?.addEventListener('input', (e) => {

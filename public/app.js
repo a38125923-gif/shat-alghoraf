@@ -13280,6 +13280,7 @@
           : await readFileAsDataUrlSafe(state.pendingAvatarBlob);
         const avUp = await api('/api/upload/avatar', {
           method: 'POST',
+          timeoutMs: 25000,
           body: { imageData: avDataUrl, fileName: state.pendingAvatarBlob.name || 'avatar.png' }
         });
         if (avUp?.user) state.user = avUp.user;
@@ -13294,6 +13295,7 @@
           : await readFileAsDataUrlSafe(state.pendingCoverBlob);
         const covUp = await api('/api/upload/cover', {
           method: 'POST',
+          timeoutMs: 25000,
           body: { imageData: covDataUrl, fileName: state.pendingCoverBlob.name || 'cover.jpg' }
         });
         if (covUp?.user) state.user = covUp.user;
@@ -18560,35 +18562,36 @@
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(decoded.source, 0, 0, initW, initH);
 
-        const isAlphaSource = hasAlphaPixelsOnCanvas(ctx, initW, initH) ||
-          preset === 'logo' || preset === 'frame' || preset === 'room_icon' || preset === 'rank_icon';
+        const isAlphaSource = hasAlphaPixelsOnCanvas(ctx, initW, initH);
 
-        const pngScales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
         let bestPng = null;
-        for (let si = 0; si < pngScales.length; si += 1) {
-          const cap = Math.max(48, Math.round(maxDim * pngScales[si]));
-          const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
-          const w = Math.max(1, Math.round(decoded.width * ratio));
-          const h = Math.max(1, Math.round(decoded.height * ratio));
-          canvas.width = w;
-          canvas.height = h;
-          ctx.clearRect(0, 0, w, h);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(decoded.source, 0, 0, w, h);
+        if (isAlphaSource) {
+          const pngScales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
+          for (let si = 0; si < pngScales.length; si += 1) {
+            const cap = Math.max(48, Math.round(maxDim * pngScales[si]));
+            const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
+            const w = Math.max(1, Math.round(decoded.width * ratio));
+            const h = Math.max(1, Math.round(decoded.height * ratio));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.clearRect(0, 0, w, h);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(decoded.source, 0, 0, w, h);
 
-          const pngUrl = canvas.toDataURL('image/png');
-          const pngBytes = estimateDataUrlByteLen(pngUrl);
-          if (!bestPng || pngBytes < bestPng.bytes) {
-            bestPng = { dataUrl: pngUrl, bytes: pngBytes, width: w, height: h };
+            const pngUrl = canvas.toDataURL('image/png');
+            const pngBytes = estimateDataUrlByteLen(pngUrl);
+            if (!bestPng || pngBytes < bestPng.bytes) {
+              bestPng = { dataUrl: pngUrl, bytes: pngBytes, width: w, height: h };
+            }
+            if (pngBytes < TARGET_MAX_BYTES) {
+              return buildReturn(pngUrl, 'image/png', 'png', w, h);
+            }
           }
-          if (pngBytes < TARGET_MAX_BYTES) {
-            return buildReturn(pngUrl, 'image/png', 'png', w, h);
-          }
-        }
 
-        if (isAlphaSource && hasAlphaPixelsOnCanvas(ctx, canvas.width, canvas.height) && bestPng) {
-          return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
+          if (hasAlphaPixelsOnCanvas(ctx, canvas.width, canvas.height) && bestPng) {
+            return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
+          }
         }
 
         const jpgScales = [1, 0.86, 0.72, 0.58];
