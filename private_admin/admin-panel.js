@@ -704,8 +704,9 @@
         headers['Content-Type'] = 'application/json';
         body = JSON.stringify(body);
       }
-      const timeoutMs = Number(reqOpts.timeoutMs) > 0 ? Number(reqOpts.timeoutMs) : 45000;
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const hasExplicitTimeout = reqOpts.timeoutMs !== undefined && reqOpts.timeoutMs !== null;
+      const timeoutMs = hasExplicitTimeout ? Math.max(0, Number(reqOpts.timeoutMs) || 0) : 45000;
+      const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       let res;
       try {
@@ -2209,7 +2210,7 @@
           const processed = await processAdminMediaFile(rawFile, 'rank_icon');
           const up = await api('/api/upload/rank-icon', {
             method: 'POST',
-            timeoutMs: 25000,
+            timeoutMs: 0,
             body: { imageData: processed.dataUrl, fileName: processed.fileName || 'rank-icon.png' }
           });
           if (up?.url) {
@@ -2255,12 +2256,12 @@
             permissions
           };
           if (isEditing && editRk) {
-            const updRes = await api(`/api/admin/ranks/${encodeURIComponent(editRk.key)}`, { method: 'PUT', timeoutMs: 25000, body: payload });
+            const updRes = await api(`/api/admin/ranks/${encodeURIComponent(editRk.key)}`, { method: 'PUT', timeoutMs: 0, body: payload });
             if (Array.isArray(updRes?.ranks)) state.ranks = updRes.ranks;
             state.editingRankKey = null;
             showToast('تم الحفظ ✓ — تم حفظ تعديلات الرتبة بنجاح!');
           } else {
-            const crtRes = await api('/api/admin/ranks', { method: 'POST', timeoutMs: 25000, body: payload });
+            const crtRes = await api('/api/admin/ranks', { method: 'POST', timeoutMs: 0, body: payload });
             if (Array.isArray(crtRes?.ranks)) state.ranks = crtRes.ranks;
             showToast('تم الحفظ ✓ — تم إنشاء الرتبة بنجاح!');
           }
@@ -2846,7 +2847,7 @@
             const processed = await processAdminMediaFile(wpFile, 'wallpaper');
             const up = await api('/api/upload/wallpaper', {
               method: 'POST',
-              timeoutMs: 25000,
+              timeoutMs: 0,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
             });
             wallpaperUrl = up.url;
@@ -2883,11 +2884,11 @@
           else if (!isEditingRm || passVal.length > 0) payload.roomPassword = passVal;
           let savedRoomId = '';
           if (isEditingRm && editRm) {
-            const putRes = await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', timeoutMs: 25000, body: payload });
+            const putRes = await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', timeoutMs: 0, body: payload });
             savedRoomId = putRes?.room?.id || editRm.id;
             state.editingRoomId = null;
           } else {
-            const postRes = await api('/api/admin/rooms', { method: 'POST', timeoutMs: 25000, body: payload });
+            const postRes = await api('/api/admin/rooms', { method: 'POST', timeoutMs: 0, body: payload });
             savedRoomId = postRes?.room?.id || '';
           }
           if (isOwner && savedRoomId && typeof rawCtx.saveRoomIconToFirebase === 'function') {
@@ -3166,7 +3167,7 @@
               : await processAdminMediaFile(rawFile, 'frame');
             const up = await api('/api/upload/frame', {
               method: 'POST',
-              timeoutMs: 25000,
+              timeoutMs: 0,
               body: { imageData: uploadTarget.dataUrl, fileName: uploadTarget.fileName || 'frame.png' }
             });
             imageUrl = up.url;
@@ -3177,7 +3178,7 @@
           const isFree = $('sfFrameMode')?.value === 'free';
           const res = await api('/api/admin/store/frames', {
             method: 'POST',
-            timeoutMs: 25000,
+            timeoutMs: 0,
             body: {
               label: labelVal,
               isFree,
@@ -4002,7 +4003,7 @@
         const processed = await processAdminMediaFile(file, 'bot_avatar');
         const up = await api('/api/upload/bot-avatar', {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'bot-avatar.png' }
         });
         return up.url || null;
@@ -5102,7 +5103,7 @@
               const processed = await processAdminMediaFile(file, 'avatar');
               await api(`/api/admin/users/${uid}/media`, {
                 method: 'POST',
-                timeoutMs: 25000,
+                timeoutMs: 0,
                 body: { kind: 'avatar', imageData: processed.dataUrl, fileName: processed.fileName || 'avatar.png' }
               });
               showToast('تم الحفظ ✓ — تم رفع وتحديث الصورة الشخصية للعضو.');
@@ -5117,7 +5118,7 @@
               const processed = await processAdminMediaFile(file, 'cover');
               await api(`/api/admin/users/${uid}/media`, {
                 method: 'POST',
-                timeoutMs: 25000,
+                timeoutMs: 0,
                 body: { kind: 'cover', imageData: processed.dataUrl, fileName: processed.fileName || 'cover.jpg' }
               });
               showToast('تم الحفظ ✓ — تم رفع وتحديث صورة الغلاف للعضو.');
@@ -5383,7 +5384,7 @@
           const processed = await processAdminMediaFile(file, 'logo');
           const up = await api('/api/upload/site-logo', {
             method: 'POST',
-            timeoutMs: 25000,
+            timeoutMs: 0,
             body: { imageData: processed.dataUrl, fileName: processed.fileName || 'site-logo.png' }
           });
           if (up?.url) {
@@ -5456,7 +5457,7 @@
                 : '';
             }
           }
-          const res = await api('/api/admin/settings', { method: 'PUT', timeoutMs: 25000, body: cmsBody });
+          const res = await api('/api/admin/settings', { method: 'PUT', timeoutMs: 0, body: cmsBody });
           savedSiteLogoSnapshot = logoUrl;
           siteLogoTouched = false;
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
@@ -5693,12 +5694,12 @@
             const processed = await processAdminMediaFile(file, 'news');
             const up = await api('/api/upload/news', {
               method: 'POST',
-              timeoutMs: 25000,
+              timeoutMs: 0,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
             });
             imageUrl = up.url;
           }
-          await api('/api/news', { method: 'POST', timeoutMs: 25000, body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
+          await api('/api/news', { method: 'POST', timeoutMs: 0, body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
           if ($('admNewsFile')) $('admNewsFile').value = '';
           showToast('تم الحفظ ✓ — تم نشر الخبر!');
           refreshPanel('members_control', null, 'appearance');
@@ -6075,7 +6076,7 @@
             const processed = await processAdminMediaFile(rawFile, 'emoji');
             const up = await api('/api/upload/emoji', {
               method: 'POST',
-              timeoutMs: 25000,
+              timeoutMs: 0,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'emoji.png' }
             });
             const baseName = String(rawFile.name || `sticker_${Date.now()}_${i + 1}`)

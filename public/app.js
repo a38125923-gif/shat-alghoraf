@@ -1747,8 +1747,9 @@
     if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 45000;
-    const controller = !opts.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const hasExplicitTimeout = opts.timeoutMs !== undefined && opts.timeoutMs !== null;
+    const timeoutMs = hasExplicitTimeout ? Math.max(0, Number(opts.timeoutMs) || 0) : 45000;
+    const controller = !opts.signal && timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     let res;
     try {
@@ -4072,7 +4073,7 @@
     const qs = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
     const up = await api(`/api/upload/wallpaper${qs}`, {
       method: 'POST',
-      timeoutMs: 25000,
+      timeoutMs: 0,
       body: { imageData: processed.dataUrl, fileName: processed.fileName || 'room-icon.png' }
     });
     if (!up?.url) throw new Error('تعذر رفع أيقونة الغرفة.');
@@ -12510,7 +12511,7 @@
           const processed = await processAppImageFile(file, kind === 'cover' ? 'cover' : 'avatar');
           const res = await api(`/api/admin/users/${targetUserId}/media`, {
             method: 'POST',
-            timeoutMs: 25000,
+            timeoutMs: 0,
             body: { kind, imageData: processed.dataUrl, fileName: processed.fileName || `${kind}.jpg` }
           });
           applyTargetUserMediaUpdate(res?.user);
@@ -13296,7 +13297,7 @@
           : await readFileAsDataUrlSafe(state.pendingAvatarBlob);
         const avUp = await api('/api/upload/avatar', {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body: { imageData: avDataUrl, fileName: state.pendingAvatarBlob.name || 'avatar.png' }
         });
         if (avUp?.user) state.user = avUp.user;
@@ -13311,7 +13312,7 @@
           : await readFileAsDataUrlSafe(state.pendingCoverBlob);
         const covUp = await api('/api/upload/cover', {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body: { imageData: covDataUrl, fileName: state.pendingCoverBlob.name || 'cover.jpg' }
         });
         if (covUp?.user) state.user = covUp.user;
@@ -14490,14 +14491,14 @@
             const processed = await processAppImageFile(file, 'news');
             const up = await api('/api/upload/news', {
               method: 'POST',
-              timeoutMs: 25000,
+              timeoutMs: 0,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
             });
             imageUrl = up.url;
           }
           await api('/api/news', {
             method: 'POST',
-            timeoutMs: 25000,
+            timeoutMs: 0,
             body: { title: '', content, imageUrl }
           });
           if ($('newsContentInput')) $('newsContentInput').value = '';
@@ -16756,7 +16757,7 @@
         const processed = await processAppImageFile(rawFile, 'wallpaper');
         const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(rm.id)}`, {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
         });
         syncRoomWpPreview(up?.url || '');
@@ -16806,7 +16807,7 @@
       try {
         const res = await api(`/api/admin/rooms/${encodeURIComponent(rm.id)}`, {
           method: 'PUT',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body
         });
         if (isOwner) {
@@ -20728,13 +20729,13 @@
         const processed = await processAppImageFile(rawFile, 'chat_image');
         const up = await api('/api/upload/image', {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 0,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'chat.jpg' }
         });
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'
           ? await window.AsilRealtime.sendMessage(imgPayload)
-          : await api('/api/chat/messages', { method: 'POST', timeoutMs: 25000, body: imgPayload });
+          : await api('/api/chat/messages', { method: 'POST', timeoutMs: 0, body: imgPayload });
         const savedImg = res?.message || res?.msg;
         if (savedImg) appendOrReconcileMessage(savedImg);
         showToast('تم الحفظ ✓ — تم إرسال الصورة.');
