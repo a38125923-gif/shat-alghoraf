@@ -2198,24 +2198,43 @@
       $('rkIconFile')?.addEventListener('change', async (e) => {
         const rawFile = e.target.files?.[0];
         if (!rawFile) return;
+        const rkLbl = document.querySelector('label[for="rkIconFile"]');
+        const prevRkLblHtml = rkLbl ? rkLbl.innerHTML : '';
+        if (rkLbl) {
+          rkLbl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الرفع...';
+          rkLbl.style.pointerEvents = 'none';
+          rkLbl.style.opacity = '0.7';
+        }
         try {
           const processed = await processAdminMediaFile(rawFile, 'rank_icon');
           const up = await api('/api/upload/rank-icon', {
             method: 'POST',
+            timeoutMs: 25000,
             body: { imageData: processed.dataUrl, fileName: processed.fileName || 'rank-icon.png' }
           });
           if (up?.url) {
             if ($('rkImgUrl')) $('rkImgUrl').value = up.url;
             updateRkPreview(up.url);
-            showToast('تم تجهيز ورفع أيقونة الرتبة بنجاح! اضغط حفظ لتطبيقها.');
+            showToast('تم الحفظ ✓ — تم رفع أيقونة الرتبة، اضغط حفظ لتطبيقها.');
           }
         } catch (err) {
-          showToast(err.message || 'تعذر رفع أيقونة الرتبة.', true);
+          showToast(err?.message || 'تعذر رفع أيقونة الرتبة.', true);
         } finally {
+          if (rkLbl) {
+            rkLbl.innerHTML = prevRkLblHtml;
+            rkLbl.style.pointerEvents = '';
+            rkLbl.style.opacity = '';
+          }
           e.target.value = '';
         }
       });
       $('rkSaveBtn')?.addEventListener('click', async () => {
+        const rkSaveBtn = $('rkSaveBtn');
+        const prevRkSaveHtml = rkSaveBtn ? rkSaveBtn.innerHTML : '';
+        if (rkSaveBtn) {
+          rkSaveBtn.disabled = true;
+          rkSaveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
         try {
           const permissions = {};
           body.querySelectorAll('.rk-perm-chk').forEach((chk) => { permissions[chk.dataset.perm] = Boolean(chk.checked); });
@@ -2236,19 +2255,26 @@
             permissions
           };
           if (isEditing && editRk) {
-            const updRes = await api(`/api/admin/ranks/${encodeURIComponent(editRk.key)}`, { method: 'PUT', body: payload });
+            const updRes = await api(`/api/admin/ranks/${encodeURIComponent(editRk.key)}`, { method: 'PUT', timeoutMs: 25000, body: payload });
             if (Array.isArray(updRes?.ranks)) state.ranks = updRes.ranks;
             state.editingRankKey = null;
-            showToast('تم حفظ تعديلات الرتبة بنجاح!');
+            showToast('تم الحفظ ✓ — تم حفظ تعديلات الرتبة بنجاح!');
           } else {
-            const crtRes = await api('/api/admin/ranks', { method: 'POST', body: payload });
+            const crtRes = await api('/api/admin/ranks', { method: 'POST', timeoutMs: 25000, body: payload });
             if (Array.isArray(crtRes?.ranks)) state.ranks = crtRes.ranks;
-            showToast('تم إنشاء الرتبة وحفظها!');
+            showToast('تم الحفظ ✓ — تم إنشاء الرتبة بنجاح!');
           }
           if (typeof rawCtx.syncLocalMirror === 'function') rawCtx.syncLocalMirror();
           if (typeof rawCtx.renderUserIdentity === 'function') rawCtx.renderUserIdentity();
           refreshPanel('ranks_matrix', null, 'creator');
-        } catch (err) { showToast(err.message, true); }
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ الرتبة.', true);
+        } finally {
+          if (rkSaveBtn && document.body.contains(rkSaveBtn)) {
+            rkSaveBtn.disabled = false;
+            rkSaveBtn.innerHTML = prevRkSaveHtml || 'حفظ الرتبة';
+          }
+        }
       });
       body.querySelectorAll('.edit-rk-btn').forEach((b) => {
         b.addEventListener('click', () => {
@@ -2820,6 +2846,7 @@
             const processed = await processAdminMediaFile(wpFile, 'wallpaper');
             const up = await api('/api/upload/wallpaper', {
               method: 'POST',
+              timeoutMs: 25000,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
             });
             wallpaperUrl = up.url;
@@ -2856,17 +2883,17 @@
           else if (!isEditingRm || passVal.length > 0) payload.roomPassword = passVal;
           let savedRoomId = '';
           if (isEditingRm && editRm) {
-            const putRes = await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', body: payload });
+            const putRes = await api(`/api/admin/rooms/${encodeURIComponent(editRm.id)}`, { method: 'PUT', timeoutMs: 25000, body: payload });
             savedRoomId = putRes?.room?.id || editRm.id;
             state.editingRoomId = null;
           } else {
-            const postRes = await api('/api/admin/rooms', { method: 'POST', body: payload });
+            const postRes = await api('/api/admin/rooms', { method: 'POST', timeoutMs: 25000, body: payload });
             savedRoomId = postRes?.room?.id || '';
           }
           if (isOwner && savedRoomId && typeof rawCtx.saveRoomIconToFirebase === 'function') {
             await rawCtx.saveRoomIconToFirebase(savedRoomId, iconUrl);
           }
-          showToast(isEditingRm ? 'تم حفظ تعديلات الغرفة!' : 'تمت إضافة الغرفة!');
+          showToast(isEditingRm ? 'تم الحفظ ✓ — تم حفظ تعديلات الغرفة!' : 'تم الحفظ ✓ — تمت إضافة الغرفة!');
           if ($('admRoomWallpaperFile')) $('admRoomWallpaperFile').value = '';
           refreshPanel('protection', null, 'rooms');
         } catch (err) {
@@ -3139,6 +3166,7 @@
               : await processAdminMediaFile(rawFile, 'frame');
             const up = await api('/api/upload/frame', {
               method: 'POST',
+              timeoutMs: 25000,
               body: { imageData: uploadTarget.dataUrl, fileName: uploadTarget.fileName || 'frame.png' }
             });
             imageUrl = up.url;
@@ -3149,6 +3177,7 @@
           const isFree = $('sfFrameMode')?.value === 'free';
           const res = await api('/api/admin/store/frames', {
             method: 'POST',
+            timeoutMs: 25000,
             body: {
               label: labelVal,
               isFree,
@@ -3170,7 +3199,7 @@
           pendingFrameProcessed = null;
           revokeSfPreview();
           if ($('sfImgFile')) $('sfImgFile').value = '';
-          showToast('تم حفظ الإطار وتطبيقه في المتجر بنجاح! 💾');
+          showToast('تم الحفظ ✓ — تم حفظ الإطار وتطبيقه في المتجر بنجاح!');
           refreshPanel('store_gifts', null, 'frames');
         } catch (err) {
           showToast(err.message || 'تعذر حفظ الإطار.', true);
@@ -3973,6 +4002,7 @@
         const processed = await processAdminMediaFile(file, 'bot_avatar');
         const up = await api('/api/upload/bot-avatar', {
           method: 'POST',
+          timeoutMs: 25000,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'bot-avatar.png' }
         });
         return up.url || null;
@@ -5072,11 +5102,12 @@
               const processed = await processAdminMediaFile(file, 'avatar');
               await api(`/api/admin/users/${uid}/media`, {
                 method: 'POST',
+                timeoutMs: 25000,
                 body: { kind: 'avatar', imageData: processed.dataUrl, fileName: processed.fileName || 'avatar.png' }
               });
-              showToast('تم رفع وتحديث الصورة الشخصية للعضو.');
+              showToast('تم الحفظ ✓ — تم رفع وتحديث الصورة الشخصية للعضو.');
               refreshPanel('members_control', null, 'detector');
-            } catch (err) { showToast(err.message, true); }
+            } catch (err) { showToast(err?.message || 'تعذر حفظ الصورة.', true); }
             finally { e.target.value = ''; }
           });
           box.querySelector('.adm-fe-cover-file')?.addEventListener('change', async (e) => {
@@ -5086,11 +5117,12 @@
               const processed = await processAdminMediaFile(file, 'cover');
               await api(`/api/admin/users/${uid}/media`, {
                 method: 'POST',
+                timeoutMs: 25000,
                 body: { kind: 'cover', imageData: processed.dataUrl, fileName: processed.fileName || 'cover.jpg' }
               });
-              showToast('تم رفع وتحديث صورة الغلاف للعضو.');
+              showToast('تم الحفظ ✓ — تم رفع وتحديث صورة الغلاف للعضو.');
               refreshPanel('members_control', null, 'detector');
-            } catch (err) { showToast(err.message, true); }
+            } catch (err) { showToast(err?.message || 'تعذر حفظ الغلاف.', true); }
             finally { e.target.value = ''; }
           });
           box.querySelectorAll('.adm-fe-save-media-btn').forEach((mbtn) => {
@@ -5360,7 +5392,7 @@
             siteLogoTouched = false;
             if ($('cmsSiteLogo')) $('cmsSiteLogo').value = up.url;
             updateLogoPrev(up.url);
-            showToast('تم رفع وحفظ شعار الموقع وتحديث أيقونته بنجاح!');
+            showToast('تم الحفظ ✓ — تم رفع وحفظ شعار الموقع وتحديث أيقونته بنجاح!');
           }
         } catch (err) { showToast(err.message, true); }
         finally {
@@ -5383,6 +5415,12 @@
       });
 
       $('cmsSaveBtn')?.addEventListener('click', async () => {
+        const cmsSaveBtn = $('cmsSaveBtn');
+        const prevCmsHtml = cmsSaveBtn ? cmsSaveBtn.innerHTML : '';
+        if (cmsSaveBtn) {
+          cmsSaveBtn.disabled = true;
+          cmsSaveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+        }
         try {
           const logoUrl = ($('cmsSiteLogo')?.value || '').trim();
           if (logoUrl && !isSafeHttpsOrLocalUrlClient(logoUrl, true)) {
@@ -5418,12 +5456,19 @@
                 : '';
             }
           }
-          const res = await api('/api/admin/settings', { method: 'PUT', body: cmsBody });
+          const res = await api('/api/admin/settings', { method: 'PUT', timeoutMs: 25000, body: cmsBody });
           savedSiteLogoSnapshot = logoUrl;
           siteLogoTouched = false;
           if (res?.settings && typeof rawCtx.applySiteSettings === 'function') rawCtx.applySiteSettings(res.settings);
-          showToast('تم حفظ إعدادات المظهر والشعار والرسالة الترحيبية!');
-        } catch (err) { showToast(err.message, true); }
+          showToast('تم الحفظ ✓ — تم تحديث المظهر والشعار والرسالة الترحيبية!');
+        } catch (err) {
+          showToast(err?.message || 'تعذر حفظ إعدادات المظهر.', true);
+        } finally {
+          if (cmsSaveBtn && document.body.contains(cmsSaveBtn)) {
+            cmsSaveBtn.disabled = false;
+            cmsSaveBtn.innerHTML = prevCmsHtml || 'حفظ وتحديث المظهر';
+          }
+        }
       });
 
       const collectRadioRows = () => {
@@ -5648,15 +5693,16 @@
             const processed = await processAdminMediaFile(file, 'news');
             const up = await api('/api/upload/news', {
               method: 'POST',
+              timeoutMs: 25000,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
             });
             imageUrl = up.url;
           }
-          await api('/api/news', { method: 'POST', body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
+          await api('/api/news', { method: 'POST', timeoutMs: 25000, body: { title: '', content: $('admNewsContent')?.value || '', imageUrl } });
           if ($('admNewsFile')) $('admNewsFile').value = '';
-          showToast('تم نشر الخبر!');
+          showToast('تم الحفظ ✓ — تم نشر الخبر!');
           refreshPanel('members_control', null, 'appearance');
-        } catch (err) { showToast(err.message, true); }
+        } catch (err) { showToast(err?.message || 'تعذر نشر الخبر.', true); }
         finally {
           if (pubBtn && document.body.contains(pubBtn)) {
             pubBtn.disabled = false;
@@ -6029,6 +6075,7 @@
             const processed = await processAdminMediaFile(rawFile, 'emoji');
             const up = await api('/api/upload/emoji', {
               method: 'POST',
+              timeoutMs: 25000,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'emoji.png' }
             });
             const baseName = String(rawFile.name || `sticker_${Date.now()}_${i + 1}`)

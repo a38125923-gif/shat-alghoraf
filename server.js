@@ -5815,14 +5815,14 @@ app.post('/api/news', requireRegistered, async (req, res) => {
   if (io) {
     io.emit('news_updated', { news: db.getAllNews(), latestNews: result.news, actorKey: fresh.key });
   }
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ news: result.news });
 });
 
 app.post('/api/news/:id/like', requireRegistered, async (req, res) => {
   const resLike = db.toggleNewsLike(req.params.id, req.authUser.key);
   if (!resLike) return res.status(404).json({ error: 'الخبر غير موجود.' });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: resLike.news, actorKey: req.authUser.key });
   return res.json({ ok: true, liked: resLike.liked, item: resLike.news });
 });
@@ -5838,7 +5838,7 @@ app.post('/api/news/:id/comment', requireRegistered, async (req, res) => {
     content
   });
   if (!updated) return res.status(404).json({ error: 'الخبر غير موجود.' });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) io.emit('news_updated', { news: db.getAllNews(), updatedNews: updated, actorKey: req.authUser.key });
   return res.json({ ok: true, item: updated });
 });
@@ -5857,7 +5857,7 @@ app.delete('/api/news/:id', requireRegistered, async (req, res) => {
   }
   const ok = db.deleteNewsPost(req.params.id);
   if (!ok) return res.status(404).json({ error: 'الخبر غير موجود.' });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) io.emit('news_updated', { news: db.getAllNews() });
   return res.json({ ok: true });
 });
@@ -6835,7 +6835,7 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
   const pubSettings = db.getPublicSiteSettings();
   if (io) io.emit('settings', pubSettings);
   broadcastRoomsList();
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ settings: pubSettings });
 });
 
@@ -6848,7 +6848,7 @@ app.post('/api/admin/ranks', requireOwner, async (req, res) => {
   if (result.error) return res.status(400).json({ error: result.error });
   if (io) io.emit('ranks', db.getAllRanks());
   emitAdminSyncEvent('rank_created', { rankKey: result.rank?.key });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ rank: result.rank });
 });
 
@@ -6866,7 +6866,7 @@ app.put('/api/admin/ranks/:key', requireOwner, async (req, res) => {
   }
   if (io) io.emit('ranks', db.getAllRanks());
   emitAdminSyncEvent('rank_updated', { rankKey: req.params.key });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ rank: result.rank });
 });
 
@@ -6878,7 +6878,7 @@ app.delete('/api/admin/ranks/:key', requireOwner, async (req, res) => {
   }
   if (io) io.emit('ranks', db.getAllRanks());
   emitAdminSyncEvent('rank_deleted', { rankKey: req.params.key });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ ok: true });
 });
 
@@ -6905,7 +6905,7 @@ app.post('/api/admin/emojis', requireOwner, async (req, res) => {
     db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
     if (io) io.emit('settings', db.getPublicSiteSettings());
   }
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) io.emit('emojis', db.getAllCustomEmojis());
   return res.json({ emoji: result.emoji });
 });
@@ -6920,7 +6920,7 @@ app.put('/api/admin/emojis/layout', requireOwner, async (req, res) => {
   }
   const allEmojis = db.getAllCustomEmojis();
   const pubSettings = db.getPublicSiteSettings();
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) {
     io.emit('emojis', allEmojis);
     io.emit('settings', pubSettings);
@@ -6931,7 +6931,7 @@ app.put('/api/admin/emojis/layout', requireOwner, async (req, res) => {
 app.put('/api/admin/emojis/:id', requireOwner, async (req, res) => {
   const result = db.updateCustomEmoji(req.params.id, req.body || {});
   if (result.error) return res.status(404).json({ error: result.error });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   const allEmojis = db.getAllCustomEmojis();
   if (io) io.emit('emojis', allEmojis);
   return res.json({ ok: true, emoji: result.emoji, emojis: allEmojis });
@@ -6952,7 +6952,7 @@ app.delete('/api/admin/emojis/:id', requireOwner, async (req, res) => {
     db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
     if (io) io.emit('settings', db.getPublicSiteSettings());
   }
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   if (io) io.emit('emojis', db.getAllCustomEmojis());
   return res.json({ ok: true });
 });
@@ -6975,7 +6975,7 @@ app.post('/api/admin/store/frames', requireOwner, async (req, res) => {
   if (result.error) return res.status(400).json({ error: result.error });
   const catalog = getEffectiveFramesCatalog();
   if (io) io.emit('frames_catalog', catalog);
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ frame: result.frame, framesCatalog: catalog });
 });
 
@@ -6986,7 +6986,7 @@ app.delete('/api/admin/store/frames/:id', requireOwner, async (req, res) => {
   }
   const catalog = getEffectiveFramesCatalog();
   if (io) io.emit('frames_catalog', catalog);
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ ok: true, framesCatalog: catalog });
 });
 
@@ -7064,7 +7064,7 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     createdBy: req.authUser.name
   });
   broadcastRoomsList();
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ room: db.sanitizeRoomForPublic(room) });
 });
 
@@ -7113,7 +7113,7 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     details: `${updated?.bg_theme || ''}${updated?.mics_enabled === 0 ? ' • مايكات مغلقة' : ''}`
   });
   emitAdminSyncEvent('room_updated', { roomId: rm.id });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ room: pubRoom });
 });
 
@@ -7155,7 +7155,7 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
     targetName: updated?.name || rm.name
   });
   emitAdminSyncEvent('room_updated', { roomId: rm.id });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ ok: true, room: pubRoom });
 });
 
@@ -7177,7 +7177,7 @@ app.delete('/api/admin/rooms/:id', requirePanelAccess, async (req, res) => {
   }
   db.deleteRoom(rm.id);
   broadcastRoomsList();
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ ok: true });
 });
 
@@ -7187,7 +7187,7 @@ app.post('/api/admin/rooms/:id/staff', requirePanelAccess, async (req, res) => {
   }
   const staff = db.addRoomStaff(req.params.id, req.body?.userId, req.body?.staffRole, req.authUser.name);
   if (!staff) return res.status(400).json({ error: 'تعذر إضافة مشرف الغرفة.' });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ staff });
 });
 
@@ -7196,7 +7196,7 @@ app.delete('/api/admin/rooms/:id/staff/:userId', requirePanelAccess, async (req,
     return res.status(403).json({ error: 'صلاحية غير كافية.' });
   }
   const staff = db.removeRoomStaff(req.params.id, req.params.userId);
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ staff });
 });
 
@@ -7216,7 +7216,7 @@ app.post('/api/admin/users', requireOwner, async (req, res) => {
   });
   if (result.error) return res.status(400).json({ error: result.error });
   db.syncUserStateDoc(result.user);
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   return res.json({ user: mapUserRow(result.user) });
 });
 
@@ -13793,7 +13793,7 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
     targetKey: rid,
     targetName: updated.name
   });
-  await db.flushWrites();
+  flushWritesNonBlocking(450);
   emitAdminSyncEvent('room_updated', { roomId: rid });
   return res.json({ ok: true, room: pubRoom });
 });

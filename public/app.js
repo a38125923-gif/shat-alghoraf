@@ -1903,6 +1903,7 @@
         showToast('انتهت مدة الكتم ويمكنك الكتابة الآن.');
         return;
       }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const banner = $('mutedAlertBanner');
       if (banner) {
         banner.classList.remove('hidden');
@@ -4071,6 +4072,7 @@
     const qs = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
     const up = await api(`/api/upload/wallpaper${qs}`, {
       method: 'POST',
+      timeoutMs: 25000,
       body: { imageData: processed.dataUrl, fileName: processed.fileName || 'room-icon.png' }
     });
     if (!up?.url) throw new Error('تعذر رفع أيقونة الغرفة.');
@@ -12497,16 +12499,30 @@
 
       const sendOwnerMediaUpload = async (kind, file) => {
         if (!file) return;
+        const lbl = document.querySelector(kind === 'cover' ? 'label[for="quOwnerCoverFile"]' : 'label[for="quOwnerAvatarFile"]');
+        const prevLblHtml = lbl ? lbl.innerHTML : '';
+        if (lbl) {
+          lbl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+          lbl.style.pointerEvents = 'none';
+          lbl.style.opacity = '0.7';
+        }
         try {
           const processed = await processAppImageFile(file, kind === 'cover' ? 'cover' : 'avatar');
           const res = await api(`/api/admin/users/${targetUserId}/media`, {
             method: 'POST',
+            timeoutMs: 25000,
             body: { kind, imageData: processed.dataUrl, fileName: processed.fileName || `${kind}.jpg` }
           });
           applyTargetUserMediaUpdate(res?.user);
-          showToast(kind === 'cover' ? 'تم تحديث صورة الغلاف للعضو.' : 'تم تحديث الصورة الشخصية للعضو.');
+          showToast(kind === 'cover' ? 'تم الحفظ ✓ — تم تحديث غلاف العضو.' : 'تم الحفظ ✓ — تم تحديث صورة العضو.');
         } catch (err) {
-          showToast(err.message, true);
+          showToast(err?.message || 'تعذر حفظ الصورة، يرجى المحاولة مرة أخرى.', true);
+        } finally {
+          if (lbl) {
+            lbl.innerHTML = prevLblHtml;
+            lbl.style.pointerEvents = '';
+            lbl.style.opacity = '';
+          }
         }
       };
 
@@ -13322,10 +13338,13 @@
         state.pendingCoverBlob = null;
       }
       updateCustomizePreview();
-      showToast('تم حفظ الصور وتحديث ملفك الشخصي في Firebase بنجاح!');
+      if (saveBtn) {
+        saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> تم الحفظ ✓';
+      }
+      showToast('تم الحفظ ✓ — تم تحديث صور ملفك الشخصي بنجاح!');
       if (closeAfter) closeCustomizeSubModal();
     } catch (err) {
-      showToast(err.message || 'فشل حفظ الصورة.', true);
+      showToast(err?.message || 'فشل حفظ الصورة، يرجى المحاولة مرة أخرى.', true);
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
@@ -14459,7 +14478,11 @@
           return;
         }
         const btn = $('submitNewsBtn');
-        if (btn) btn.disabled = true;
+        const prevBtnHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري النشر...';
+        }
         try {
           let imageUrl = $('newsImageUrl')?.value.trim() || '';
           const file = $('newsImageFile')?.files?.[0];
@@ -14467,24 +14490,29 @@
             const processed = await processAppImageFile(file, 'news');
             const up = await api('/api/upload/news', {
               method: 'POST',
+              timeoutMs: 25000,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'news.jpg' }
             });
             imageUrl = up.url;
           }
           await api('/api/news', {
             method: 'POST',
+            timeoutMs: 25000,
             body: { title: '', content, imageUrl }
           });
           if ($('newsContentInput')) $('newsContentInput').value = '';
           if ($('newsImageUrl')) $('newsImageUrl').value = '';
           if ($('newsImageFile')) $('newsImageFile').value = '';
           $('newsComposerForm')?.classList.add('hidden');
-          showToast('تم نشر الخبر للجميع!');
+          showToast('تم الحفظ ✓ — تم نشر الخبر للجميع!');
           openNewsModal();
         } catch (err) {
-          showToast(err.message, true);
+          showToast(err?.message || 'تعذر نشر الخبر، يرجى المحاولة مرة أخرى.', true);
         } finally {
-          if (btn) btn.disabled = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = prevBtnHtml || 'نشر الخبر';
+          }
         }
       });
     }
@@ -16717,23 +16745,42 @@
       const rawFile = e.target.files?.[0];
       const rm = state.editingTargetRoom || state.currentRoom;
       if (!rawFile || !rm) return;
+      const wpLbl = document.querySelector('label[for="rmSettingsWpFile"]');
+      const prevWpLblHtml = wpLbl ? wpLbl.innerHTML : '';
+      if (wpLbl) {
+        wpLbl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري رفع الخلفية...';
+        wpLbl.style.pointerEvents = 'none';
+        wpLbl.style.opacity = '0.7';
+      }
       try {
         const processed = await processAppImageFile(rawFile, 'wallpaper');
         const up = await api(`/api/upload/wallpaper?roomId=${encodeURIComponent(rm.id)}`, {
           method: 'POST',
+          timeoutMs: 25000,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
         });
         syncRoomWpPreview(up?.url || '');
-        showToast('تم رفع الخلفية؛ اضغط «حفظ إعدادات الغرفة» لتطبيقها.');
+        showToast('تم الحفظ ✓ — اضغط «حفظ إعدادات الغرفة» لتثبيت الخلفية.');
       } catch (err) {
-        showToast(err.message, true);
+        showToast(err?.message || 'تعذر رفع خلفية الغرفة.', true);
       } finally {
+        if (wpLbl) {
+          wpLbl.innerHTML = prevWpLblHtml;
+          wpLbl.style.pointerEvents = '';
+          wpLbl.style.opacity = '';
+        }
         e.target.value = '';
       }
     });
     $('rmSettingsSaveBtn')?.addEventListener('click', async () => {
       const rm = state.editingTargetRoom || state.currentRoom;
       if (!rm) return;
+      const saveRoomBtn = $('rmSettingsSaveBtn');
+      const prevRoomBtnHtml = saveRoomBtn ? saveRoomBtn.innerHTML : '';
+      if (saveRoomBtn) {
+        saveRoomBtn.disabled = true;
+        saveRoomBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري الحفظ...';
+      }
       const isOwner = state.user?.role === 'site_owner' || Boolean(state.user?.isSupremeOwner);
       const isFullAdmin = isOwner || hasPerm('manage_rooms');
       const bgTheme = $('rmSettingsTheme')?.value || 'classic_light';
@@ -16759,6 +16806,7 @@
       try {
         const res = await api(`/api/admin/rooms/${encodeURIComponent(rm.id)}`, {
           method: 'PUT',
+          timeoutMs: 25000,
           body
         });
         if (isOwner) {
@@ -16778,9 +16826,14 @@
         }
         state.editingTargetRoom = null;
         closeModal('roomSettingsModal');
-        showToast('تم حفظ إعدادات الغرفة وتطبيقها بنجاح.');
+        showToast('تم الحفظ ✓ — تم تطبيق إعدادات الغرفة بنجاح.');
       } catch (err) {
-        showToast(err.message, true);
+        showToast(err?.message || 'تعذر حفظ إعدادات الغرفة.', true);
+      } finally {
+        if (saveRoomBtn) {
+          saveRoomBtn.disabled = false;
+          saveRoomBtn.innerHTML = prevRoomBtnHtml || 'حفظ إعدادات الغرفة';
+        }
       }
     });
     return modal;
@@ -20675,16 +20728,18 @@
         const processed = await processAppImageFile(rawFile, 'chat_image');
         const up = await api('/api/upload/image', {
           method: 'POST',
+          timeoutMs: 25000,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'chat.jpg' }
         });
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'
           ? await window.AsilRealtime.sendMessage(imgPayload)
-          : await api('/api/chat/messages', { method: 'POST', body: imgPayload });
+          : await api('/api/chat/messages', { method: 'POST', timeoutMs: 25000, body: imgPayload });
         const savedImg = res?.message || res?.msg;
         if (savedImg) appendOrReconcileMessage(savedImg);
+        showToast('تم الحفظ ✓ — تم إرسال الصورة.');
       } catch (err) {
-        showToast(err.message, true);
+        showToast(err?.message || 'تعذر رفع أو إرسال الصورة، يرجى المحاولة مرة أخرى.', true);
       } finally {
         e.target.value = '';
       }
@@ -20697,6 +20752,7 @@
       const elapsed = Date.now() - (state.lastDiceRollAt || 0);
       const remMs = DICE_COOLDOWN_MS - elapsed;
       if (remMs > 0) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const remSec = Math.ceil(remMs / 1000);
         btn.classList.add('is-cooldown');
         tag.textContent = `${remSec}ث`;
@@ -21434,6 +21490,10 @@
       document.body.classList.toggle('page-visibility-hidden', isHidden);
       if (isHidden) {
         stopMicWaveformLoop();
+        if (roomUsersRafId) {
+          cancelAnimationFrame(roomUsersRafId);
+          roomUsersRafId = 0;
+        }
         return;
       }
       syncMicWaveLoop();
