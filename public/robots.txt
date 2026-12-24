@@ -1,5 +1,7 @@
 User-agent: *
 Allow: /
+Allow: /api/app-icon.png
 Disallow: /admin
+Disallow: /admin-panel.js
 Disallow: /private_admin
 Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml

@@ -502,7 +502,7 @@ const SITEMAP_XML_FALLBACK = [
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   '  <url>',
   '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-23</lastmod>',
+  '    <lastmod>2026-12-24</lastmod>',
   '    <changefreq>daily</changefreq>',
   '    <priority>1.0</priority>',
   '  </url>',
@@ -519,13 +519,16 @@ try {
 app.get('/sitemap.xml', (_req, res) => {
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.status(200).send(SITEMAP_XML_CONTENT);
 });
 
 const ROBOTS_TXT_FALLBACK = [
   'User-agent: *',
   'Allow: /',
+  'Allow: /api/app-icon.png',
   'Disallow: /admin',
+  'Disallow: /admin-panel.js',
   'Disallow: /private_admin',
   'Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml'
 ].join('\n') + '\n';
@@ -540,6 +543,7 @@ try {
 app.get('/robots.txt', (_req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.status(200).send(ROBOTS_TXT_CONTENT);
 });
 
@@ -590,12 +594,13 @@ function buildDynamicManifestJsonString(iconVer) {
   base.short_name = 'شات العرب الاصيل';
   base.start_url = '/';
   base.scope = '/';
-  const verIconUrl = `${CANONICAL_SITE_URL}api/app-icon.png?v=${safeVer}`;
+  // Keep canonical manifest icon URL stable for Google & PWA (sw.js uses Network-First no-cache)
+  const stableIconUrl = `${CANONICAL_SITE_URL}api/app-icon.png`;
   base.icons = [
-    { src: verIconUrl, sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: verIconUrl, sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: verIconUrl, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-    { src: verIconUrl, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    { src: stableIconUrl, sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: stableIconUrl, sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: stableIconUrl, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: stableIconUrl, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
   ];
   return JSON.stringify(base, null, 2);
 }
@@ -666,7 +671,11 @@ function rebuildCachedIconVersionOutputs(iconUpdatedAt) {
     ? Math.floor(Number(iconUpdatedAt))
     : 5;
   cachedIconVersion = nextVer;
-  const renderedHtml = RAW_VERSIONED_INDEX_HTML_STR.replace(/(api\/app-icon\.png)\?v=\d+\b/g, `$1?v=${nextVer}`);
+  // Preserve stable URLs in <head> favicons, OG, Twitter, and JSON-LD for Googlebot; only version the in-body auth logo img
+  const renderedHtml = RAW_VERSIONED_INDEX_HTML_STR.replace(
+    /(id="authSiteLogo"\s+src="\/api\/app-icon\.png)(?:\?v=\d+)?(")/,
+    `$1?v=${nextVer}$2`
+  );
   cachedIndexHtmlBuf = Buffer.from(renderedHtml, 'utf8');
   cachedIndexHtmlEtag = `"idx-${BUILD_ASSET_VERSION}-i${nextVer}"`;
   cachedManifestJsonStr = buildDynamicManifestJsonString(nextVer);
@@ -683,7 +692,20 @@ function setNoCacheHeaders(res) {
 app.use('/api/owner-intro', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-app.get(['/', '/index.html'], (_req, res) => {
+
+// Canonicalize /index.html -> / via 301 so Googlebot never indexes duplicate homepage URLs
+app.get('/index.html', (req, res) => {
+  const qIdx = String(req.originalUrl || '').indexOf('?');
+  const qs = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+  return res.redirect(301, `/${qs}`);
+});
+
+app.get('/', (req, res) => {
+  const host = String(req.headers.host || '').toLowerCase();
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'http' && host === 'shat-alarab-alasil.onrender.com') {
+    return res.redirect(301, `${CANONICAL_SITE_URL.slice(0, -1)}${req.originalUrl || '/'}`);
+  }
   res.removeHeader('X-Frame-Options');
   const existingCsp = res.getHeader('Content-Security-Policy');
   if (typeof existingCsp === 'string' && /frame-ancestors/i.test(existingCsp)) {
@@ -698,7 +720,7 @@ app.get(['/', '/index.html'], (_req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
   res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large');
+  res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large, max-snippet:-1');
   return res.status(200).send(cachedIndexHtmlBuf);
 });
 
@@ -943,6 +965,30 @@ app.get('/api/app-icon.png', async (req, res) => {
     return await sendFallbackIcon();
   }
 });
+
+// Serve /favicon.ico directly with 200 OK (no 404 when Googlebot/browsers request it automatically)
+app.get('/favicon.ico', async (req, res) => {
+  try {
+    if (dynamicAppIconCache.buf) {
+      res.setHeader('Content-Type', dynamicAppIconCache.mime || 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+      res.setHeader('ETag', dynamicAppIconCache.etag);
+      if (req.headers['if-none-match'] === dynamicAppIconCache.etag) return res.status(304).end();
+      return res.status(200).send(dynamicAppIconCache.buf);
+    }
+    const fallbackPath = path.join(__dirname, 'public', 'icon-192.png');
+    const fbBuf = await fs.promises.readFile(fallbackPath);
+    const fbEtag = `"fb-${crypto.createHash('sha1').update(fbBuf).digest('hex').slice(0, 12)}"`;
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+    res.setHeader('ETag', fbEtag);
+    if (req.headers['if-none-match'] === fbEtag) return res.status(304).end();
+    return res.status(200).send(fbBuf);
+  } catch {
+    return res.status(404).end();
+  }
+});
+
 app.get('/api/version', (_req, res) => {
   setNoCacheHeaders(res);
   res.json({ ok: true, version: BUILD_ASSET_VERSION, assets: ASSET_HASHES });
