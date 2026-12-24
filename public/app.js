@@ -13300,8 +13300,14 @@
           timeoutMs: 0,
           body: { imageData: avDataUrl, fileName: state.pendingAvatarBlob.name || 'avatar.png' }
         });
+        if (!avUp?.url && !avUp?.user) {
+          throw new Error('تعذر حفظ الصورة الشخصية على الخادم، يرجى المحاولة مرة أخرى.');
+        }
         if (avUp?.user) state.user = avUp.user;
         else if (avUp?.url && state.user) state.user.avatarUrl = avUp.url;
+        revokeBlobUrlSafe(state.pendingAvatarDataUrl);
+        state.pendingAvatarBlob = null;
+        state.pendingAvatarDataUrl = undefined;
       } else if (state.pendingAvatarDataUrl !== undefined) {
         bodyPayload.avatarUrl = state.pendingAvatarDataUrl;
       }
@@ -13315,8 +13321,14 @@
           timeoutMs: 0,
           body: { imageData: covDataUrl, fileName: state.pendingCoverBlob.name || 'cover.jpg' }
         });
+        if (!covUp?.url && !covUp?.user) {
+          throw new Error('تعذر حفظ صورة الغلاف على الخادم، يرجى المحاولة مرة أخرى.');
+        }
         if (covUp?.user) state.user = covUp.user;
         else if (covUp?.url && state.user) state.user.coverUrl = covUp.url;
+        revokeBlobUrlSafe(state.pendingCoverDataUrl);
+        state.pendingCoverBlob = null;
+        state.pendingCoverDataUrl = undefined;
       } else if (state.pendingCoverDataUrl !== undefined) {
         bodyPayload.coverUrl = state.pendingCoverDataUrl;
       }
@@ -13340,17 +13352,17 @@
       }
       updateCustomizePreview();
       if (saveBtn) {
+        saveBtn.disabled = false;
         saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> تم الحفظ ✓';
       }
       showToast('تم الحفظ ✓ — تم تحديث صور ملفك الشخصي بنجاح!');
       if (closeAfter) closeCustomizeSubModal();
     } catch (err) {
-      showToast(err?.message || 'فشل حفظ الصورة، يرجى المحاولة مرة أخرى.', true);
-    } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
         saveBtn.innerHTML = prevHtml || '<i class="fa-solid fa-floppy-disk"></i> حفظ الصورة/الغلاف';
       }
+      showToast(err?.message || 'فشل حفظ الصورة، يرجى المحاولة مرة أخرى.', true);
     }
   }
 
@@ -18403,12 +18415,26 @@
     return mime === 'image/gif' || /\.gif$/i.test(String(file.name || ''));
   }
 
+  function isValidImageDataUrl(durl) {
+    const s = String(durl || '');
+    if (s.length < 64) return false;
+    const commaIdx = s.indexOf(',');
+    if (commaIdx < 16) return false;
+    const head = s.slice(0, commaIdx).toLowerCase();
+    return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64$/i.test(head) && s.length - commaIdx - 1 > 32;
+  }
+
   function dataUrlToBlobSafe(dataUrl) {
-    const parts = String(dataUrl || '').split(',');
-    if (parts.length < 2) throw new Error('تعذر تحويل الصورة المضغوطة.');
-    const mimeMatch = parts[0].match(/data:([^;]+);/i);
+    const s = String(dataUrl || '');
+    const commaIdx = s.indexOf(',');
+    if (commaIdx < 0) throw new Error('تعذر تحويل الصورة المضغوطة.');
+    const head = s.slice(0, commaIdx);
+    const b64 = s.slice(commaIdx + 1).replace(/\s+/g, '');
+    if (!b64) throw new Error('بيانات الصورة المضغوطة فارغة، يرجى اختيار صورة أخرى.');
+    const mimeMatch = head.match(/data:([^;]+);/i);
     const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-    const bin = atob(parts[1]);
+    const bin = atob(b64);
+    if (!bin.length) throw new Error('بيانات الصورة المضغوطة فارغة، يرجى اختيار صورة أخرى.');
     const arr = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
     return new Blob([arr], { type: mime });
@@ -18439,51 +18465,40 @@
     });
   }
 
-  async function decodeImageForCompression(file) {
-    if (typeof createImageBitmap === 'function') {
-      try {
-        const bitmap = await createImageBitmap(file);
-        return {
-          source: bitmap,
-          width: Math.max(1, bitmap.width || 1),
-          height: Math.max(1, bitmap.height || 1),
-          close: () => {
-            try {
-              if (typeof bitmap.close === 'function') bitmap.close();
-            } catch {
-              // ignore close errors
-            }
-          }
-        };
-      } catch {
-        // Fallback to HTMLImageElement below
-      }
-    }
+  function isHeicLikeFile(file) {
+    if (!file) return false;
+    const t = String(file.type || '').toLowerCase();
+    return t === 'image/heic' || t === 'image/heif' || /\.(heic|heif)$/i.test(String(file.name || ''));
+  }
 
+  async function decodeHtmlImageForCompression(file) {
     const loadImgSrc = (src, revokeFn) => new Promise((resolve, reject) => {
       const img = new Image();
-      img.decoding = 'async';
       img.onload = () => {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w <= 0 || h <= 0) {
+          try { if (revokeFn) revokeFn(); } catch { /* ignore */ }
+          return reject(new Error('EMPTY_IMAGE_DIM'));
+        }
         resolve({
           source: img,
-          width: Math.max(1, img.naturalWidth || img.width || 1),
-          height: Math.max(1, img.naturalHeight || img.height || 1),
+          width: w,
+          height: h,
+          isBitmap: false,
           close: () => {
-            try {
-              if (revokeFn) revokeFn();
-            } catch {
-              // ignore revoke errors
-            }
+            try { if (revokeFn) revokeFn(); } catch { /* ignore */ }
+            try { img.src = ''; } catch { /* ignore */ }
           }
         });
       };
       img.onerror = () => {
-        try {
-          if (revokeFn) revokeFn();
-        } catch {
-          // ignore revoke errors
-        }
-        reject(new Error('تعذر قراءة الصورة المختارة، يرجى اختيار صورة صالحة (PNG / JPG / WebP / GIF).'));
+        try { if (revokeFn) revokeFn(); } catch { /* ignore */ }
+        reject(new Error(
+          isHeicLikeFile(file)
+            ? 'صيغة الصورة (HEIC) غير مدعومة في هذا المتصفح، يرجى تحويلها إلى JPG أو PNG.'
+            : 'تعذر قراءة الصورة المختارة، يرجى اختيار صورة صالحة (PNG / JPG / WebP / GIF).'
+        ));
       };
       img.src = src;
     });
@@ -18493,21 +18508,59 @@
       try {
         objUrl = URL.createObjectURL(file);
         return await loadImgSrc(objUrl, () => {
-          try { URL.revokeObjectURL(objUrl); } catch {}
+          try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ }
         });
       } catch {
-        try { if (objUrl) URL.revokeObjectURL(objUrl); } catch {}
-        // Fallback to FileReader below
+        try { if (objUrl) URL.revokeObjectURL(objUrl); } catch { /* ignore */ }
       }
     }
 
-    const dataUrl = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('تعذر قراءة بيانات الصورة من الجهاز.'));
-      reader.readAsDataURL(file);
-    });
+    const dataUrl = await readFileAsDataUrlSafe(file);
     return loadImgSrc(dataUrl, null);
+  }
+
+  async function decodeImageForCompression(file, { skipBitmap = false } = {}) {
+    if (!skipBitmap && typeof createImageBitmap === 'function') {
+      let bitmap = null;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        try {
+          bitmap = await createImageBitmap(file);
+        } catch {
+          bitmap = null;
+        }
+      }
+      if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          isBitmap: true,
+          close: () => {
+            try {
+              if (typeof bitmap.close === 'function') bitmap.close();
+            } catch {
+              // ignore close errors
+            }
+          }
+        };
+      }
+      if (bitmap && typeof bitmap.close === 'function') {
+        try { bitmap.close(); } catch { /* ignore */ }
+      }
+    }
+    return decodeHtmlImageForCompression(file);
+  }
+
+  function safeCanvasToDataUrl(canvas, mimeType, quality) {
+    try {
+      const out = quality !== undefined ? canvas.toDataURL(mimeType, quality) : canvas.toDataURL(mimeType);
+      if (isValidImageDataUrl(out)) return out;
+    } catch {
+      // ignore encoder failure
+    }
+    return '';
   }
 
   function hasAlphaPixelsOnCanvas(ctx, w, h) {
@@ -18532,12 +18585,12 @@
   }
 
   function estimateDataUrlByteLen(durl) {
-    const idx = String(durl || '').indexOf(',');
-    if (idx < 0) return Number.MAX_SAFE_INTEGER;
-    return Math.floor((durl.slice(idx + 1).length * 3) / 4);
+    if (!isValidImageDataUrl(durl)) return Number.MAX_SAFE_INTEGER;
+    const idx = durl.indexOf(',');
+    return Math.floor(((durl.length - idx - 1) * 3) / 4);
   }
 
-  async function compressImageViaCanvas(file, preset = 'chat_image') {
+  async function compressImageViaCanvas(file, preset = 'chat_image', _retryWithHtmlImg = false) {
     const GIF_MAX_BYTES = 150 * 1024;
     const isGif = await isStrictGifBinary(file);
     if (isGif) {
@@ -18570,7 +18623,7 @@
     const TARGET_MAX_BYTES = 65 * 1024;
     const maxDim = isSquareAsset ? 180 : 650;
 
-    const decoded = await decodeImageForCompression(file);
+    const decoded = await decodeImageForCompression(file, { skipBitmap: _retryWithHtmlImg });
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -18584,18 +18637,21 @@
       .slice(0, 36) || preset;
 
     const buildReturn = (dataUrl, mimeType, ext, width, height) => {
-      const outName = `${baseName}.${ext}`;
+      const actualMimeMatch = String(dataUrl || '').match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+      const actualMime = actualMimeMatch ? actualMimeMatch[1].toLowerCase() : mimeType;
+      const actualExt = actualMime === 'image/png' ? 'png' : (actualMime === 'image/webp' ? 'webp' : (ext || 'jpg'));
+      const outName = `${baseName}.${actualExt}`;
       const blob = dataUrlToBlobSafe(dataUrl);
       let outFile = blob;
       if (typeof File === 'function') {
-        try { outFile = new File([blob], outName, { type: mimeType, lastModified: Date.now() }); } catch { outFile = blob; }
+        try { outFile = new File([blob], outName, { type: actualMime, lastModified: Date.now() }); } catch { outFile = blob; }
       }
       return {
         file: outFile,
         blob,
         dataUrl,
         fileName: outName,
-        mimeType,
+        mimeType: actualMime,
         isGif: false,
         isAnimated: false,
         width,
@@ -18620,36 +18676,36 @@
 
         let bestPng = null;
         if (isAlphaSource) {
-          const pngScales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
+          const pngScales = [1, 0.82, 0.66, 0.50];
           for (let si = 0; si < pngScales.length; si += 1) {
             const cap = Math.max(48, Math.round(maxDim * pngScales[si]));
             const ratio = Math.min(1, cap / decoded.width, cap / decoded.height);
             const w = Math.max(1, Math.round(decoded.width * ratio));
             const h = Math.max(1, Math.round(decoded.height * ratio));
-            canvas.width = w;
-            canvas.height = h;
-            ctx.clearRect(0, 0, w, h);
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(decoded.source, 0, 0, w, h);
-
-            const pngUrl = canvas.toDataURL('image/png');
+            if (canvas.width !== w || canvas.height !== h || si > 0) {
+              canvas.width = w;
+              canvas.height = h;
+              ctx.clearRect(0, 0, w, h);
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'high';
+              ctx.drawImage(decoded.source, 0, 0, w, h);
+            }
+            const pngUrl = safeCanvasToDataUrl(canvas, 'image/png');
             const pngBytes = estimateDataUrlByteLen(pngUrl);
-            if (!bestPng || pngBytes < bestPng.bytes) {
+            if (pngUrl && (!bestPng || pngBytes < bestPng.bytes)) {
               bestPng = { dataUrl: pngUrl, bytes: pngBytes, width: w, height: h };
             }
-            if (pngBytes < TARGET_MAX_BYTES) {
+            if (pngUrl && pngBytes < TARGET_MAX_BYTES) {
               return buildReturn(pngUrl, 'image/png', 'png', w, h);
             }
           }
-
-          if (hasAlphaPixelsOnCanvas(ctx, canvas.width, canvas.height) && bestPng) {
+          if (bestPng) {
             return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
           }
         }
 
-        const jpgScales = [1, 0.86, 0.72, 0.58];
-        const jpgQualities = [0.72, 0.64, 0.56, 0.48, 0.40];
+        const jpgScales = [1, 0.80, 0.62];
+        const jpgQualities = [0.76, 0.60, 0.44];
         let bestJpg = null;
         for (let si = 0; si < jpgScales.length; si += 1) {
           const cap = Math.max(72, Math.round(maxDim * jpgScales[si]));
@@ -18665,24 +18721,27 @@
           ctx.drawImage(decoded.source, 0, 0, w, h);
 
           for (let qi = 0; qi < jpgQualities.length; qi += 1) {
-            const jpgUrl = canvas.toDataURL('image/jpeg', jpgQualities[qi]);
+            const jpgUrl = safeCanvasToDataUrl(canvas, 'image/jpeg', jpgQualities[qi])
+              || safeCanvasToDataUrl(canvas, 'image/webp', jpgQualities[qi]);
             const jpgBytes = estimateDataUrlByteLen(jpgUrl);
-            if (!bestJpg || jpgBytes < bestJpg.bytes) {
+            if (jpgUrl && (!bestJpg || jpgBytes < bestJpg.bytes)) {
               bestJpg = { dataUrl: jpgUrl, bytes: jpgBytes, width: w, height: h };
             }
-            if (jpgBytes < TARGET_MAX_BYTES) {
+            if (jpgUrl && jpgBytes < TARGET_MAX_BYTES) {
               return buildReturn(jpgUrl, 'image/jpeg', 'jpg', w, h);
             }
           }
         }
         if (bestJpg) return buildReturn(bestJpg.dataUrl, 'image/jpeg', 'jpg', bestJpg.width, bestJpg.height);
+        const fallbackPng = safeCanvasToDataUrl(canvas, 'image/png');
+        if (fallbackPng) return buildReturn(fallbackPng, 'image/png', 'png', canvas.width, canvas.height);
         if (bestPng) return buildReturn(bestPng.dataUrl, 'image/png', 'png', bestPng.width, bestPng.height);
         throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
       }
 
-      // News/Wall, Room Wallpaper, Cover, Chat Image: max width 650px preserving aspect ratio, JPEG 0.72 -> < 65KB
-      const widthScales = [1, 0.86, 0.72, 0.58, 0.46];
-      const qualities = [0.72, 0.64, 0.56, 0.48, 0.40, 0.32];
+      // News/Wall, Room Wallpaper, Cover, Chat Image: max width 650px preserving aspect ratio, JPEG -> < 65KB
+      const widthScales = [1, 0.80, 0.62, 0.46];
+      const qualities = [0.72, 0.56, 0.42, 0.30];
       let best = null;
 
       for (let si = 0; si < widthScales.length; si += 1) {
@@ -18699,21 +18758,33 @@
         ctx.drawImage(decoded.source, 0, 0, w, h);
 
         for (let qi = 0; qi < qualities.length; qi += 1) {
-          const jUrl = canvas.toDataURL('image/jpeg', qualities[qi]);
+          const jUrl = safeCanvasToDataUrl(canvas, 'image/jpeg', qualities[qi])
+            || safeCanvasToDataUrl(canvas, 'image/webp', qualities[qi]);
           const jBytes = estimateDataUrlByteLen(jUrl);
-          if (!best || jBytes < best.bytes) {
+          if (jUrl && (!best || jBytes < best.bytes)) {
             best = { dataUrl: jUrl, bytes: jBytes, width: w, height: h };
           }
-          if (jBytes < TARGET_MAX_BYTES) {
+          if (jUrl && jBytes < TARGET_MAX_BYTES) {
             return buildReturn(jUrl, 'image/jpeg', 'jpg', w, h);
           }
         }
       }
 
-      if (!best || !best.dataUrl) {
-        throw new Error('تعذر ضغط الصورة بالحجم المناسب.');
+      if (best && best.dataUrl) {
+        return buildReturn(best.dataUrl, 'image/jpeg', 'jpg', best.width, best.height);
       }
-      return buildReturn(best.dataUrl, 'image/jpeg', 'jpg', best.width, best.height);
+      const fallbackWidePng = safeCanvasToDataUrl(canvas, 'image/png');
+      if (fallbackWidePng) {
+        return buildReturn(fallbackWidePng, 'image/png', 'png', canvas.width, canvas.height);
+      }
+      throw new Error('تعذر ضغط الصورة بالحجم المناسب.');
+    } catch (drawErr) {
+      if (decoded.isBitmap && !_retryWithHtmlImg) {
+        decoded.close();
+        try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
+        return compressImageViaCanvas(file, preset, true);
+      }
+      throw drawErr;
     } finally {
       try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
       decoded.close();
@@ -18722,8 +18793,8 @@
 
   async function processAppImageFile(file, preset = 'chat_image') {
     if (!file) throw new Error('لم يتم اختيار صورة.');
-    if ((Number(file.size) || 0) > 12 * 1024 * 1024) {
-      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (12 ميجابايت). يرجى اختيار صورة أصغر.');
+    if ((Number(file.size) || 0) > 25 * 1024 * 1024) {
+      throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (25 ميجابايت). يرجى اختيار صورة أصغر.');
     }
     const canvasPresets = new Set([
       'avatar', 'bot_avatar', 'logo', 'frame', 'room_icon', 'rank_icon',
@@ -20726,12 +20797,16 @@
       const rawFile = e.target.files[0];
       if (!rawFile) return;
       try {
+        showToast('جاري ضغط وحفظ الصورة...');
         const processed = await processAppImageFile(rawFile, 'chat_image');
         const up = await api('/api/upload/image', {
           method: 'POST',
           timeoutMs: 0,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'chat.jpg' }
         });
+        if (!up?.url) {
+          throw new Error('لم يرجع الخادم رابط الصورة المحفوظة، يرجى المحاولة مرة أخرى.');
+        }
         const imgPayload = { roomId: state.currentRoom?.id, msgType: 'image', mediaUrl: up.url, clientMsgId: `img_${Date.now()}` };
         const res = typeof window.AsilRealtime?.sendMessage === 'function'
           ? await window.AsilRealtime.sendMessage(imgPayload)

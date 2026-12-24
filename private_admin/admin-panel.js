@@ -1016,11 +1016,26 @@
       return String(file.type || '').toLowerCase().split(';')[0].trim() === 'image/gif' || /\.gif$/i.test(String(file.name || ''));
     }
 
+    function isValidAdminImageDataUrl(durl) {
+      const s = String(durl || '');
+      if (s.length < 64) return false;
+      const commaIdx = s.indexOf(',');
+      if (commaIdx < 16) return false;
+      const head = s.slice(0, commaIdx).toLowerCase();
+      return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64$/i.test(head) && s.length - commaIdx - 1 > 32;
+    }
+
     function adminDataUrlToBlob(dataUrl) {
-      const parts = String(dataUrl || '').split(',');
-      const mimeMatch = parts[0].match(/data:([^;]+);/i);
+      const s = String(dataUrl || '');
+      const commaIdx = s.indexOf(',');
+      if (commaIdx < 0) throw new Error('تعذر تحويل الصورة المضغوطة.');
+      const head = s.slice(0, commaIdx);
+      const b64 = s.slice(commaIdx + 1).replace(/\s+/g, '');
+      if (!b64) throw new Error('بيانات الصورة المضغوطة فارغة.');
+      const mimeMatch = head.match(/data:([^;]+);/i);
       const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-      const bin = atob(parts[1] || '');
+      const bin = atob(b64);
+      if (!bin.length) throw new Error('بيانات الصورة المضغوطة فارغة.');
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
       return new Blob([arr], { type: mime });
@@ -1045,7 +1060,21 @@
       });
     }
 
-    function decodeAdminImage(file) {
+    function isAdminHeicFile(file) {
+      if (!file) return false;
+      const t = String(file.type || '').toLowerCase();
+      return t === 'image/heic' || t === 'image/heif' || /\.(heic|heif)$/i.test(String(file.name || ''));
+    }
+
+    function safeAdminCanvasToDataUrl(canvas, mimeType, quality) {
+      try {
+        const out = quality !== undefined ? canvas.toDataURL(mimeType, quality) : canvas.toDataURL(mimeType);
+        if (isValidAdminImageDataUrl(out)) return out;
+      } catch { /* ignore */ }
+      return '';
+    }
+
+    function decodeAdminHtmlImage(file) {
       return new Promise((resolve, reject) => {
         const img = new Image();
         let objUrl = '';
@@ -1054,27 +1083,65 @@
           if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch { /* ignore */ } objUrl = ''; }
           try { img.src = ''; } catch { /* ignore */ }
         };
-        img.onload = () => {
-          const w = img.naturalWidth || img.width || 0;
-          const h = img.naturalHeight || img.height || 0;
-          if (w <= 0 || h <= 0) { cleanup(); return reject(new Error('تعذر قراءة أبعاد الصورة المختارة.')); }
-          resolve({ source: img, width: w, height: h, close: cleanup });
-        };
-        img.onerror = () => {
-          cleanup();
+        const fallbackReader = () => {
           const reader = new FileReader();
           reader.onload = () => {
             const img2 = new Image();
-            img2.onload = () => resolve({ source: img2, width: img2.naturalWidth || img2.width || 1, height: img2.naturalHeight || img2.height || 1, close: () => { try { img2.src = ''; } catch { /* ignore */ } } });
-            img2.onerror = () => reject(new Error('ملف الصورة غير مدعوم أو تالف.'));
+            img2.onload = () => {
+              const w2 = img2.naturalWidth || img2.width || 0;
+              const h2 = img2.naturalHeight || img2.height || 0;
+              if (w2 <= 0 || h2 <= 0) {
+                return reject(new Error('تعذر قراءة أبعاد الصورة المختارة.'));
+              }
+              resolve({ source: img2, width: w2, height: h2, isBitmap: false, close: () => { try { img2.src = ''; } catch { /* ignore */ } } });
+            };
+            img2.onerror = () => reject(new Error(
+              isAdminHeicFile(file)
+                ? 'صيغة الصورة (HEIC) غير مدعومة في هذا المتصفح، يرجى تحويلها إلى JPG أو PNG.'
+                : 'ملف الصورة غير مدعوم أو تالف.'
+            ));
             img2.src = String(reader.result || '');
           };
           reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة من الجهاز.'));
           reader.readAsDataURL(file);
         };
+        img.onload = () => {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (w <= 0 || h <= 0) { cleanup(); return fallbackReader(); }
+          resolve({ source: img, width: w, height: h, isBitmap: false, close: cleanup });
+        };
+        img.onerror = () => {
+          cleanup();
+          fallbackReader();
+        };
         if (objUrl) img.src = objUrl;
-        else img.onerror();
+        else fallbackReader();
       });
+    }
+
+    async function decodeAdminImage(file, { skipBitmap = false } = {}) {
+      if (!skipBitmap && typeof createImageBitmap === 'function') {
+        let bitmap = null;
+        try {
+          bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        } catch {
+          try { bitmap = await createImageBitmap(file); } catch { bitmap = null; }
+        }
+        if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+          return {
+            source: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            isBitmap: true,
+            close: () => { try { if (typeof bitmap.close === 'function') bitmap.close(); } catch { /* ignore */ } }
+          };
+        }
+        if (bitmap && typeof bitmap.close === 'function') {
+          try { bitmap.close(); } catch { /* ignore */ }
+        }
+      }
+      return decodeAdminHtmlImage(file);
     }
 
     function adminHasAlphaPixels(ctx, w, h) {
@@ -1094,10 +1161,10 @@
       });
     }
 
-    async function processAdminMediaFile(file, preset = 'chat_image') {
+    async function processAdminMediaFile(file, preset = 'chat_image', _retryWithHtmlImg = false) {
       if (!file) throw new Error('لم يتم اختيار صورة.');
-      if ((Number(file.size) || 0) > 12 * 1024 * 1024) {
-        throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (12 ميجابايت). يرجى اختيار صورة أصغر.');
+      if ((Number(file.size) || 0) > 25 * 1024 * 1024) {
+        throw new Error('حجم الصورة الأصلية يتجاوز الحد الأقصى المسموح (25 ميجابايت). يرجى اختيار صورة أصغر.');
       }
 
       const GIF_MAX_BYTES = 150 * 1024;
@@ -1127,7 +1194,7 @@
       const isSquare = SQUARE_PNG.has(preset);
       const maxBytes = 65 * 1024;
       const maxDim = isSquare ? 180 : 650;
-      const decoded = await decodeAdminImage(file);
+      const decoded = await decodeAdminImage(file, { skipBitmap: _retryWithHtmlImg });
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
       if (!ctx) {
@@ -1141,11 +1208,14 @@
         .slice(0, 36) || preset;
 
       const wrapOut = async (blob, mime, ext, directDataUrl = '') => {
-        const outName = `${baseName}.${ext}`;
         const dataUrl = directDataUrl || await adminReadFileAsDataUrl(blob);
+        const actualMimeMatch = String(dataUrl || '').match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+        const actualMime = actualMimeMatch ? actualMimeMatch[1].toLowerCase() : mime;
+        const actualExt = actualMime === 'image/png' ? 'png' : (actualMime === 'image/webp' ? 'webp' : (ext || 'jpg'));
+        const outName = `${baseName}.${actualExt}`;
         let outFile = blob;
         if (typeof File === 'function') {
-          try { outFile = new File([blob], outName, { type: mime, lastModified: Date.now() }); } catch { outFile = blob; }
+          try { outFile = new File([blob], outName, { type: actualMime, lastModified: Date.now() }); } catch { outFile = blob; }
         }
         return {
           file: outFile,
@@ -1153,22 +1223,21 @@
           fileName: outName,
           isGif: false,
           isAnimated: false,
-          isWebp: false,
-          mimeType: mime,
+          isWebp: actualMime === 'image/webp',
+          mimeType: actualMime,
           sizeBytes: blob.size || Math.round((dataUrl.length * 3) / 4)
         };
       };
 
       const estimateDataUrlBytes = (durl) => {
-        const idx = String(durl || '').indexOf(',');
-        if (idx < 0) return Number.MAX_SAFE_INTEGER;
-        const b64 = durl.slice(idx + 1);
-        return Math.floor((b64.length * 3) / 4);
+        if (!isValidAdminImageDataUrl(durl)) return Number.MAX_SAFE_INTEGER;
+        const idx = durl.indexOf(',');
+        return Math.floor(((durl.length - idx - 1) * 3) / 4);
       };
 
       try {
         if (isSquare) {
-          const scales = [1, 0.88, 0.76, 0.64, 0.52, 0.42, 0.34];
+          const scales = [1, 0.82, 0.66, 0.50];
           let bestPng = null;
           let hasAlpha = false;
           for (let i = 0; i < scales.length; i += 1) {
@@ -1182,13 +1251,16 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(decoded.source, 0, 0, w, h);
-            if (i === 0) hasAlpha = adminHasAlphaPixels(ctx, w, h);
-            const pngDataUrl = canvas.toDataURL('image/png');
+            if (i === 0) {
+              hasAlpha = adminHasAlphaPixels(ctx, w, h);
+              if (!hasAlpha) break;
+            }
+            const pngDataUrl = safeAdminCanvasToDataUrl(canvas, 'image/png');
             const pngBytes = estimateDataUrlBytes(pngDataUrl);
-            if (!bestPng || pngBytes < bestPng.bytes) {
+            if (pngDataUrl && (!bestPng || pngBytes < bestPng.bytes)) {
               bestPng = { dataUrl: pngDataUrl, bytes: pngBytes };
             }
-            if (pngBytes < maxBytes) {
+            if (pngDataUrl && pngBytes < maxBytes) {
               return wrapOut(adminDataUrlToBlob(pngDataUrl), 'image/png', 'png', pngDataUrl);
             }
           }
@@ -1196,8 +1268,8 @@
             return wrapOut(adminDataUrlToBlob(bestPng.dataUrl), 'image/png', 'png', bestPng.dataUrl);
           }
 
-          const jpgScales = [1, 0.86, 0.72, 0.58];
-          const jpgQ = [0.72, 0.64, 0.56, 0.48, 0.40];
+          const jpgScales = [1, 0.80, 0.62];
+          const jpgQ = [0.76, 0.60, 0.44];
           let bestJpg = null;
           for (let si = 0; si < jpgScales.length; si += 1) {
             const cap = Math.max(72, Math.round(maxDim * jpgScales[si]));
@@ -1212,22 +1284,25 @@
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(decoded.source, 0, 0, w, h);
             for (let qi = 0; qi < jpgQ.length; qi += 1) {
-              const jUrl = canvas.toDataURL('image/jpeg', jpgQ[qi]);
+              const jUrl = safeAdminCanvasToDataUrl(canvas, 'image/jpeg', jpgQ[qi])
+                || safeAdminCanvasToDataUrl(canvas, 'image/webp', jpgQ[qi]);
               const jBytes = estimateDataUrlBytes(jUrl);
-              if (!bestJpg || jBytes < bestJpg.bytes) bestJpg = { dataUrl: jUrl, bytes: jBytes };
-              if (jBytes < maxBytes) {
+              if (jUrl && (!bestJpg || jBytes < bestJpg.bytes)) bestJpg = { dataUrl: jUrl, bytes: jBytes };
+              if (jUrl && jBytes < maxBytes) {
                 return wrapOut(adminDataUrlToBlob(jUrl), 'image/jpeg', 'jpg', jUrl);
               }
             }
           }
           if (bestJpg) return wrapOut(adminDataUrlToBlob(bestJpg.dataUrl), 'image/jpeg', 'jpg', bestJpg.dataUrl);
+          const fallbackPng = safeAdminCanvasToDataUrl(canvas, 'image/png');
+          if (fallbackPng) return wrapOut(adminDataUrlToBlob(fallbackPng), 'image/png', 'png', fallbackPng);
           if (bestPng) return wrapOut(adminDataUrlToBlob(bestPng.dataUrl), 'image/png', 'png', bestPng.dataUrl);
           throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
         }
 
-        // News/Wallpapers/Covers: max width 650px preserving aspect ratio, JPEG quality 0.72 -> < 65KB
-        const wScales = [1, 0.86, 0.72, 0.58, 0.46];
-        const wQ = [0.72, 0.64, 0.56, 0.48, 0.40, 0.32];
+        // News/Wallpapers/Covers: max width 650px preserving aspect ratio, JPEG -> < 65KB
+        const wScales = [1, 0.80, 0.62, 0.46];
+        const wQ = [0.72, 0.56, 0.42, 0.30];
         let best = null;
         for (let si = 0; si < wScales.length; si += 1) {
           const capW = Math.max(220, Math.round(maxDim * wScales[si]));
@@ -1242,16 +1317,26 @@
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(decoded.source, 0, 0, w, h);
           for (let qi = 0; qi < wQ.length; qi += 1) {
-            const jUrl = canvas.toDataURL('image/jpeg', wQ[qi]);
+            const jUrl = safeAdminCanvasToDataUrl(canvas, 'image/jpeg', wQ[qi])
+              || safeAdminCanvasToDataUrl(canvas, 'image/webp', wQ[qi]);
             const jBytes = estimateDataUrlBytes(jUrl);
-            if (!best || jBytes < best.bytes) best = { dataUrl: jUrl, bytes: jBytes };
-            if (jBytes < maxBytes) {
+            if (jUrl && (!best || jBytes < best.bytes)) best = { dataUrl: jUrl, bytes: jBytes };
+            if (jUrl && jBytes < maxBytes) {
               return wrapOut(adminDataUrlToBlob(jUrl), 'image/jpeg', 'jpg', jUrl);
             }
           }
         }
         if (best) return wrapOut(adminDataUrlToBlob(best.dataUrl), 'image/jpeg', 'jpg', best.dataUrl);
+        const fallbackWidePng = safeAdminCanvasToDataUrl(canvas, 'image/png');
+        if (fallbackWidePng) return wrapOut(adminDataUrlToBlob(fallbackWidePng), 'image/png', 'png', fallbackWidePng);
         throw new Error('تعذر ضغط الصورة بالحجم المطلوب.');
+      } catch (drawErr) {
+        if (decoded.isBitmap && !_retryWithHtmlImg) {
+          decoded.close();
+          try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
+          return processAdminMediaFile(file, preset, true);
+        }
+        throw drawErr;
       } finally {
         try { canvas.width = 0; canvas.height = 0; } catch { /* ignore */ }
         decoded.close();

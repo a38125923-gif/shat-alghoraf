@@ -7388,14 +7388,15 @@ function updateRoom(
 
   const cleanNextName = name !== undefined ? sanitizePlainText(name, 50) : '';
   const cleanNextIcon = icon !== undefined ? sanitizePlainText(icon, 10) : '';
-  const cleanNextImg = imageUrl !== undefined ? sanitizeSafeUrl(imageUrl, { maxLen: 500 }) : '';
+  const resolvedImgArg = imageUrl !== undefined ? imageUrl : arguments[1]?.iconUrl;
+  const cleanNextImg = resolvedImgArg !== undefined ? sanitizeSafeUrl(resolvedImgArg, { maxLen: 500 }) : '';
 
   const updated = {
     ...current,
     name: cleanNextName || current.name,
     description: description !== undefined ? sanitizePlainText(description, 220) : current.description,
     icon: cleanNextIcon || current.icon,
-    image_url: cleanNextImg || current.image_url,
+    image_url: resolvedImgArg !== undefined ? (cleanNextImg || '/assets/rooms/default.svg') : current.image_url,
     bg_theme: bgTheme !== undefined && sanitizePlainText(bgTheme, 40) ? sanitizePlainText(bgTheme, 40) : current.bg_theme || 'classic_light',
     wallpaper_url: wallpaperUrl !== undefined ? sanitizeSafeUrl(wallpaperUrl, { maxLen: 500 }) : current.wallpaper_url || '',
     bg_custom: bgCustom !== undefined ? sanitizePlainText(bgCustom, 180) : current.bg_custom || '',
@@ -9766,10 +9767,16 @@ module.exports = {
   async saveProfileMedia(mediaId, { mimeType, dataBase64, kind = 'avatar', userId = null, durationSeconds = null } = {}) {
     const cleanId = safeDocId(String(mediaId || ''));
     if (!cleanId || !dataBase64) return false;
-    const rawB64 = String(dataBase64);
+    let rawB64 = String(dataBase64).trim();
+    const dataPrefixIdx = rawB64.toLowerCase().startsWith('data:') ? rawB64.indexOf(',') : -1;
+    if (dataPrefixIdx >= 0) rawB64 = rawB64.slice(dataPrefixIdx + 1);
+    rawB64 = rawB64.replace(/\s+/g, '');
+    if (!rawB64) return false;
     const allowedKinds = new Set(['avatar', 'cover', 'music', 'sound', 'frame', 'bot_avatar', 'emoji', 'logo', 'wallpaper', 'rank_icon', 'news', 'chat_image', 'chat_audio']);
     const safeKind = allowedKinds.has(String(kind)) ? String(kind) : 'avatar';
     const isLazyMusic = safeKind === 'music';
+    const numericUid = Number(userId);
+    const safeUserId = Number.isFinite(numericUid) && numericUid > 0 ? numericUid : null;
     const chunkSize = 650000; // strictly < 700KB per Firestore document
     const fullRecord = {
       id: cleanId,
@@ -9777,26 +9784,29 @@ module.exports = {
       mimeType: String(mimeType || (isLazyMusic ? 'audio/mpeg' : 'image/jpeg')).slice(0, 80),
       dataBase64: rawB64,
       kind: safeKind,
-      userId: userId ? Number(userId) : null,
+      userId: safeUserId,
       ...(Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? { durationSeconds: Math.round(Number(durationSeconds)) } : {}),
       updatedAt: nowIso()
     };
-    if (!isLazyMusic) {
-      store.profileMediaById.set(cleanId, fullRecord);
-      if (store.profileMediaById.size > 250) {
-        const oldestKey = store.profileMediaById.keys().next().value;
-        if (oldestKey) store.profileMediaById.delete(oldestKey);
+    const evictOldestSyncedMedia = () => {
+      if (store.profileMediaById.size <= 250) return;
+      for (const candidateKey of store.profileMediaById.keys()) {
+        if (store.profileMediaById.size <= 250) break;
+        const candidate = store.profileMediaById.get(candidateKey);
+        if (candidate && candidate._pendingSync) continue;
+        store.profileMediaById.delete(candidateKey);
       }
-      scheduleJsonSnapshot();
-    } else {
-      store.profileMediaById.delete(cleanId);
-    }
-    if (shouldSkipFirestoreWrite()) {
-      return !isLazyMusic;
-    }
-    try {
+      while (store.profileMediaById.size > 320) {
+        const oldestKey = store.profileMediaById.keys().next().value;
+        if (!oldestKey) break;
+        store.profileMediaById.delete(oldestKey);
+      }
+    };
+    const writeToFirestore = async () => {
       if (!isLazyMusic && rawB64.length <= chunkSize) {
-        await fsSetDoc('profile_media', cleanId, fullRecord, false);
+        const cloudRecord = { ...fullRecord };
+        delete cloudRecord._pendingSync;
+        await fsSetDoc('profile_media', cleanId, cloudRecord, false);
         return true;
       }
       const chunks = [];
@@ -9834,9 +9844,41 @@ module.exports = {
       }
       await fsSetDoc('profile_media', cleanId, metaDoc, false);
       return true;
+    };
+    const scheduleBackgroundMediaRetry = (attempt = 1) => {
+      if (isLazyMusic || attempt > 4 || shouldSkipFirestoreWrite()) return;
+      const delayMs = Math.min(30000, attempt * 2500);
+      const t = setTimeout(async () => {
+        if (!store.profileMediaById.has(cleanId) || shouldSkipFirestoreWrite()) return;
+        try {
+          await writeToFirestore();
+          const cur = store.profileMediaById.get(cleanId);
+          if (cur) delete cur._pendingSync;
+        } catch {
+          scheduleBackgroundMediaRetry(attempt + 1);
+        }
+      }, delayMs);
+      if (typeof t.unref === 'function') t.unref();
+    };
+    if (!isLazyMusic) {
+      fullRecord._pendingSync = true;
+      store.profileMediaById.set(cleanId, fullRecord);
+      evictOldestSyncedMedia();
+      scheduleJsonSnapshot();
+    } else {
+      store.profileMediaById.delete(cleanId);
+    }
+    if (shouldSkipFirestoreWrite()) {
+      return !isLazyMusic;
+    }
+    try {
+      await writeToFirestore();
+      delete fullRecord._pendingSync;
+      return true;
     } catch (err) {
       lastFirestoreError = `saveProfileMedia(${cleanId}): ${err?.message || err}`;
       console.error(`[Firestore saveProfileMedia error] ${mediaId}:`, err?.message || err);
+      scheduleBackgroundMediaRetry(1);
       return false;
     }
   },
@@ -9845,6 +9887,7 @@ module.exports = {
     const cleanId = safeDocId(rawId);
     if (!cleanId) return null;
     if (store.profileMediaById.has(cleanId)) return store.profileMediaById.get(cleanId);
+    if (rawId && store.profileMediaById.has(rawId)) return store.profileMediaById.get(rawId);
     const cachedLazyMusic = getLazyMusicMediaCached(cleanId);
     if (cachedLazyMusic) return cachedLazyMusic;
     const candidateIds = cleanId === rawId ? [cleanId] : [cleanId, rawId];

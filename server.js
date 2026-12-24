@@ -263,7 +263,7 @@ function isApngMagicBuffer(buf) {
     if (nextOffset <= offset || nextOffset > buf.length) break;
     offset = nextOffset;
   }
-  return buf.includes(Buffer.from('acTL', 'ascii'), 8);
+  return false;
 }
 
 function isAnimatedWebpMagicBuffer(buf) {
@@ -283,7 +283,7 @@ function isAnimatedWebpMagicBuffer(buf) {
     if (nextOffset <= offset + 8 || nextOffset > buf.length) break;
     offset = nextOffset;
   }
-  return buf.includes(Buffer.from('ANIM', 'ascii'), 12) || buf.includes(Buffer.from('ANMF', 'ascii'), 12);
+  return false;
 }
 
 function inspectBinaryMagic(buf, expectedKind = 'image') {
@@ -1785,7 +1785,7 @@ const MIME_TO_EXT = {
   'audio/x-flac': '.flac'
 };
 
-const ALLOWED_IMAGE_MIMES = new Set(['image/gif', 'image/webp', 'image/png', 'image/apng', 'image/jpeg', 'image/jpg']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/gif', 'image/webp', 'image/png', 'image/x-png', 'image/apng', 'image/jpeg', 'image/jpg', 'image/pjpeg']);
 const ALLOWED_AUDIO_MIMES = new Set([
   'audio/mpeg',
   'audio/mp3',
@@ -3836,9 +3836,14 @@ app.get('/api/profile-media/:id', async (req, res) => {
   if (!cleanId) return res.status(404).end();
   const media = await db.getProfileMedia(cleanId);
   if (!media || !media.dataBase64) return res.status(404).end();
-  const buf = Buffer.from(String(media.dataBase64), 'base64');
+  let rawB64 = String(media.dataBase64 || '').trim();
+  const dataPrefixIdx = rawB64.toLowerCase().startsWith('data:') ? rawB64.indexOf(',') : -1;
+  if (dataPrefixIdx >= 0) rawB64 = rawB64.slice(dataPrefixIdx + 1);
+  const buf = Buffer.from(rawB64.replace(/\s+/g, ''), 'base64');
+  if (!buf.length) return res.status(404).end();
   const mimeType = media.mimeType || (cleanId.startsWith('music_') ? 'audio/mpeg' : 'image/jpeg');
   res.setHeader('Content-Type', mimeType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   res.setHeader('Accept-Ranges', 'bytes');
   const rangeHeader = String(req.headers.range || '').trim();
@@ -3931,7 +3936,8 @@ async function persistUploadedProfileImage(req, kind, detectedMime = '') {
   const prevUrl = String(kind === 'cover' ? req.authUser.coverUrl || '' : req.authUser.avatarUrl || '');
   if (prevUrl.startsWith('/api/profile-media/')) {
     const oldMediaId = prevUrl.replace('/api/profile-media/', '').split('?')[0];
-    if (oldMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
+    const newMediaId = finalUrl.startsWith('/api/profile-media/') ? finalUrl.replace('/api/profile-media/', '').split('?')[0] : '';
+    if (oldMediaId && oldMediaId !== newMediaId) db.deleteProfileMedia(oldMediaId).catch(() => {});
   }
   return { url: finalUrl, savedInFirebase, persistedInBackground };
 }
@@ -3952,7 +3958,7 @@ function extractJsonImageUpload(req) {
 
   let declaredMime = '';
   let b64Part = rawInput;
-  if (rawInput.startsWith('data:')) {
+  if (/^data:/i.test(rawInput)) {
     const commaIdx = rawInput.indexOf(',');
     if (commaIdx < 0) return { ok: false, status: 400, error: 'صيغة بيانات الصورة (dataURL) غير صالحة.' };
     const header = rawInput.slice(5, commaIdx).toLowerCase();

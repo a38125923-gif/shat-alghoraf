@@ -62,7 +62,7 @@
       if (nextOffset <= offset || nextOffset > bytes.length) break;
       offset = nextOffset;
     }
-    return hasAsciiFourCC(bytes, 'acTL', 8);
+    return false;
   }
 
   function isWebpBytes(bytes) {
@@ -95,7 +95,7 @@
       if (nextOffset <= offset + 8 || nextOffset > bytes.length) break;
       offset = nextOffset;
     }
-    return hasAsciiFourCC(bytes, 'ANIM', 12) || hasAsciiFourCC(bytes, 'ANMF', 12);
+    return false;
   }
 
   async function detectMediaSignatureInfo(file) {
