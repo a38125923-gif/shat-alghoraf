@@ -129,12 +129,12 @@
     <link
       rel="preload"
       as="style"
-      href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Amiri:ital,wght@0,400;0,700;1,400;1,700&family=Aref+Ruqaa:wght@400;700&family=Cairo:wght@400;600;700;800;900&family=Changa:wght@400;600;700;800&family=Comfortaa:wght@400;600;700&family=Kalam:wght@400;700&family=Lalezar&family=Lemonada:wght@400;600;700&family=Marhey:wght@400;600;700&family=Orbitron:wght@400;600;700;800;900&family=Rakkas&family=Reem+Kufi:wght@500;700&family=Tajawal:wght@400;500;700;800;900&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700&display=swap"
       onload="this.onload=null;this.rel='stylesheet'"
     />
     <noscript>
       <link
-        href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Amiri:ital,wght@0,400;0,700;1,400;1,700&family=Aref+Ruqaa:wght@400;700&family=Cairo:wght@400;600;700;800;900&family=Changa:wght@400;600;700;800&family=Comfortaa:wght@400;600;700&family=Kalam:wght@400;700&family=Lalezar&family=Lemonada:wght@400;600;700&family=Marhey:wght@400;600;700&family=Orbitron:wght@400;600;700;800;900&family=Rakkas&family=Reem+Kufi:wght@500;700&family=Tajawal:wght@400;500;700;800;900&display=swap"
+        href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700&display=swap"
         rel="stylesheet"
       />
     </noscript>
@@ -145,6 +145,692 @@
       referrerpolicy="no-referrer"
     />
     <link rel="stylesheet" href="/styles.css" />
+    <style id="cleanCompactUiCss">
+      /* =====================================================================
+         Clean Compact UI — Cairo (500 / 700) + Instant First Paint
+         Zero Neon Clutter | Clean Light & Calm Dark | Unclipped Avatar Frames
+         ===================================================================== */
+      :root {
+        --chat-font: 'Cairo', system-ui, -apple-system, 'Segoe UI', Tahoma, Arial, sans-serif;
+        --chat-font-size: 14.5px;
+        --compact-bar-bg: #0f172a;
+        --compact-bar-border: rgba(255, 255, 255, 0.08);
+        --compact-bar-text: #f8fafc;
+        --compact-bar-muted: #cbd5e1;
+        --compact-light-bg: #f8fafc;
+        --compact-light-surface: #ffffff;
+        --compact-light-subbar: #f1f5f9;
+        --compact-light-divider: rgba(15, 23, 42, 0.08);
+        --compact-light-text: #0f172a;
+        --compact-light-muted: #64748b;
+        --compact-dark-bg: #0b1120;
+        --compact-dark-surface: #0f172a;
+        --compact-dark-divider: rgba(255, 255, 255, 0.07);
+        --compact-dark-text: #f1f5f9;
+        --compact-dark-muted: #94a3b8;
+        --glass3d-outer-shadow: none;
+        --glass3d-name-shadow: none;
+        --tactile-drop-shadow: none;
+      }
+
+      html,
+      body,
+      button,
+      input,
+      textarea,
+      select {
+        font-family: var(--chat-font);
+      }
+
+      html,
+      body {
+        font-size: 14.5px;
+        font-weight: 500;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeSpeed;
+      }
+
+      /* ---------------------------------------------------------------------
+         1. Compact, Clean Header & Footer Bars (Zero Neon Glow / Clutter)
+         --------------------------------------------------------------------- */
+      html body #appView .cody-topbar {
+        height: 46px;
+        min-height: 46px;
+        max-height: 46px;
+        padding: 0 6px;
+        gap: 2px;
+        background: var(--top-bar-bg, var(--compact-bar-bg));
+        border-bottom: 1px solid var(--compact-bar-border);
+        box-shadow: none;
+      }
+
+      html body #appView .cody-footerbar {
+        height: 46px;
+        min-height: 46px;
+        max-height: 46px;
+        padding: 0 4px;
+        gap: 2px;
+        background: var(--bottom-bar-bg, var(--compact-bar-bg));
+        border-top: 1px solid var(--compact-bar-border);
+        box-shadow: none;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn,
+      html body #appView .cody-footerbar .footer-nav-btn,
+      html body #appView .radio-switch-mini,
+      html body #appView .divider-circle-btn {
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        text-shadow: none;
+        transition: background-color 0.14s ease, opacity 0.14s ease;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn {
+        height: 38px;
+        padding: 2px 5px;
+        border-radius: 8px;
+        color: var(--compact-bar-text);
+      }
+
+      html body #appView .cody-topbar .top-icon-btn.gold-tint {
+        background: transparent;
+        border: none;
+        box-shadow: none;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn.gold-tint .ti-ico {
+        color: #fbbf24;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn.menu-icon-btn .ti-ico {
+        color: #4ade80;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn .ti-ico,
+      html body #appView .cody-footerbar .footer-nav-btn .fn-ico,
+      html body #appView .cody-bottom-bar .send-circle-btn i,
+      html body #appView .cody-bottom-bar .input-tool-btn i {
+        filter: none;
+        text-shadow: none;
+      }
+
+      html body #appView .cody-topbar .top-icon-btn .ti-lbl,
+      html body #appView .cody-footerbar .footer-nav-btn .fn-lbl {
+        font-weight: 700;
+        font-size: 9.5px;
+        letter-spacing: 0;
+        color: var(--compact-bar-muted);
+      }
+
+      html body #appView .cody-topbar .top-icon-btn:hover,
+      html body #appView .cody-footerbar .footer-nav-btn:hover,
+      html body #appView .cody-topbar .top-icon-btn:active,
+      html body #appView .cody-footerbar .footer-nav-btn:active {
+        background: rgba(255, 255, 255, 0.1);
+        box-shadow: none;
+        transform: none;
+      }
+
+      html body #appView .cody-footerbar .footer-nav-btn {
+        height: 40px;
+        border-radius: 8px;
+        color: var(--compact-bar-text);
+      }
+
+      html body #appView .avatar-btn .avatar-wrap {
+        width: 34px;
+        height: 34px;
+        border: 1.5px solid rgba(251, 191, 36, 0.7);
+        box-shadow: none;
+      }
+
+      /* Compact Room Subbar */
+      html body #appView .room-topic-subbar {
+        min-height: 34px;
+        padding: 3px 8px;
+        box-shadow: none;
+      }
+
+      html body #appView .room-topic-subbar .top-room-name-btn,
+      html body #appView .room-topic-subbar .subbar-mics-toggle-btn {
+        box-shadow: none;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 8px;
+      }
+
+      /* Compact Clean Input Composer Bar */
+      html body #appView .cody-bottom-bar {
+        box-shadow: none;
+        background: transparent;
+      }
+
+      html body #appView .cody-input-bar {
+        padding: 5px 7px;
+        gap: 5px;
+        min-height: 46px;
+        border-top: 1px solid var(--compact-light-divider);
+        box-shadow: none;
+      }
+
+      html body #appView .cody-bottom-bar .input-pill-wrap {
+        height: 36px;
+        padding: 0 10px;
+        border-radius: 18px;
+        box-shadow: none;
+        border: 1px solid rgba(15, 23, 42, 0.14);
+        background: #f1f5f9;
+      }
+
+      html body #appView .cody-bottom-bar .input-pill-wrap input#messageInput {
+        font-size: 14.5px;
+        font-weight: 500;
+        padding: 3px 4px;
+      }
+
+      html body #appView .cody-bottom-bar .input-tool-btn,
+      html body #appView .cody-bottom-bar .inside-emoji-btn {
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+      }
+
+      html body #appView .cody-bottom-bar .input-tool-btn:hover,
+      html body #appView .cody-bottom-bar .inside-emoji-btn:hover {
+        background: rgba(148, 163, 184, 0.16);
+      }
+
+      html body #appView .cody-bottom-bar .input-tool-btn.recording {
+        background: #ef4444;
+        color: #ffffff;
+        box-shadow: none;
+      }
+
+      html body #appView .cody-bottom-bar .send-circle-btn {
+        width: 36px;
+        height: 36px;
+        border: none;
+        box-shadow: none;
+        background: var(--user-theme-accent, var(--accent-btn, #1d4ed8));
+        color: #ffffff;
+      }
+
+      html body #appView .cody-bottom-bar .send-circle-btn:active,
+      html body #appView .cody-bottom-bar .input-tool-btn:active,
+      html body #appView .cody-bottom-bar .inside-emoji-btn:active {
+        transform: scale(0.95);
+        box-shadow: none;
+      }
+
+      html body #appView .daily-lucky-ready-dot {
+        box-shadow: 0 0 0 1.5px #0f172a;
+      }
+
+      /* ---------------------------------------------------------------------
+         2. Clean Compact Chat Messages (7-8 Clear Rows per Mobile Screen)
+         --------------------------------------------------------------------- */
+      html body #appView .chat-feed,
+      html body #appView #chatFeed {
+        padding: 0;
+        gap: 0;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-y: contain;
+        overflow-anchor: auto;
+      }
+
+      /* Strip closed card boxes & neon shadows from regular chat rows */
+      html body #appView #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+      html body #appView #chatFeed > .cody-msg-row.glass-bubble-msg:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+      html body #appView #chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-vip:not(.owner-portal-card),
+      html body #appView #chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-admin:not(.owner-portal-card),
+      html body #appView #chatFeed > .cody-msg-row.glass-bubble-msg.rank-tier-owner.owner-gold-glass-fallback {
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        padding: 5px 9px;
+        gap: 8px;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: transparent;
+        border-bottom: 1px solid var(--compact-light-divider);
+        contain: layout style;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.cody-join-row:not(.royal-rank-join-card):not(.owner-portal-card) {
+        padding: 3px 9px;
+        gap: 6px;
+      }
+
+      /* Subtle, elegant distinction for Bot & Notice Messages (No Heavy Neon) */
+      html body #appView #chatFeed > .cody-msg-row.quiz-bot-msg-card,
+      html body #appView #chatFeed > .cody-msg-row.welcome-bot-msg-card {
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        padding: 6px 10px;
+        border: none;
+        border-right: 3px solid rgba(245, 158, 11, 0.85);
+        border-bottom: 1px solid var(--compact-light-divider);
+        border-radius: 0;
+        box-shadow: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.admin-notice-row,
+      html body #appView #chatFeed > .cody-msg-row.gift-msg-row,
+      html body #appView #chatFeed > .cody-msg-row.mention-for-me {
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        padding: 5px 10px;
+        border: none;
+        border-bottom: 1px solid var(--compact-light-divider);
+        border-radius: 0;
+        box-shadow: none;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.admin-notice-row {
+        border-right: 3px solid #be123c;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.gift-msg-row {
+        border-right: 3px solid #f59e0b;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.mention-for-me {
+        border-right: 3px solid #eab308;
+      }
+
+      html body #appView #chatFeed > .cody-msg-row.owner-royal-msg-row,
+      html body #appView #chatFeed > .cody-msg-row.royal-rank-join-card {
+        width: calc(100% - 8px);
+        max-width: calc(100% - 8px);
+        margin: 3px 4px;
+        padding: 5px 9px;
+        border-radius: 8px;
+        box-shadow: none;
+      }
+
+      /* Readable, Crisp Message Typography: Cairo 500 at 14.5px */
+      html body #appView .msg-body-col {
+        gap: 1px;
+      }
+
+      html body #appView .msg-head-line {
+        gap: 4px;
+      }
+
+      html body #appView .msg-inline-main {
+        gap: 3px 4px;
+        line-height: 1.3;
+      }
+
+      html body #appView .msg-second-line {
+        margin-top: 1px;
+        font-size: 14.5px;
+        font-weight: 500;
+        line-height: 1.46;
+      }
+
+      html body #appView .msg-text-inline {
+        font-family: var(--chat-font);
+        font-size: 14.5px;
+        font-weight: 500;
+        line-height: 1.46;
+      }
+
+      html body #appView .msg-time {
+        font-size: 10.5px;
+        font-weight: 500;
+        opacity: 0.72;
+      }
+
+      html body #appView .msg-dots-btn {
+        box-shadow: none;
+        border: none;
+        background: transparent;
+      }
+
+      /* ---------------------------------------------------------------------
+         3. Member Name Capsules (border-radius: 6px, Bold 700, High Contrast)
+         --------------------------------------------------------------------- */
+      html body #appView .msg-name-trigger {
+        gap: 3px;
+        margin-inline-end: 2px;
+      }
+
+      html body #appView .sender-name-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        border-radius: 6px;
+        padding: 1px 7px;
+        font-family: var(--chat-font);
+        font-weight: 700;
+        line-height: 1.28;
+        border: 1px solid transparent;
+        box-shadow: none;
+        vertical-align: middle;
+      }
+
+      html body #appView .sender-name-btn .name-anim-text {
+        font-weight: 700;
+      }
+
+      /* Decorated / gold / gradient / shimmer names always get a clean dark pill so light & gold shades pop vividly */
+      html body #appView .sender-name-btn.owner-hologram-name,
+      html body #appView .sender-name-btn[class*="name-grad-"],
+      html body #appView .sender-name-btn[class*="shine-"],
+      html body #appView .sender-name-btn.name-glow-mode {
+        background: rgba(15, 23, 42, 0.88);
+        border-color: rgba(251, 191, 36, 0.28);
+        text-shadow: none;
+      }
+
+      html body #appView .sender-name-btn.name-grad-gold_royal .name-anim-text,
+      html body #appView .sender-name-btn.name-grad-cyan_neon .name-anim-text,
+      html body #appView .sender-name-btn.name-grad-rose_fire .name-anim-text,
+      html body #appView .sender-name-btn.name-grad-emerald_aurora .name-anim-text,
+      html body #appView .sender-name-btn.name-grad-violet_galaxy .name-anim-text,
+      html body #appView .shine-gold_shimmer,
+      html body #appView .shine-rainbow_wave,
+      html body #appView .shine-diamond_sparkle,
+      html body #appView .shine-crimson_pulse,
+      html body #appView .shine-emerald_glitter,
+      html body #appView .shine-royal_aura,
+      html body #appView .owner-hologram-text {
+        filter: none;
+        text-shadow: none;
+      }
+
+      /* Solid names adapt softly to Light vs Dark surface so inline colors stay crisp & readable */
+      html body #appView .chat-stage.is-light-stage .sender-name-btn:not(.owner-hologram-name):not([class*="name-grad-"]):not([class*="shine-"]):not(.name-glow-mode):not([style*="background-color"]),
+      html body #appView.user-custom-theme-active.user-theme-is-light .sender-name-btn:not(.owner-hologram-name):not([class*="name-grad-"]):not([class*="shine-"]):not(.name-glow-mode):not([style*="background-color"]) {
+        background: rgba(15, 23, 42, 0.06);
+        border-color: rgba(15, 23, 42, 0.09);
+      }
+
+      html body #appView .chat-stage.is-dark-stage .sender-name-btn:not(.owner-hologram-name):not([class*="name-grad-"]):not([class*="shine-"]):not(.name-glow-mode):not([style*="background-color"]),
+      html body #appView .chat-stage.night-atmosphere-active .sender-name-btn:not(.owner-hologram-name):not([class*="name-grad-"]):not([class*="shine-"]):not(.name-glow-mode):not([style*="background-color"]),
+      html body #appView.user-custom-theme-active.user-theme-is-dark .sender-name-btn:not(.owner-hologram-name):not([class*="name-grad-"]):not([class*="shine-"]):not(.name-glow-mode):not([style*="background-color"]) {
+        background: rgba(255, 255, 255, 0.08);
+        border-color: rgba(255, 255, 255, 0.11);
+      }
+
+      /* ---------------------------------------------------------------------
+         4. Crisp Rank Icons (16px-18px, Zero Neon Glow)
+         --------------------------------------------------------------------- */
+      html body #appView .rank-icon-mini {
+        width: 18px;
+        height: 18px;
+        min-width: 18px;
+        border-radius: 5px;
+        font-size: 10px;
+        box-shadow: none !important;
+        text-shadow: none !important;
+        border: none;
+        margin-inline-end: 1px;
+      }
+
+      html body #appView .rank-badge-img {
+        width: 17px;
+        height: 17px;
+        border-radius: 4px;
+        box-shadow: none !important;
+        object-fit: cover;
+      }
+
+      html body #appView .rank-badge,
+      html body #appView .rank-badge-style-crown_royal,
+      html body #appView .rank-badge-style-diamond_medal,
+      html body #appView .rank-badge-style-neon_badge,
+      html body #appView .join-royal-rank-badge,
+      html body #appView .welcome-bot-badge,
+      html body #appView .quiz-bot-badge {
+        box-shadow: none !important;
+        text-shadow: none !important;
+      }
+
+      /* ---------------------------------------------------------------------
+         5. Clean Circular Avatars (38px-42px) with Unclipped Frames
+         --------------------------------------------------------------------- */
+      html body #appView .avatar-wrap,
+      html body #appView .msg-avatar-trigger,
+      html body #appView .avatar-btn,
+      html body #appView .drop-header-avatar-box,
+      html body #appView .drop-header-avatar-box .avatar-wrap {
+        overflow: visible !important;
+      }
+
+      html body #appView .chat-feed .msg-avatar-trigger {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-top: 1px;
+      }
+
+      html body #appView .chat-feed .msg-avatar-trigger .avatar-wrap {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+      }
+
+      html body #appView .chat-feed .cody-msg-row.cody-join-row .msg-avatar-trigger .avatar-wrap {
+        width: 26px;
+        height: 26px;
+      }
+
+      html body #appView .chat-feed .msg-avatar-trigger .avatar-core-circle {
+        box-shadow: none;
+        border-radius: 50%;
+      }
+
+      html body #appView .avatar-frame-overlay,
+      html body #appView .avatar-frame-img-overlay {
+        filter: none;
+      }
+
+      /* ---------------------------------------------------------------------
+         6. Clean Light Mode (White/Light-Gray Stage + Sleek Dark Bars)
+            & Calm Dark Mode (Smooth Theme Switcher Compatibility)
+         --------------------------------------------------------------------- */
+      html body #appView .chat-stage.is-light-stage,
+      html body #appView.user-custom-theme-active.user-theme-is-light #chatStage {
+        background-color: var(--user-theme-bg, var(--compact-light-bg)) !important;
+        color: var(--compact-light-text) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar,
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-footerbar {
+        background: var(--compact-bar-bg) !important;
+        color: var(--compact-bar-text) !important;
+        border-color: var(--compact-bar-border) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn,
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn:not(.gold-tint),
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-footerbar .footer-nav-btn {
+        background: transparent !important;
+        border: none !important;
+        color: var(--compact-bar-text) !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn.gold-tint {
+        background: transparent !important;
+        border: none !important;
+        color: #fbbf24 !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn .ti-ico,
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-footerbar .footer-nav-btn .fn-ico {
+        filter: none !important;
+        color: var(--compact-bar-text);
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn.gold-tint .ti-ico {
+        color: #fbbf24 !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn.menu-icon-btn .ti-ico {
+        color: #4ade80 !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-topbar .top-icon-btn .ti-lbl,
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-footerbar .footer-nav-btn .fn-lbl {
+        color: var(--compact-bar-muted) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .room-topic-subbar,
+      html body #appView.user-custom-theme-active.user-theme-is-light .mics-and-room-strip {
+        background: var(--compact-light-subbar) !important;
+        color: var(--compact-light-text) !important;
+        border-color: var(--compact-light-divider) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-bottom-bar {
+        background: var(--compact-light-surface) !important;
+        border-color: var(--compact-light-divider) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-input-bar {
+        background: var(--compact-light-surface) !important;
+        border-top: 1px solid var(--compact-light-divider) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .input-pill-wrap {
+        background: var(--compact-light-subbar) !important;
+        border: 1px solid rgba(15, 23, 42, 0.14) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-bottom-bar .input-tool-btn,
+      html body #appView.user-custom-theme-active.user-theme-is-light .cody-bottom-bar .inside-emoji-btn {
+        background: transparent !important;
+        border: none !important;
+        color: #334155 !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView .chat-stage.is-light-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+      html body #appView.user-custom-theme-active.user-theme-is-light #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me) {
+        background: transparent !important;
+        color: var(--compact-light-text) !important;
+        border: none !important;
+        border-bottom: 1px solid var(--compact-light-divider) !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color,
+      html body #appView .chat-stage.is-light-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color {
+        color: var(--compact-light-text) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-light #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-time,
+      html body #appView.user-custom-theme-active.user-theme-is-light #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-dots-btn {
+        color: var(--compact-light-muted) !important;
+      }
+
+      /* Calm Dark Mode */
+      html body #appView .chat-stage.is-dark-stage,
+      html body #appView .chat-stage.night-atmosphere-active,
+      html body #appView.user-custom-theme-active.user-theme-is-dark #chatStage {
+        color: var(--compact-dark-text);
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-dark .cody-input-bar {
+        background: var(--user-theme-bar-bg, var(--compact-dark-surface)) !important;
+        border-top: 1px solid var(--compact-dark-divider) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-dark .input-pill-wrap {
+        background: rgba(255, 255, 255, 0.08) !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-dark .cody-bottom-bar .input-tool-btn,
+      html body #appView.user-custom-theme-active.user-theme-is-dark .cody-bottom-bar .inside-emoji-btn {
+        background: transparent !important;
+        border: none !important;
+        color: #e2e8f0 !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView .chat-stage.is-dark-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+      html body #appView .chat-stage.night-atmosphere-active #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+      html body #appView.user-custom-theme-active.user-theme-is-dark #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me) {
+        background: transparent !important;
+        color: var(--compact-dark-text) !important;
+        border: none !important;
+        border-bottom: 1px solid var(--compact-dark-divider) !important;
+        box-shadow: none !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-dark #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color,
+      html body #appView .chat-stage.is-dark-stage #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color,
+      html body #appView .chat-stage.night-atmosphere-active #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-auto-color {
+        color: var(--compact-dark-text) !important;
+      }
+
+      html body #appView.user-custom-theme-active.user-theme-is-dark #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-time,
+      html body #appView.user-custom-theme-active.user-theme-is-dark #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) .msg-dots-btn {
+        color: var(--compact-dark-muted) !important;
+      }
+
+      /* Mobile Tightening: Fit 7-8 Clean Messages Comfortably */
+      @media (max-width: 640px) {
+        html body #appView .cody-topbar {
+          height: 44px;
+          min-height: 44px;
+          max-height: 44px;
+          padding: 0 4px;
+        }
+
+        html body #appView .cody-footerbar {
+          height: 44px;
+          min-height: 44px;
+          max-height: 44px;
+        }
+
+        html body #appView .cody-input-bar {
+          padding: 4px 6px;
+          min-height: 44px;
+          gap: 4px;
+        }
+
+        html body #appView #chatFeed > .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me),
+        html body #appView #chatFeed > .cody-msg-row.glass-bubble-msg:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card):not(.royal-rank-join-card):not(.mention-for-me) {
+          padding: 4px 8px;
+          gap: 7px;
+        }
+
+        html body #appView .chat-feed .msg-avatar-trigger .avatar-wrap {
+          width: 38px;
+          height: 38px;
+        }
+
+        html body #appView .msg-text-inline,
+        html body #appView .msg-second-line {
+          font-size: 14.5px;
+          line-height: 1.42;
+        }
+
+        html body #appView .sender-name-btn {
+          padding: 0.5px 6px;
+          border-radius: 6px;
+        }
+      }
+    </style>
     <style id="dynamicCmsCss"></style>
   </head>
   <body>
