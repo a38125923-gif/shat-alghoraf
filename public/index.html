@@ -214,6 +214,14 @@
           max-height: 44px;
         }
       }
+
+      /* Pause animations & color transitions only when tab/screen is hidden */
+      body.page-visibility-hidden *,
+      body.page-visibility-hidden *::before,
+      body.page-visibility-hidden *::after {
+        animation-play-state: paused !important;
+        transition-duration: 0s !important;
+      }
     </style>
     <style id="plusToolsBarCss">
       /* Compact expanded message composer: only Send + wide Input (with Emoji) + single (+) visible inline */
@@ -695,7 +703,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js" defer></script>
-    <script src="/app.js" defer></script>
+    <script src="/app.js?v=20261225" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

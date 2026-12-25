@@ -10714,14 +10714,75 @@
     });
   }
 
-  const ROOM_USERS_PAGE_SIZE = 40;
+  const ROOM_USERS_PAGE_SIZE = 50;
+  const ROOM_USERS_DEBOUNCE_MS = 800;
   const roomUsersDataByKey = new Map();
   let roomUsersRafId = 0;
+  let roomUsersDebounceTimer = 0;
+  let roomUsersPendingRender = false;
   let roomUsersDisplayLimit = ROOM_USERS_PAGE_SIZE;
   let roomUsersSearchQuery = '';
   let drawerOnlineDisplayLimit = ROOM_USERS_PAGE_SIZE;
   let drawerOnlineSearchQuery = '';
   let drawerOnlineCachedMembers = [];
+
+  function cancelRoomUsersScheduledRender() {
+    if (roomUsersDebounceTimer) {
+      clearTimeout(roomUsersDebounceTimer);
+      roomUsersDebounceTimer = 0;
+    }
+    if (roomUsersRafId) {
+      cancelAnimationFrame(roomUsersRafId);
+      roomUsersRafId = 0;
+    }
+  }
+
+  function updateRoomOnlineCountersOnly() {
+    const roomUsersArr = Array.isArray(state.roomUsers) ? state.roomUsers : [];
+    const onlineUsersArr = Array.isArray(state.onlineUsers) ? state.onlineUsers : [];
+    const persistentArr = Array.isArray(state.persistentMembers) ? state.persistentMembers : [];
+    const hasOnlineSnapshot = state.realtimeActive && (Array.isArray(state.onlineUsers) || Array.isArray(state.roomUsers));
+    const totalKeys = new Set();
+    const onlineKeys = new Set();
+
+    for (const ou of onlineUsersArr) {
+      if (ou && ou.key) {
+        totalKeys.add(ou.key);
+        onlineKeys.add(ou.key);
+      }
+    }
+    for (const ru of roomUsersArr) {
+      if (ru && ru.key) {
+        totalKeys.add(ru.key);
+        onlineKeys.add(ru.key);
+      }
+    }
+    for (const m of persistentArr) {
+      if (!m || !m.key) continue;
+      totalKeys.add(m.key);
+      const isSelfOnline = Boolean(state.user && m.key === state.user.key && state.token);
+      if (hasOnlineSnapshot) {
+        if (isSelfOnline) onlineKeys.add(m.key);
+      } else if (m.online) {
+        onlineKeys.add(m.key);
+      }
+    }
+
+    const boosted = Math.max(roomUsersArr.length, Number(state.currentRoom?.onlineCount || 0));
+    const roomCounterEl = $('roomOnlineCounter');
+    if (roomCounterEl && roomCounterEl.textContent !== String(boosted)) {
+      roomCounterEl.textContent = String(boosted);
+    }
+    const sideOnlineEl = $('sideOnlineCount');
+    if (sideOnlineEl && sideOnlineEl.textContent !== String(onlineKeys.size)) {
+      sideOnlineEl.textContent = String(onlineKeys.size);
+    }
+    const sideTotalEl = $('sideTotalCount');
+    if (sideTotalEl && sideTotalEl.textContent !== String(totalKeys.size)) {
+      sideTotalEl.textContent = String(totalKeys.size);
+    }
+    return { boosted, onlineCount: onlineKeys.size, totalCount: totalKeys.size };
+  }
 
   function resetRoomUsersInfiniteScroll({ resetSearch = true, scrollTop = true } = {}) {
     roomUsersDisplayLimit = ROOM_USERS_PAGE_SIZE;
@@ -10738,6 +10799,8 @@
   }
 
   function closeUsersSidePanel() {
+    cancelRoomUsersScheduledRender();
+    roomUsersPendingRender = false;
     $('usersSidePanel')?.classList.remove('open');
     resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
     const listEl = $('roomUsersList');
@@ -10815,8 +10878,18 @@
 
   function renderRoomUsersNow(forceRender = false) {
     const list = $('roomUsersList');
-    if (!list) return;
+    if (!list) {
+      updateRoomOnlineCountersOnly();
+      return;
+    }
     ensureRoomUsersDelegatedClicks(list);
+
+    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
+    if (!forceRender && !drawerOpen) {
+      updateRoomOnlineCountersOnly();
+      lastRoomUsersRenderSig = '';
+      return;
+    }
 
     const mergedUsers = buildMergedMembersListForUi();
     const onlineCount = mergedUsers.filter((u) => u.online).length;
@@ -10825,12 +10898,6 @@
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
     if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
     if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
-
-    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
-    if (!forceRender && !drawerOpen) {
-      lastRoomUsersRenderSig = '';
-      return;
-    }
 
     roomUsersDataByKey.clear();
     for (const u of mergedUsers) {
@@ -10899,18 +10966,44 @@
 
   function renderRoomUsers(forceRender = false) {
     if (forceRender) {
-      if (roomUsersRafId) {
-        cancelAnimationFrame(roomUsersRafId);
-        roomUsersRafId = 0;
-      }
+      cancelRoomUsersScheduledRender();
+      roomUsersPendingRender = false;
       renderRoomUsersNow(true);
       return;
     }
-    if (roomUsersRafId) return;
-    roomUsersRafId = requestAnimationFrame(() => {
-      roomUsersRafId = 0;
-      renderRoomUsersNow(false);
-    });
+    // Always keep the button badge counts accurate without re-rendering hidden cards
+    updateRoomOnlineCountersOnly();
+    const drawerOpen = Boolean($('usersSidePanel')?.classList.contains('open'));
+    if (!drawerOpen) {
+      cancelRoomUsersScheduledRender();
+      roomUsersPendingRender = false;
+      lastRoomUsersRenderSig = '';
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      cancelRoomUsersScheduledRender();
+      roomUsersPendingRender = true;
+      return;
+    }
+    // Debounce burst join/leave updates into a single redraw (800ms)
+    if (roomUsersDebounceTimer) clearTimeout(roomUsersDebounceTimer);
+    roomUsersDebounceTimer = setTimeout(() => {
+      roomUsersDebounceTimer = 0;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        roomUsersPendingRender = true;
+        return;
+      }
+      if (!$('usersSidePanel')?.classList.contains('open')) {
+        lastRoomUsersRenderSig = '';
+        return;
+      }
+      if (roomUsersRafId) cancelAnimationFrame(roomUsersRafId);
+      roomUsersRafId = requestAnimationFrame(() => {
+        roomUsersRafId = 0;
+        roomUsersPendingRender = false;
+        renderRoomUsersNow(false);
+      });
+    }, ROOM_USERS_DEBOUNCE_MS);
   }
 
   function renderMainDrawerOnlineUsers({ reset = false } = {}) {
@@ -17210,10 +17303,8 @@
       if (state.messages.length > 500) state.messages = state.messages.slice(-500);
     } else {
       clearAllDiceTimers();
-      if (roomUsersRafId) {
-        cancelAnimationFrame(roomUsersRafId);
-        roomUsersRafId = 0;
-      }
+      cancelRoomUsersScheduledRender();
+      roomUsersPendingRender = false;
       _lastRoomBannerSig = '';
       lastMicsRenderSig = '';
       resetRoomUsersInfiniteScroll({ resetSearch: true, scrollTop: true });
@@ -18216,10 +18307,8 @@
       clearTimeout(_mirrorSaveTimer);
       _mirrorSaveTimer = null;
     }
-    if (roomUsersRafId) {
-      cancelAnimationFrame(roomUsersRafId);
-      roomUsersRafId = 0;
-    }
+    cancelRoomUsersScheduledRender();
+    roomUsersPendingRender = false;
     state.typingUsers.clear();
     roomUsersDataByKey.clear();
     lastSeenPmIds.clear();
@@ -19006,10 +19095,8 @@
       cancelAnimationFrame(_chatFeedScrollRaf);
       _chatFeedScrollRaf = 0;
     }
-    if (roomUsersRafId) {
-      cancelAnimationFrame(roomUsersRafId);
-      roomUsersRafId = 0;
-    }
+    cancelRoomUsersScheduledRender();
+    roomUsersPendingRender = false;
     _lastTypingBarSig = '';
     _lastEmojiGridSig = '';
     _lastEmojiTabsSig = '';
@@ -21680,15 +21767,41 @@
     // Resume realtime listeners & pause GPU animations/loops cleanly when tab/app is backgrounded
     let _lastForegroundSyncAt = 0;
     let _lastVersionCheckAt = Date.now();
+    const stopBackgroundUiIntervals = () => {
+      if (window.__asilNightAtmosInterval) {
+        clearInterval(window.__asilNightAtmosInterval);
+        window.__asilNightAtmosInterval = null;
+      }
+      if (window.__asilVersionCheckInterval) {
+        clearInterval(window.__asilVersionCheckInterval);
+        window.__asilVersionCheckInterval = null;
+      }
+    };
+    const startBackgroundUiIntervals = () => {
+      if (!window.__asilNightAtmosInterval) {
+        window.__asilNightAtmosInterval = setInterval(() => {
+          if (document.visibilityState === 'visible' && state.currentRoom && state.settings?.fx_night_atmosphere === 'auto' && state.userNightPref === 'follow') {
+            renderRoomBanner();
+          }
+        }, 60000);
+      }
+      if (!window.__asilVersionCheckInterval) {
+        window.__asilVersionCheckInterval = setInterval(() => {
+          if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            checkServerVersionFresh();
+          }
+        }, 300000);
+      }
+    };
     const handleForegroundResume = (evt) => {
       const isHidden = document.visibilityState === 'hidden';
       document.body.classList.toggle('page-visibility-hidden', isHidden);
       if (isHidden) {
         stopMicWaveformLoop();
-        if (roomUsersRafId) {
-          cancelAnimationFrame(roomUsersRafId);
-          roomUsersRafId = 0;
+        if (roomUsersDebounceTimer || roomUsersRafId) {
+          roomUsersPendingRender = Boolean($('usersSidePanel')?.classList.contains('open'));
         }
+        cancelRoomUsersScheduledRender();
         if (state.muteTimer) {
           clearInterval(state.muteTimer);
           state.muteTimer = null;
@@ -21697,8 +21810,10 @@
           clearInterval(state.diceCooldownTimer);
           state.diceCooldownTimer = null;
         }
+        stopBackgroundUiIntervals();
         return;
       }
+      startBackgroundUiIntervals();
       syncMicWaveLoop();
       if (state.activeMute && Number(state.activeMute.expiresAtMs || 0) > Date.now() && !state.muteTimer) {
         updateMutedStateUI(state.activeMute);
@@ -21706,6 +21821,10 @@
       if (state.lastDiceRollAt && Date.now() - state.lastDiceRollAt < DICE_COOLDOWN_MS && !state.diceCooldownTimer) {
         syncDiceButtonCooldownUi();
         state.diceCooldownTimer = setInterval(syncDiceButtonCooldownUi, 350);
+      }
+      if (roomUsersPendingRender && $('usersSidePanel')?.classList.contains('open')) {
+        roomUsersPendingRender = false;
+        renderRoomUsers(true);
       }
       const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = Date.now();
