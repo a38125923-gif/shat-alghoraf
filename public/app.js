@@ -320,7 +320,7 @@
           rooms: Array.isArray(state?.rooms) ? state.rooms : [],
           emojis: Array.isArray(state?.emojis) ? state.emojis.slice(0, 120) : [],
           persistentMembers: Array.isArray(state?.persistentMembers) ? state.persistentMembers.slice(0, 80) : [],
-          messages: Array.isArray(state?.messages) ? state.messages.slice().sort(compareMessagesDesc).slice(0, 60) : []
+          messages: Array.isArray(state?.messages) ? state.messages.slice().sort(compareMessagesAsc).slice(-60) : []
         };
         localStorage.setItem(MIRROR_CACHE_KEY, JSON.stringify(snapshot));
       } catch {
@@ -10166,10 +10166,39 @@
     return Number.isFinite(parsed) ? parsed : 0;
   }
 
-  function compareMessagesDesc(a, b) {
-    const tsDiff = getMsgSortTs(b) - getMsgSortTs(a);
+  function compareMessagesAsc(a, b) {
+    const tsDiff = getMsgSortTs(a) - getMsgSortTs(b);
     if (tsDiff !== 0) return tsDiff;
-    return (Number(b?.id) || 0) - (Number(a?.id) || 0);
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+  }
+
+  let _feedPinSeq = 0;
+  let _feedPinTimers = [];
+  let _userScrolledAwayFromBottom = false;
+
+  function clearFeedPinTimers() {
+    for (const t of _feedPinTimers) clearTimeout(t);
+    _feedPinTimers = [];
+  }
+
+  function pinFeedToBottom(feed, { settle = true } = {}) {
+    if (!feed) return;
+    _userScrolledAwayFromBottom = false;
+    feed.scrollTop = feed.scrollHeight;
+    if (!settle) return;
+    const seq = ++_feedPinSeq;
+    clearFeedPinTimers();
+    requestAnimationFrame(() => {
+      if (seq !== _feedPinSeq || _userScrolledAwayFromBottom) return;
+      feed.scrollTop = feed.scrollHeight;
+    });
+    for (const delay of [80, 260]) {
+      const t = setTimeout(() => {
+        if (seq !== _feedPinSeq || _userScrolledAwayFromBottom) return;
+        feed.scrollTop = feed.scrollHeight;
+      }, delay);
+      _feedPinTimers.push(t);
+    }
   }
 
   function reactionsSig(r) {
@@ -10468,10 +10497,10 @@
     feed.addEventListener('touchcancel', endSwipeReply, { passive: true });
   }
 
-  // Feed is newest-first at top (scrollTop = 0); browsing older messages means scrolling DOWN
+  // Feed is oldest-at-top, newest-at-bottom; browsing older messages means scrolling UP
   function isFeedScrolledUp(feed, threshold = 120) {
     if (!feed) return false;
-    return feed.scrollTop > threshold;
+    return (feed.scrollHeight - feed.scrollTop - feed.clientHeight) > threshold;
   }
 
   function renderOlderHistoryIndicator(feed, mode) {
@@ -10485,7 +10514,7 @@
       bar = document.createElement('div');
       bar.className = 'older-history-status-pill';
       bar.style.cssText = 'text-align:center;font-size:11.5px;font-weight:700;color:#fbbf24;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);border-radius:999px;padding:4px 12px;margin:6px auto;width:fit-content;';
-      feed.appendChild(bar);
+      feed.prepend(bar);
     }
     bar.textContent = mode === 'loading'
       ? '⏳ جاري تحميل رسائل أقدم...'
@@ -10496,7 +10525,7 @@
     const feed = $('chatFeed');
     const roomId = state.currentRoom?.id;
     if (!feed || !roomId || !isExclusiveOwnerObj(state.user)) return;
-    if ((feed.scrollHeight - feed.scrollTop - feed.clientHeight) > 80) return;
+    if (feed.scrollTop > 60) return;
     if (state.olderHistoryLoading || !state.olderHistoryHasMore) return;
     if ((state.messages || []).length >= 500) {
       state.olderHistoryHasMore = false;
@@ -10507,8 +10536,8 @@
     if (now - (state.lastOlderHistoryFetchAt || 0) < 700) return;
 
     const currentMsgs = Array.isArray(state.messages) ? state.messages : [];
-    // state.messages is sorted newest-first, so the oldest message is at the end
-    const oldest = currentMsgs[currentMsgs.length - 1];
+    // state.messages is sorted oldest-first (ascending), so the oldest message is at index 0
+    const oldest = currentMsgs[0];
     if (!oldest) return;
     const beforeMs = getMsgSortTs(oldest);
     const beforeId = Number(oldest.id) || 0;
@@ -10531,14 +10560,16 @@
       const fetched = Array.isArray(res?.messages) ? res.messages : [];
       const existingIds = new Set((state.messages || []).map((m) => String(m?.id || '')));
       const olderUnique = fetched.filter((m) => m && m.id && !existingIds.has(String(m.id)));
-      olderUnique.sort(compareMessagesDesc);
+      olderUnique.sort(compareMessagesAsc);
 
+      const prevScrollHeight = feed.scrollHeight;
+      const prevScrollTop = feed.scrollTop;
       renderOlderHistoryIndicator(feed, null);
 
       if (olderUnique.length > 0) {
-        const merged = [...(state.messages || []), ...olderUnique];
-        merged.sort(compareMessagesDesc);
-        state.messages = merged.length > 500 ? merged.slice(0, 500) : merged;
+        const merged = [...olderUnique, ...(state.messages || [])];
+        merged.sort(compareMessagesAsc);
+        state.messages = merged.length > 500 ? merged.slice(-500) : merged;
         state.olderHistoryLoadedCount = (state.olderHistoryLoadedCount || 0) + olderUnique.length;
 
         const frag = document.createDocumentFragment();
@@ -10550,13 +10581,17 @@
         } finally {
           state._suppressDiceAnimForBatch = false;
         }
-        feed.appendChild(frag);
+        feed.prepend(frag);
       }
 
       const moreAvail = Boolean(res?.hasMore) && (state.messages || []).length < 500 && olderUnique.length > 0;
       state.olderHistoryHasMore = moreAvail;
       if (!moreAvail) {
         renderOlderHistoryIndicator(feed, 'done');
+      }
+      if (olderUnique.length > 0) {
+        const heightDelta = feed.scrollHeight - prevScrollHeight;
+        feed.scrollTop = Math.max(0, prevScrollTop + heightDelta);
       }
     } catch {
       renderOlderHistoryIndicator(feed, null);
@@ -10578,12 +10613,12 @@
     const feed = $('chatFeed');
     if (!feed) return;
     const preserveScroll = Boolean(opts?.preserveScrollIfReadingUp) && isFeedScrolledUp(feed, 120);
-    const prevScrollTop = preserveScroll ? feed.scrollTop : 0;
+    const prevBottomOffset = preserveScroll ? Math.max(0, feed.scrollHeight - feed.scrollTop) : 0;
     state.activeChatYtCardEl = null;
     const maxDom = getMaxFeedDomCount();
-    const sorted = Array.isArray(state.messages) ? state.messages.slice().sort(compareMessagesDesc) : [];
+    const sorted = Array.isArray(state.messages) ? state.messages.slice().sort(compareMessagesAsc) : [];
     state.messages = sorted;
-    const list = sorted.filter((m) => !isUserIgnored(m?.sender_key) && !isGlobalBroadcastFeedMessage(m)).slice(0, maxDom);
+    const list = sorted.filter((m) => !isUserIgnored(m?.sender_key) && !isGlobalBroadcastFeedMessage(m)).slice(-maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
       const ts = getMsgSortTs(m);
@@ -10591,7 +10626,11 @@
       frag.appendChild(createMessageRowElement(m));
     }
     feed.replaceChildren(frag);
-    feed.scrollTop = preserveScroll ? prevScrollTop : 0;
+    if (preserveScroll) {
+      feed.scrollTop = Math.max(0, feed.scrollHeight - prevBottomOffset);
+    } else {
+      pinFeedToBottom(feed, { settle: true });
+    }
   }
 
   function appendOrReconcileMessage(msg) {
@@ -10613,47 +10652,48 @@
     if (msg.id && feed.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
       return;
     }
-    const wasReadingHistory = isFeedScrolledUp(feed, 120);
+    const wasReadingUp = isFeedScrolledUp(feed, 120);
     const isSelfMsg = Boolean(state.user && msg.sender_key && msg.sender_key === state.user.key);
     if (!Array.isArray(state.messages)) state.messages = [];
-    // Insert in newest-first position (fast-path prepend for live messages)
-    if (!state.messages.length || compareMessagesDesc(msg, state.messages[0]) <= 0) {
-      state.messages.unshift(msg);
+    // Insert in ascending position (oldest first, newest at end — fast-path push for live messages)
+    if (!state.messages.length || compareMessagesAsc(msg, state.messages[state.messages.length - 1]) >= 0) {
+      state.messages.push(msg);
     } else {
       state.messages.push(msg);
-      state.messages.sort(compareMessagesDesc);
+      state.messages.sort(compareMessagesAsc);
     }
     const maxDom = getMaxFeedDomCount();
     const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 130;
-    if (state.messages.length > maxBuf) state.messages.length = maxBuf;
+    if (state.messages.length > maxBuf) state.messages.splice(0, state.messages.length - maxBuf);
     if (isUserIgnored(msg.sender_key)) return;
     const newRow = createMessageRowElement(msg);
-    const firstMsgEl = feed.firstElementChild;
-    const firstMeta = firstMsgEl ? feedRowMetaMap.get(firstMsgEl) : null;
-    if (!firstMsgEl || !firstMeta?.msg || compareMessagesDesc(msg, firstMeta.msg) <= 0) {
-      feed.prepend(newRow);
+    const lastMsgEl = feed.lastElementChild;
+    const lastMeta = lastMsgEl ? feedRowMetaMap.get(lastMsgEl) : null;
+    if (!lastMsgEl || !lastMeta?.msg || compareMessagesAsc(msg, lastMeta.msg) >= 0) {
+      feed.appendChild(newRow);
     } else {
-      let ref = firstMsgEl.nextElementSibling;
+      let ref = lastMsgEl;
       while (ref) {
         const rMeta = feedRowMetaMap.get(ref);
-        if (rMeta?.msg && compareMessagesDesc(msg, rMeta.msg) <= 0) break;
-        ref = ref.nextElementSibling;
+        if (rMeta?.msg && compareMessagesAsc(msg, rMeta.msg) >= 0) break;
+        ref = ref.previousElementSibling;
       }
-      if (ref) feed.insertBefore(newRow, ref);
-      else feed.appendChild(newRow);
+      if (ref && ref.nextElementSibling) feed.insertBefore(newRow, ref.nextElementSibling);
+      else if (ref) feed.appendChild(newRow);
+      else feed.prepend(newRow);
     }
-    while (feed.childElementCount > maxDom && feed.lastElementChild) {
-      feed.lastElementChild.remove();
+    while (feed.childElementCount > maxDom && feed.firstElementChild) {
+      feed.firstElementChild.remove();
     }
-    if (!wasReadingHistory || isSelfMsg) {
-      feed.scrollTop = 0;
+    if (!wasReadingUp || isSelfMsg) {
+      pinFeedToBottom(feed, { settle: false });
     }
   }
 
   function appendRoomNotice(payload) {
     const feed = $('chatFeed');
     if (!feed) return;
-    const wasReadingHistory = isFeedScrolledUp(feed, 120);
+    const wasReadingUp = isFeedScrolledUp(feed, 120);
     const isJoinObj = payload && typeof payload === 'object' && (payload.kind === 'join' || payload.kind === 'royal_join') && payload.user;
     if (isJoinObj) {
       const u = payload.user;
@@ -10685,13 +10725,13 @@
         </div>
       `;
       feedRowMetaMap.set(row, { kind: 'join', targetObj: u });
-      feed.prepend(row);
+      feed.appendChild(row);
       const maxDom = getMaxFeedDomCount();
-      while (feed.childElementCount > maxDom && feed.lastElementChild) {
-        feed.lastElementChild.remove();
+      while (feed.childElementCount > maxDom && feed.firstElementChild) {
+        feed.firstElementChild.remove();
       }
-      if (!wasReadingHistory) {
-        feed.scrollTop = 0;
+      if (!wasReadingUp) {
+        pinFeedToBottom(feed, { settle: false });
       }
       return;
     }
@@ -10699,9 +10739,9 @@
     const div = document.createElement('div');
     div.className = 'room-notice-row';
     div.textContent = typeof payload === 'string' ? payload : (payload?.text || '');
-    feed.prepend(div);
-    if (!wasReadingHistory) {
-      feed.scrollTop = 0;
+    feed.appendChild(div);
+    if (!wasReadingUp) {
+      pinFeedToBottom(feed, { settle: false });
     }
   }
 
@@ -17356,7 +17396,7 @@
     state.canStyleRoom = Boolean(data.canStyleRoom || data.isRoomManager);
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
     if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
-    const incomingMsgs = Array.isArray(data.messages) ? data.messages.slice().sort(compareMessagesDesc) : [];
+    const incomingMsgs = Array.isArray(data.messages) ? data.messages.slice().sort(compareMessagesAsc) : [];
     if (isSameRoomResume) {
       const existingIds = new Set(state.messages.map((m) => String(m?.id || '')));
       for (const m of incomingMsgs) {
@@ -17364,8 +17404,8 @@
           state.messages.push(m);
         }
       }
-      state.messages.sort(compareMessagesDesc);
-      if (state.messages.length > 500) state.messages = state.messages.slice(0, 500);
+      state.messages.sort(compareMessagesAsc);
+      if (state.messages.length > 500) state.messages = state.messages.slice(-500);
     } else {
       clearAllDiceTimers();
       cancelRoomUsersScheduledRender();
@@ -17792,12 +17832,12 @@
           }
           const incomingNew = msgs
             .filter((m) => !prevIds.has(String(m.id)))
-            .sort((a, b) => compareMessagesDesc(b, a));
+            .sort(compareMessagesAsc);
           const isInitialBacklog = prevIds.size === 0 && incomingNew.length > 0;
           state._suppressDiceAnimForBatch = isInitialBacklog;
           try {
             if (isInitialBacklog) {
-              state.messages = incomingNew.slice().sort(compareMessagesDesc);
+              state.messages = incomingNew.slice();
               renderAllMessages();
             } else {
               for (const m of incomingNew) {
@@ -17838,7 +17878,7 @@
             renderAllMessages();
             return;
           }
-          const orderedDelta = msgs.slice().sort((a, b) => compareMessagesDesc(b, a));
+          const orderedDelta = msgs.slice().sort(compareMessagesAsc);
           for (const m of orderedDelta) {
             const isNew = !prevIds.has(String(m.id));
             appendOrReconcileMessage(m);
@@ -21247,12 +21287,20 @@
     });
 
     $('chatFeed')?.addEventListener('scroll', () => {
+      const f = $('chatFeed');
+      if (!f) return;
+      if ((f.scrollHeight - f.scrollTop - f.clientHeight) > 80) {
+        _userScrolledAwayFromBottom = true;
+        clearFeedPinTimers();
+      } else {
+        _userScrolledAwayFromBottom = false;
+      }
       if (!isExclusiveOwnerObj(state.user) || state.olderHistoryLoading || !state.olderHistoryHasMore) return;
       if (_chatFeedScrollRaf) return;
       _chatFeedScrollRaf = requestAnimationFrame(() => {
         _chatFeedScrollRaf = 0;
-        const f = $('chatFeed');
-        if (f && isExclusiveOwnerObj(state.user) && (f.scrollHeight - f.scrollTop - f.clientHeight) <= 80) {
+        const cf = $('chatFeed');
+        if (cf && isExclusiveOwnerObj(state.user) && cf.scrollTop <= 60) {
           maybeLoadOlderOwnerMessages();
         }
       });
