@@ -2373,8 +2373,467 @@ function ensureRoomMicSlots(roomId) {
   return roomMics.get(roomId);
 }
 
+// ==========================================
+// LIGHTWEIGHT MEDIA URL PROXIES (ZERO BASE64 OVER SOCKET.IO)
+// ==========================================
+const LIGHT_MEDIA_VERSION_CACHE_MAX = 2000;
+const LIGHT_MEDIA_BUFFER_CACHE_MAX = 500;
+const LIGHT_MEDIA_NEGATIVE_TTL_MS = 5 * 60 * 1000;
+const lightMediaVersionCache = new Map();
+const lightMediaBufferCache = new Map();
+const TRANSPARENT_1X1_GIF = Buffer.from(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+const ALLOWED_MEDIA_TYPES = new Set([
+  'user',
+  'guest',
+  'virtual',
+  'room',
+  'rank',
+  'frame',
+  'emoji',
+  'gift',
+  'msg',
+  'settings'
+]);
+const ALLOWED_MEDIA_FIELDS = new Set([
+  'avatar',
+  'cover',
+  'frame',
+  'icon',
+  'background',
+  'image',
+  'media',
+  'site_logo',
+  'welcome_bot_avatar'
+]);
+
+function isDataImageUrl(val) {
+  return typeof val === 'string' && /^data:image\//i.test(val.trim());
+}
+
+function getShortMediaVersion(dataUrl, cacheKey = '') {
+  const raw = String(dataUrl || '').trim();
+  const len = raw.length;
+  const sigKey = `${cacheKey}|${len}|${raw.slice(0, 64)}|${raw.slice(-64)}`;
+  const cached = lightMediaVersionCache.get(sigKey);
+  if (cached) return cached;
+  const hash = crypto.createHash('sha1').update(raw).digest('hex').slice(0, 12);
+  if (lightMediaVersionCache.size >= LIGHT_MEDIA_VERSION_CACHE_MAX) {
+    const oldest = lightMediaVersionCache.keys().next().value;
+    if (oldest) lightMediaVersionCache.delete(oldest);
+  }
+  lightMediaVersionCache.set(sigKey, hash);
+  return hash;
+}
+
+function decodeDataImageUrl(dataUrl) {
+  const raw = String(dataUrl || '').trim();
+  const match = raw.match(/^data:(image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|svg\+xml))(?:;[^,]+)?,(.*)$/is);
+  if (!match) return null;
+  let mimeType = match[1].toLowerCase();
+  if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+  const isBase64 = /^data:[^,]+;base64,/i.test(raw);
+  const payload = match[2] || '';
+  const buffer = isBase64
+    ? Buffer.from(payload.replace(/\s+/g, ''), 'base64')
+    : Buffer.from(decodeURIComponent(payload), 'utf8');
+  if (!buffer || !buffer.length) return null;
+  return { mimeType, buffer };
+}
+
+function setLightMediaBufferCache(key, entry) {
+  if (!key) return;
+  if (lightMediaBufferCache.has(key)) lightMediaBufferCache.delete(key);
+  if (lightMediaBufferCache.size >= LIGHT_MEDIA_BUFFER_CACHE_MAX) {
+    const oldest = lightMediaBufferCache.keys().next().value;
+    if (oldest) lightMediaBufferCache.delete(oldest);
+  }
+  lightMediaBufferCache.set(key, entry);
+}
+
+function cacheInlineDataImage(cacheKey, dataUrl, version) {
+  if (!cacheKey || !isDataImageUrl(dataUrl)) return null;
+  const existing = lightMediaBufferCache.get(cacheKey);
+  if (existing && !existing.notFound && existing.version === version) {
+    return existing;
+  }
+  const decoded = decodeDataImageUrl(dataUrl);
+  if (!decoded) return null;
+  const entry = {
+    mimeType: decoded.mimeType,
+    buffer: decoded.buffer,
+    version,
+    ts: Date.now()
+  };
+  setLightMediaBufferCache(cacheKey, entry);
+  return entry;
+}
+
+function toLightMediaUrl(rawValue, routePath, cacheKey = '') {
+  if (!isDataImageUrl(rawValue)) return rawValue;
+  const ver = getShortMediaVersion(rawValue, cacheKey || routePath);
+  if (cacheKey) {
+    // Only cache small/moderate buffers eagerly when route is hit; store key only for msg snapshots
+    if (cacheKey.startsWith('msg:')) {
+      cacheInlineDataImage(cacheKey, rawValue, ver);
+    }
+  }
+  return `${routePath}?v=${ver}`;
+}
+
+function resolveUserMediaRouteBase(u) {
+  if (!u || typeof u !== 'object') return null;
+  const uid = u.userId ?? (typeof u.id === 'number' || /^\d+$/.test(String(u.id || '')) ? u.id : null);
+  const key = String(u.key || u.sender_key || u.holderKey || u.from_key || '').trim();
+  if (uid !== null && uid !== undefined && String(uid).trim() && !u.isGuest) {
+    return { type: 'user', id: String(uid).trim() };
+  }
+  if (key.startsWith('user:')) {
+    const numPart = key.slice(5).trim();
+    if (numPart) return { type: 'user', id: numPart };
+  }
+  if (u.isVirtual || key.startsWith('virtual:') || u.virtualId) {
+    const vid = String(u.virtualId || key).trim();
+    if (vid) return { type: 'virtual', id: vid };
+  }
+  if (u.isGuest || key.startsWith('guest:')) {
+    if (key) return { type: 'guest', id: key };
+  }
+  if (key) return { type: 'user', id: key };
+  return null;
+}
+
+function toLightUserCopy(u) {
+  if (!u || typeof u !== 'object') return u;
+  const base = resolveUserMediaRouteBase(u);
+  if (!base) return u;
+  const encId = encodeURIComponent(base.id);
+  const prefix = `/api/media/${base.type}/${encId}`;
+  const keyPrefix = `${base.type}:${base.id}`;
+  let out = null;
+  const replaceField = (prop, field) => {
+    const val = u[prop];
+    if (isDataImageUrl(val)) {
+      if (!out) out = { ...u };
+      out[prop] = toLightMediaUrl(val, `${prefix}/${field}`, `${keyPrefix}:${field}`);
+    }
+  };
+  replaceField('avatarUrl', 'avatar');
+  replaceField('avatar_url', 'avatar');
+  replaceField('friend_avatar', 'avatar');
+  replaceField('holderAvatar', 'avatar');
+  replaceField('coverUrl', 'cover');
+  replaceField('cover_url', 'cover');
+  replaceField('avatarFrame', 'frame');
+  replaceField('avatar_frame', 'frame');
+  return out || u;
+}
+
+function toLightRoomCopy(room) {
+  if (!room || typeof room !== 'object') return room;
+  const rid = String(room.id || '').trim();
+  if (!rid) return room;
+  const prefix = `/api/media/room/${encodeURIComponent(rid)}`;
+  const keyPrefix = `room:${rid}`;
+  let out = null;
+  const replaceField = (prop, field) => {
+    const val = room[prop];
+    if (isDataImageUrl(val)) {
+      if (!out) out = { ...room };
+      out[prop] = toLightMediaUrl(val, `${prefix}/${field}`, `${keyPrefix}:${field}`);
+    }
+  };
+  replaceField('image_url', 'icon');
+  replaceField('iconUrl', 'icon');
+  replaceField('icon', 'icon');
+  replaceField('wallpaper_url', 'background');
+  replaceField('bg_image_url', 'background');
+  replaceField('background', 'background');
+  replaceField('bg_custom', 'background');
+  return out || room;
+}
+
+function toLightRankCopy(rank) {
+  if (!rank || typeof rank !== 'object') return rank;
+  const rk = String(rank.key || rank.id || '').trim();
+  if (!rk) return rank;
+  const route = `/api/media/rank/${encodeURIComponent(rk)}/icon`;
+  const key = `rank:${rk}:icon`;
+  let out = null;
+  for (const prop of ['image_url', 'imageUrl', 'icon']) {
+    if (isDataImageUrl(rank[prop])) {
+      if (!out) out = { ...rank };
+      out[prop] = toLightMediaUrl(rank[prop], route, key);
+    }
+  }
+  return out || rank;
+}
+
+function toLightFrameCopy(frame) {
+  if (!frame || typeof frame !== 'object') return frame;
+  const fid = String(frame.id || '').trim();
+  if (!fid) return frame;
+  const route = `/api/media/frame/${encodeURIComponent(fid)}/image`;
+  const key = `frame:${fid}:image`;
+  let out = null;
+  for (const prop of ['imageUrl', 'image_url']) {
+    if (isDataImageUrl(frame[prop])) {
+      if (!out) out = { ...frame };
+      out[prop] = toLightMediaUrl(frame[prop], route, key);
+    }
+  }
+  return out || frame;
+}
+
+function toLightEmojiCopy(emoji) {
+  if (!emoji || typeof emoji !== 'object') return emoji;
+  const eid = String(emoji.id || emoji.code || '').trim();
+  if (!eid) return emoji;
+  const route = `/api/media/emoji/${encodeURIComponent(eid)}/image`;
+  const key = `emoji:${eid}:image`;
+  let out = null;
+  for (const prop of ['image_url', 'imageUrl']) {
+    if (isDataImageUrl(emoji[prop])) {
+      if (!out) out = { ...emoji };
+      out[prop] = toLightMediaUrl(emoji[prop], route, key);
+    }
+  }
+  return out || emoji;
+}
+
+function toLightGiftCopy(gift) {
+  if (!gift || typeof gift !== 'object') return gift;
+  const gid = String(gift.id || gift.key || '').trim();
+  if (!gid) return gift;
+  const route = `/api/media/gift/${encodeURIComponent(gid)}/image`;
+  const key = `gift:${gid}:image`;
+  let out = null;
+  for (const prop of ['image_url', 'imageUrl', 'icon']) {
+    if (isDataImageUrl(gift[prop])) {
+      if (!out) out = { ...gift };
+      out[prop] = toLightMediaUrl(gift[prop], route, key);
+    }
+  }
+  return out || gift;
+}
+
+function toLightMessageCopy(msg) {
+  if (!msg || typeof msg !== 'object') return msg;
+  const mid = String(msg.doc_id || msg.id || '').trim();
+  const userBase = resolveUserMediaRouteBase({ key: msg.sender_key || msg.from_key });
+  let out = null;
+  if (isDataImageUrl(msg.avatar_url) || isDataImageUrl(msg.avatarUrl)) {
+    const rawAv = isDataImageUrl(msg.avatar_url) ? msg.avatar_url : msg.avatarUrl;
+    const avRoute = userBase
+      ? `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`
+      : (mid ? `/api/media/msg/${encodeURIComponent(mid)}/avatar` : null);
+    if (avRoute) {
+      const avKey = userBase ? `${userBase.type}:${userBase.id}:avatar` : `msg:${mid}:avatar`;
+      const avVer = getShortMediaVersion(rawAv, avKey);
+      if (mid) cacheInlineDataImage(`msg:${mid}:avatar`, rawAv, avVer);
+      const url = userBase && !rawAvMatchesUser(userBase, rawAv) && mid
+        ? `/api/media/msg/${encodeURIComponent(mid)}/avatar?v=${avVer}`
+        : `${avRoute}?v=${avVer}`;
+      if (!out) out = { ...msg };
+      if (isDataImageUrl(msg.avatar_url)) out.avatar_url = url;
+      if (isDataImageUrl(msg.avatarUrl)) out.avatarUrl = url;
+    }
+  }
+  if (isDataImageUrl(msg.media_url) || isDataImageUrl(msg.mediaUrl)) {
+    const rawMedia = isDataImageUrl(msg.media_url) ? msg.media_url : msg.mediaUrl;
+    if (mid) {
+      const mUrl = toLightMediaUrl(rawMedia, `/api/media/msg/${encodeURIComponent(mid)}/media`, `msg:${mid}:media`);
+      if (!out) out = { ...msg };
+      if (isDataImageUrl(msg.media_url)) out.media_url = mUrl;
+      if (isDataImageUrl(msg.mediaUrl)) out.mediaUrl = mUrl;
+    }
+  }
+  if (isDataImageUrl(msg.avatar_frame) || isDataImageUrl(msg.avatarFrame)) {
+    const rawFr = isDataImageUrl(msg.avatar_frame) ? msg.avatar_frame : msg.avatarFrame;
+    const frRoute = userBase
+      ? `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/frame`
+      : (mid ? `/api/media/msg/${encodeURIComponent(mid)}/frame` : null);
+    if (frRoute) {
+      const frKey = userBase ? `${userBase.type}:${userBase.id}:frame` : `msg:${mid}:frame`;
+      const fUrl = toLightMediaUrl(rawFr, frRoute, frKey);
+      if (mid) cacheInlineDataImage(`msg:${mid}:frame`, rawFr, getShortMediaVersion(rawFr, frKey));
+      if (!out) out = { ...msg };
+      if (isDataImageUrl(msg.avatar_frame)) out.avatar_frame = fUrl;
+      if (isDataImageUrl(msg.avatarFrame)) out.avatarFrame = fUrl;
+    }
+  }
+  return out || msg;
+}
+
+function rawAvMatchesUser(userBase, rawAv) {
+  if (!userBase) return false;
+  if (userBase.type === 'user') {
+    const row = /^\d+$/.test(userBase.id) ? db.findUserById(Number(userBase.id)) : null;
+    if (!row) return false;
+    return String(row.avatar_url || '').trim() === String(rawAv || '').trim();
+  }
+  if (userBase.type === 'guest') {
+    const g = db.findGuestByKey(userBase.id);
+    return Boolean(g && String(g.avatar_url || '').trim() === String(rawAv || '').trim());
+  }
+  return false;
+}
+
+function toLightPrivateMessageCopy(pm) {
+  if (!pm || typeof pm !== 'object') return pm;
+  const pid = String(pm.doc_id || pm.id || '').trim();
+  let out = null;
+  if (isDataImageUrl(pm.from_avatar) || isDataImageUrl(pm.avatar_url)) {
+    const userBase = resolveUserMediaRouteBase({ key: pm.from_key });
+    const rawAv = isDataImageUrl(pm.from_avatar) ? pm.from_avatar : pm.avatar_url;
+    const route = userBase
+      ? `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`
+      : (pid ? `/api/media/msg/${encodeURIComponent(pid)}/avatar` : null);
+    if (route) {
+      const avUrl = toLightMediaUrl(rawAv, route, userBase ? `${userBase.type}:${userBase.id}:avatar` : `msg:${pid}:avatar`);
+      if (!out) out = { ...pm };
+      if (isDataImageUrl(pm.from_avatar)) out.from_avatar = avUrl;
+      if (isDataImageUrl(pm.avatar_url)) out.avatar_url = avUrl;
+    }
+  }
+  if (isDataImageUrl(pm.media_url) && pid) {
+    if (!out) out = { ...pm };
+    out.media_url = toLightMediaUrl(pm.media_url, `/api/media/msg/${encodeURIComponent(pid)}/media`, `msg:${pid}:media`);
+  }
+  return out || pm;
+}
+
+function toLightSettingsCopy(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  let out = null;
+  if (isDataImageUrl(settings.site_logo)) {
+    if (!out) out = { ...settings };
+    out.site_logo = toLightMediaUrl(settings.site_logo, '/api/media/settings/site_logo', 'settings:site_logo');
+  }
+  if (isDataImageUrl(settings.welcome_bot_avatar)) {
+    if (!out) out = { ...settings };
+    out.welcome_bot_avatar = toLightMediaUrl(settings.welcome_bot_avatar, '/api/media/settings/welcome_bot_avatar', 'settings:welcome_bot_avatar');
+  }
+  return out || settings;
+}
+
+function toLightRanksList(list) {
+  return Array.isArray(list) ? list.map(toLightRankCopy) : [];
+}
+
+function toLightFramesList(list) {
+  return Array.isArray(list) ? list.map(toLightFrameCopy) : [];
+}
+
+function toLightEmojisList(list) {
+  return Array.isArray(list) ? list.map(toLightEmojiCopy) : [];
+}
+
+function toLightGiftsList(list) {
+  return Array.isArray(list) ? list.map(toLightGiftCopy) : [];
+}
+
+function toLightMessagesList(list) {
+  return Array.isArray(list) ? list.map(toLightMessageCopy) : [];
+}
+
+function lookupRawMediaFromRam(type, id, field) {
+  if (type === 'settings') {
+    const s = db.getSiteSettings();
+    if (field === 'site_logo') return s?.site_logo || '';
+    if (field === 'welcome_bot_avatar') return s?.welcome_bot_avatar || '';
+    return '';
+  }
+  if (type === 'user') {
+    const live = onlinePresenceMap.get(`user:${id}`) || onlinePresenceMap.get(id);
+    const row = /^\d+$/.test(id) ? db.findUserById(Number(id)) : null;
+    if (field === 'avatar') return row?.avatar_url || live?.avatarUrl || '';
+    if (field === 'cover') return row?.cover_url || live?.coverUrl || '';
+    if (field === 'frame') return row?.avatar_frame || live?.avatarFrame || '';
+    return '';
+  }
+  if (type === 'guest') {
+    const live = onlinePresenceMap.get(id);
+    const g = db.findGuestByKey(id);
+    if (field === 'avatar') return g?.avatar_url || live?.avatarUrl || '';
+    if (field === 'cover') return g?.cover_url || live?.coverUrl || '';
+    if (field === 'frame') return g?.avatar_frame || live?.avatarFrame || '';
+    return '';
+  }
+  if (type === 'virtual') {
+    const vms = getActiveVirtualMembersForRooms();
+    const vm = vms.find((v) => String(v.virtualId || '') === id || String(v.key || '') === id);
+    if (!vm) return '';
+    if (field === 'avatar') return vm.avatarUrl || '';
+    if (field === 'cover') return vm.coverUrl || '';
+    if (field === 'frame') return vm.avatarFrame || '';
+    return '';
+  }
+  if (type === 'room') {
+    const rm = db.getRoomById(id);
+    if (!rm) return '';
+    if (field === 'icon') {
+      if (isDataImageUrl(rm.image_url)) return rm.image_url;
+      if (isDataImageUrl(rm.iconUrl)) return rm.iconUrl;
+      if (isDataImageUrl(rm.icon)) return rm.icon;
+      return rm.image_url || rm.iconUrl || '';
+    }
+    if (field === 'background') {
+      if (isDataImageUrl(rm.wallpaper_url)) return rm.wallpaper_url;
+      if (isDataImageUrl(rm.bg_image_url)) return rm.bg_image_url;
+      if (isDataImageUrl(rm.background)) return rm.background;
+      if (isDataImageUrl(rm.bg_custom)) return rm.bg_custom;
+      return rm.wallpaper_url || rm.bg_image_url || rm.background || '';
+    }
+    return '';
+  }
+  if (type === 'rank') {
+    const rk = db.getRankByKey(id);
+    if (!rk) return '';
+    if (isDataImageUrl(rk.image_url)) return rk.image_url;
+    if (isDataImageUrl(rk.imageUrl)) return rk.imageUrl;
+    if (isDataImageUrl(rk.icon)) return rk.icon;
+    return rk.image_url || rk.imageUrl || '';
+  }
+  if (type === 'frame') {
+    const fr = getEffectiveFramesCatalog().find((f) => String(f.id || '') === id);
+    if (!fr) return '';
+    return fr.imageUrl || fr.image_url || '';
+  }
+  if (type === 'emoji') {
+    const em = db.getAllCustomEmojis().find((e) => String(e.id || '') === id || String(e.code || '') === id);
+    if (!em) return '';
+    return em.image_url || em.imageUrl || '';
+  }
+  if (type === 'gift') {
+    const g = db.getGiftsCatalog().find((x) => String(x.id || '') === id || String(x.key || '') === id);
+    if (!g) return '';
+    if (isDataImageUrl(g.image_url)) return g.image_url;
+    if (isDataImageUrl(g.imageUrl)) return g.imageUrl;
+    if (isDataImageUrl(g.icon)) return g.icon;
+    return g.image_url || g.imageUrl || '';
+  }
+  if (type === 'msg') {
+    const rooms = db.getAllRooms();
+    for (const r of rooms) {
+      const msgs = db.getRoomMessages(r.id, 500);
+      const found = msgs.find((m) => String(m.doc_id || '') === id || String(m.id || '') === id);
+      if (found) {
+        if (field === 'media') return found.media_url || found.mediaUrl || '';
+        if (field === 'avatar') return found.avatar_url || found.avatarUrl || '';
+        if (field === 'frame') return found.avatar_frame || found.avatarFrame || '';
+      }
+    }
+    return '';
+  }
+  return '';
+}
+
 function getPublicMicSlots(roomId) {
-  return ensureRoomMicSlots(roomId).map((s) => ({ ...s }));
+  return ensureRoomMicSlots(roomId).map((s) => toLightUserCopy({ ...s }));
 }
 
 function syncRoomMicsToFirestore(roomId) {
@@ -2503,7 +2962,7 @@ function getRoomUsersList(roomId, viewerIsOwner = false) {
       });
     }
   }
-  return [...byKey.values()].sort(
+  return [...byKey.values()].map(toLightUserCopy).sort(
     (a, b) =>
       (b.role === 'site_owner' ? 1 : 0) - (a.role === 'site_owner' ? 1 : 0) ||
       db.getRankSortWeight(b.role) - db.getRankSortWeight(a.role) ||
@@ -2574,7 +3033,7 @@ function buildGlobalOnlineUsers(viewerIsOwner = false) {
       roomName: vu.roomName || ''
     });
   }
-  return [...byKey.values()].sort(
+  return [...byKey.values()].map(toLightUserCopy).sort(
     (a, b) =>
       (b.role === 'site_owner' ? 1 : 0) - (a.role === 'site_owner' ? 1 : 0) ||
       db.getRankSortWeight(b.role) - db.getRankSortWeight(a.role) ||
@@ -2665,6 +3124,7 @@ function buildPersistentMembersList(viewerIsOwner = false) {
 
   return [...registered, ...guests]
     .filter((m) => viewerIsOwner || !m.isStealth)
+    .map(toLightUserCopy)
     .sort(
       (a, b) =>
         (b.online ? 1 : 0) - (a.online ? 1 : 0) ||
@@ -2698,7 +3158,7 @@ function buildRoomsPayload(viewerIsOwner = false) {
     set.add(vu.key);
   }
   return db.getAllRooms().map((r) => {
-    const pub = db.sanitizeRoomForPublic(r);
+    const pub = toLightRoomCopy(db.sanitizeRoomForPublic(r));
     const activeCount = roomKeyMap.get(r.id)?.size || 0;
     return {
       ...pub,
@@ -3135,12 +3595,12 @@ function broadcastTypingUsers(roomId) {
   const users = [];
   for (const e of onlinePresenceMap.values()) {
     if (e.roomId === roomId && !isStealthEntry(e) && e.typingInRoom === roomId && now - (Number(e.typingAt) || 0) < 5000) {
-      users.push({
+      users.push(toLightUserCopy({
         key: e.key,
         name: e.name,
         avatarUrl: e.avatarUrl || '',
         role: e.role || 'member'
-      });
+      }));
     }
   }
   io.to(roomId).emit('typing_users', { roomId, users });
@@ -3824,11 +4284,11 @@ app.post('/api/logout', async (req, res) => {
 // PUBLIC CONFIG, RANKS, EMOJIS, NEWS, GIFTS
 // ==========================================
 app.get('/api/ranks', (_req, res) => {
-  res.json({ ranks: db.getAllRanks() });
+  res.json({ ranks: toLightRanksList(db.getAllRanks()) });
 });
 
 app.get('/api/emojis', (_req, res) => {
-  res.json({ emojis: db.getAllCustomEmojis() });
+  res.json({ emojis: toLightEmojisList(db.getAllCustomEmojis()) });
 });
 
 app.get('/api/settings/public', (req, res) => {
@@ -3855,7 +4315,7 @@ app.get('/api/settings/public', (req, res) => {
   setNoCacheHeaders(res);
   res.json({
     buildVersion: BUILD_ASSET_VERSION,
-    settings: db.getPublicSiteSettings(),
+    settings: toLightSettingsCopy(db.getPublicSiteSettings()),
     firebaseWebConfig,
     deviceBan: deviceBan
       ? {
@@ -3915,6 +4375,128 @@ app.get('/api/profile-media/:id', async (req, res) => {
   }
   res.setHeader('Content-Length', String(buf.length));
   return res.send(buf);
+});
+
+async function serveLightMediaRequest(req, res, type, rawId, field) {
+  const cleanType = String(type || '').trim().toLowerCase();
+  const cleanField = String(field || '').trim().toLowerCase();
+  const cleanId = String(rawId || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').replace(/\.{2,}/g, '');
+  const sendFallback = () => {
+    res.setHeader('Content-Type', 'image/gif');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Media-Fallback', '1');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Content-Length', String(TRANSPARENT_1X1_GIF.length));
+    return res.status(200).send(TRANSPARENT_1X1_GIF);
+  };
+  const sendBuffer = (entry) => {
+    const etag = `"${entry.version}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('ETag', etag);
+      return res.status(304).end();
+    }
+    res.setHeader('Content-Type', entry.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('ETag', etag);
+    res.setHeader('Content-Length', String(entry.buffer.length));
+    return res.status(200).send(entry.buffer);
+  };
+
+  if (!ALLOWED_MEDIA_TYPES.has(cleanType) || !ALLOWED_MEDIA_FIELDS.has(cleanField)) {
+    return sendFallback();
+  }
+  if (cleanType !== 'settings' && !cleanId) {
+    return sendFallback();
+  }
+
+  const cacheKey = cleanType === 'settings' ? `settings:${cleanField}` : `${cleanType}:${cleanId}:${cleanField}`;
+
+  // 1) Fast path: live RAM lookup first so updates reflect immediately with zero DB reads
+  let rawValue = lookupRawMediaFromRam(cleanType, cleanId, cleanField);
+  if (isDataImageUrl(rawValue)) {
+    const ver = getShortMediaVersion(rawValue, cacheKey);
+    const cached = lightMediaBufferCache.get(cacheKey);
+    if (cached && !cached.notFound && cached.version === ver) {
+      return sendBuffer(cached);
+    }
+    const decodedEntry = cacheInlineDataImage(cacheKey, rawValue, ver);
+    if (decodedEntry) return sendBuffer(decodedEntry);
+    return sendFallback();
+  }
+  if (rawValue && (rawValue.startsWith('/') || /^https?:\/\//i.test(rawValue))) {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.redirect(302, rawValue);
+  }
+
+  // 2) Cached fallback (including negative cache so missing lookups are never repeated)
+  const cachedEntry = lightMediaBufferCache.get(cacheKey);
+  if (cachedEntry) {
+    if (cachedEntry.notFound) {
+      if (Date.now() - cachedEntry.ts < LIGHT_MEDIA_NEGATIVE_TTL_MS) {
+        return sendFallback();
+      }
+      lightMediaBufferCache.delete(cacheKey);
+    } else {
+      return sendBuffer(cachedEntry);
+    }
+  }
+
+  // 3) Database fallback when RAM doesn't have the item yet (e.g. right after server restart)
+  try {
+    if (cleanType === 'user' && /^\d+$/.test(cleanId)) {
+      const loaded = await db.ensureUserLoadedById(Number(cleanId));
+      if (loaded) {
+        rawValue = cleanField === 'avatar'
+          ? (loaded.avatar_url || '')
+          : cleanField === 'cover'
+            ? (loaded.cover_url || '')
+            : (loaded.avatar_frame || '');
+        if (isDataImageUrl(rawValue)) {
+          const ver = getShortMediaVersion(rawValue, cacheKey);
+          const decodedEntry = cacheInlineDataImage(cacheKey, rawValue, ver);
+          if (decodedEntry) return sendBuffer(decodedEntry);
+        } else if (rawValue && (rawValue.startsWith('/') || /^https?:\/\//i.test(rawValue))) {
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          return res.redirect(302, rawValue);
+        }
+      }
+    } else if (cleanId && typeof db.getProfileMedia === 'function' && (cleanId.startsWith('avatar_') || cleanId.startsWith('cover_') || cleanId.startsWith('frame_') || cleanId.startsWith('wallpaper_') || cleanId.startsWith('room_') || cleanId.startsWith('logo_') || cleanId.startsWith('emoji_'))) {
+      const media = await db.getProfileMedia(cleanId);
+      if (media && media.dataBase64) {
+        let rawB64 = String(media.dataBase64 || '').trim();
+        const commaIdx = rawB64.toLowerCase().startsWith('data:') ? rawB64.indexOf(',') : -1;
+        if (commaIdx >= 0) rawB64 = rawB64.slice(commaIdx + 1);
+        const buf = Buffer.from(rawB64.replace(/\s+/g, ''), 'base64');
+        if (buf.length > 0) {
+          const entry = {
+            mimeType: media.mimeType || 'image/jpeg',
+            buffer: buf,
+            version: getShortMediaVersion(rawB64, cacheKey),
+            ts: Date.now()
+          };
+          setLightMediaBufferCache(cacheKey, entry);
+          return sendBuffer(entry);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[api/media fallback] error:', err?.message || err);
+  }
+
+  // Cache negative result so repeated requests never re-query Firestore
+  setLightMediaBufferCache(cacheKey, { notFound: true, ts: Date.now() });
+  return sendFallback();
+}
+
+app.get('/api/media/settings/:field', (req, res) => {
+  return serveLightMediaRequest(req, res, 'settings', 'settings', req.params.field);
+});
+
+app.get('/api/media/:type/:id/:field', (req, res) => {
+  return serveLightMediaRequest(req, res, req.params.type, req.params.id, req.params.field);
 });
 
 async function saveMediaFastToRamAndFirebase(mediaId, record, maxWaitMs = 700) {
@@ -4869,7 +5451,7 @@ app.post('/api/upload/sound', requireOwner, (req, res, next) => {
   }
 
   db.updateSiteSettings({ sound_effects: { ...curEffects, [soundKey]: finalUrl } });
-  const pubSettings = db.getPublicSiteSettings();
+  const pubSettings = toLightSettingsCopy(db.getPublicSiteSettings());
   if (io) io.emit('settings', pubSettings);
   db.addAdminLog({
     actorKey: req.authUser.key,
@@ -5004,7 +5586,7 @@ app.post('/api/upload/site-logo', requirePanelAccess, runSingleUploadSafe(upload
       rebuildCachedIconVersionOutputs(updatedSettings?.iconUpdatedAt || nextIconVer);
     }
     flushWritesNonBlocking(450);
-    if (io) io.emit('settings', db.getPublicSiteSettings());
+    if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
     return res.json({ success: true, ok: true, url: finalUrl, savedInFirebase, persistedInBackground, iconVersion: updatedSettings?.iconUpdatedAt || nextIconVer });
   } catch (err) {
     if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
@@ -5616,7 +6198,7 @@ app.get('/api/shop/items', (_req, res) => {
   const s = db.getSiteSettings();
   res.json({
     storeEnabled: Number(s.feat_store) !== 0,
-    frames: getEffectiveFramesCatalog(),
+    frames: toLightFramesList(getEffectiveFramesCatalog()),
     ranks: getPurchasableRanksCatalog(),
     nameplates: SHOP_NAMEPLATES,
     shines: NAME_SHINES,
@@ -5626,7 +6208,7 @@ app.get('/api/shop/items', (_req, res) => {
     rankBadgeStyles: RANK_BADGE_STYLES,
     musicPresets: PROFILE_MUSIC_PRESETS,
     radioStations: getActiveRadioStations(),
-    gifts: db.getGiftsCatalog()
+    gifts: toLightGiftsList(db.getGiftsCatalog())
   });
 });
 
@@ -6281,7 +6863,7 @@ app.get('/api/rooms/:id/messages', requireAuth, async (req, res) => {
     const slice = olderMatches.slice(-batchLimit);
     return res.json({
       roomId,
-      messages: slice,
+      messages: toLightMessagesList(slice),
       hasMore: olderMatches.length > slice.length
     });
   }
@@ -6295,7 +6877,7 @@ app.get('/api/rooms/:id/messages', requireAuth, async (req, res) => {
     : db.getRoomMessages(roomId, limit, req.authUser.key);
   return res.json({
     roomId,
-    messages,
+    messages: toLightMessagesList(messages),
     hasMore: isSupremeViewer && afterMs === 0
       ? db.getRoomMessages(roomId, Math.min(OWNER_MAX_MESSAGE_HISTORY, limit + 1), req.authUser.key).length > limit
       : false
@@ -6682,7 +7264,7 @@ app.put('/api/admin/gifts', requireOwner, async (req, res) => {
     action: 'تحديث قائمة الهدايا',
     details: `${giftsList.length} هدية`
   });
-  if (io) io.emit('gifts_catalog', giftsList);
+  if (io) io.emit('gifts_catalog', toLightGiftsList(giftsList));
   await db.flushWrites();
   return res.json({ ok: true, gifts: giftsList });
 });
@@ -6875,7 +7457,7 @@ app.put('/api/admin/settings', requireOwner, async (req, res) => {
     rebuildCachedIconVersionOutputs(updatedSettings?.iconUpdatedAt || Date.now());
   }
   reconcileQuizBotWithSettings(updatedSettings);
-  const pubSettings = db.getPublicSiteSettings();
+  const pubSettings = toLightSettingsCopy(db.getPublicSiteSettings());
   if (io) io.emit('settings', pubSettings);
   broadcastRoomsList();
   flushWritesNonBlocking(450);
@@ -6889,7 +7471,7 @@ app.post('/api/admin/ranks', requireOwner, async (req, res) => {
   }
   const result = db.createRank(req.body || {});
   if (result.error) return res.status(400).json({ error: result.error });
-  if (io) io.emit('ranks', db.getAllRanks());
+  if (io) io.emit('ranks', toLightRanksList(db.getAllRanks()));
   emitAdminSyncEvent('rank_created', { rankKey: result.rank?.key });
   flushWritesNonBlocking(450);
   return res.json({ rank: result.rank });
@@ -6907,7 +7489,7 @@ app.put('/api/admin/ranks/:key', requireOwner, async (req, res) => {
       syncUserPresence(entry.userId);
     }
   }
-  if (io) io.emit('ranks', db.getAllRanks());
+  if (io) io.emit('ranks', toLightRanksList(db.getAllRanks()));
   emitAdminSyncEvent('rank_updated', { rankKey: req.params.key });
   flushWritesNonBlocking(450);
   return res.json({ rank: result.rank });
@@ -6919,7 +7501,7 @@ app.delete('/api/admin/ranks/:key', requireOwner, async (req, res) => {
   for (const uid of result.affectedUserIds || []) {
     syncUserPresence(uid);
   }
-  if (io) io.emit('ranks', db.getAllRanks());
+  if (io) io.emit('ranks', toLightRanksList(db.getAllRanks()));
   emitAdminSyncEvent('rank_deleted', { rankKey: req.params.key });
   flushWritesNonBlocking(450);
   return res.json({ ok: true });
@@ -6946,10 +7528,10 @@ app.post('/api/admin/emojis', requireOwner, async (req, res) => {
     const existingList = Array.isArray(nextLayout[targetSec]) ? nextLayout[targetSec].filter((x) => x !== tok) : [];
     nextLayout[targetSec] = [tok, ...existingList];
     db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
-    if (io) io.emit('settings', db.getPublicSiteSettings());
+    if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
   }
   flushWritesNonBlocking(450);
-  if (io) io.emit('emojis', db.getAllCustomEmojis());
+  if (io) io.emit('emojis', toLightEmojisList(db.getAllCustomEmojis()));
   return res.json({ emoji: result.emoji });
 });
 
@@ -6961,8 +7543,8 @@ app.put('/api/admin/emojis/layout', requireOwner, async (req, res) => {
   if (layout !== undefined) {
     db.updateSiteSettings({ emoji_catalog_layout: layout });
   }
-  const allEmojis = db.getAllCustomEmojis();
-  const pubSettings = db.getPublicSiteSettings();
+  const allEmojis = toLightEmojisList(db.getAllCustomEmojis());
+  const pubSettings = toLightSettingsCopy(db.getPublicSiteSettings());
   flushWritesNonBlocking(450);
   if (io) {
     io.emit('emojis', allEmojis);
@@ -6975,7 +7557,7 @@ app.put('/api/admin/emojis/:id', requireOwner, async (req, res) => {
   const result = db.updateCustomEmoji(req.params.id, req.body || {});
   if (result.error) return res.status(404).json({ error: result.error });
   flushWritesNonBlocking(450);
-  const allEmojis = db.getAllCustomEmojis();
+  const allEmojis = toLightEmojisList(db.getAllCustomEmojis());
   if (io) io.emit('emojis', allEmojis);
   return res.json({ ok: true, emoji: result.emoji, emojis: allEmojis });
 });
@@ -6993,10 +7575,10 @@ app.delete('/api/admin/emojis/:id', requireOwner, async (req, res) => {
         : [];
     }
     db.updateSiteSettings({ emoji_catalog_layout: nextLayout });
-    if (io) io.emit('settings', db.getPublicSiteSettings());
+    if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
   }
   flushWritesNonBlocking(450);
-  if (io) io.emit('emojis', db.getAllCustomEmojis());
+  if (io) io.emit('emojis', toLightEmojisList(db.getAllCustomEmojis()));
   return res.json({ ok: true });
 });
 
@@ -7016,7 +7598,7 @@ app.post('/api/admin/store/frames', requireOwner, async (req, res) => {
     createdBy: req.authUser.name
   });
   if (result.error) return res.status(400).json({ error: result.error });
-  const catalog = getEffectiveFramesCatalog();
+  const catalog = toLightFramesList(getEffectiveFramesCatalog());
   if (io) io.emit('frames_catalog', catalog);
   flushWritesNonBlocking(450);
   return res.json({ frame: result.frame, framesCatalog: catalog });
@@ -7027,7 +7609,7 @@ app.delete('/api/admin/store/frames/:id', requireOwner, async (req, res) => {
   for (const uid of resDel.affectedUserIds || []) {
     syncUserPresence(uid);
   }
-  const catalog = getEffectiveFramesCatalog();
+  const catalog = toLightFramesList(getEffectiveFramesCatalog());
   if (io) io.emit('frames_catalog', catalog);
   flushWritesNonBlocking(450);
   return res.json({ ok: true, framesCatalog: catalog });
@@ -7167,7 +7749,7 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     delete patch.password;
   }
   const updated = db.updateRoom(rm.id, patch);
-  const pubRoom = db.sanitizeRoomForPublic(updated);
+  const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
   if (io && pubRoom) io.to(rm.id).emit('room_updated', pubRoom);
   broadcastRoomsList();
   db.addAdminLog({
@@ -7218,7 +7800,7 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
     welcomeMessage,
     micsEnabled
   });
-  const pubRoom = db.sanitizeRoomForPublic(updated);
+  const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
   if (io && pubRoom) io.to(rm.id).emit('room_updated', pubRoom);
   broadcastRoomsList();
   db.addAdminLog({
@@ -8055,7 +8637,7 @@ function emitQuizBotState(roomId) {
       quiz_style: palette.key
     });
     if (io && updatedRoom) {
-      io.to(roomId).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+      io.to(roomId).emit('room_updated', toLightRoomCopy(db.sanitizeRoomForPublic(updatedRoom)));
     }
     broadcastRoomsList();
   }
@@ -8521,7 +9103,7 @@ function startQuizBotInRoom(roomId, rewardCoins = null, { exclusive = true, forc
   const defaultReward = Math.max(10, Math.min(5000, Number(rewardCoins ?? settings.quiz_reward_coins) || 100));
   if (!skipSettingsWrite) {
     db.updateSiteSettings({ quiz_bot_enabled: 1, quiz_bot_room_id: roomId });
-    if (io) io.emit('settings', db.getPublicSiteSettings());
+    if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
   }
 
   if (prev && prev.active && !forceRestart && (prev.currentQ || prev.endTimer || prev.nextTimer) && !prev.pausedEmpty && getRoomHumanCount(roomId) > 0) {
@@ -8558,7 +9140,7 @@ function stopQuizBotInRoom(roomId, silent = false, { skipGlobalToggle = false } 
     const curTargetRoom = String(db.getSiteSettings().quiz_bot_room_id || 'competitions');
     if (roomQuizBots.size === 0 || curTargetRoom === roomId) {
       db.updateSiteSettings({ quiz_bot_enabled: 0 });
-      if (io) io.emit('settings', db.getPublicSiteSettings());
+      if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
       stopQuizBotWatchdog();
     }
   } else if (roomQuizBots.size === 0 && Number(db.getSiteSettings()?.quiz_bot_enabled) === 0) {
@@ -8587,7 +9169,7 @@ function reconcileQuizBotWithSettings(settings = db.getSiteSettings(), { forceSt
       for (const rm of allRooms) {
         if (rm && rm.quiz_bot_active) {
           const updatedRoom = db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
-          if (io && updatedRoom) io.to(rm.id).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+          if (io && updatedRoom) io.to(rm.id).emit('room_updated', toLightRoomCopy(db.sanitizeRoomForPublic(updatedRoom)));
         }
       }
       return;
@@ -8601,7 +9183,7 @@ function reconcileQuizBotWithSettings(settings = db.getSiteSettings(), { forceSt
     for (const rm of allRooms) {
       if (rm && rm.id !== targetRid && rm.quiz_bot_active) {
         const updatedRoom = db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
-        if (io && updatedRoom) io.to(rm.id).emit('room_updated', db.sanitizeRoomForPublic(updatedRoom));
+        if (io && updatedRoom) io.to(rm.id).emit('room_updated', toLightRoomCopy(db.sanitizeRoomForPublic(updatedRoom)));
       }
     }
 
@@ -10531,7 +11113,7 @@ app.put('/api/owner/ads', requireAdsAccess, async (req, res) => {
       : [];
   db.updateSiteSettings({ ad_units: incoming });
   const pub = db.getPublicSiteSettings();
-  if (io) io.emit('settings', pub);
+  if (io) io.emit('settings', toLightSettingsCopy(pub));
   db.addAdminLog({
     actorKey: req.authUser.key,
     actorName: req.authUser.name,
@@ -10615,7 +11197,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     }
     if (Object.keys(patch).length > 0) {
       db.updateSiteSettings(patch);
-      if (io) io.emit('settings', db.getPublicSiteSettings());
+      if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
     }
 
     if (!enabled) {
@@ -10628,7 +11210,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
         }
       }
       db.updateSiteSettings({ quiz_bot_enabled: 0 });
-      if (io) io.emit('settings', db.getPublicSiteSettings());
+      if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
       db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إيقاف بوت المسابقات', targetKey: targetRoomId });
       await db.flushWrites();
       return {
@@ -10677,7 +11259,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     }
 
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     const durLabel = formatQuizDurationLabel(updated.quiz_interval_sec, updated.quiz_interval_unit);
     db.addAdminLog({
       actorKey: actor.key,
@@ -10802,14 +11384,14 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     }
 
     const fullUpdated = db.updateSiteSettings(patch);
-    const pubSettings = db.getPublicSiteSettings();
+    const pubSettings = toLightSettingsCopy(db.getPublicSiteSettings());
     if (io) io.emit('settings', pubSettings);
     startVirtualMembersLoop();
     broadcastRoomsList();
     if (io && fullUpdated.welcome_bot_mode === 'virtual_members') {
       for (const rm of db.getAllRooms()) {
         if (rm?.id) {
-          io.to(rm.id).emit('room_users', getRoomOnlineUsers(rm.id));
+          broadcastRoomUsers(rm.id);
         }
       }
     }
@@ -10998,7 +11580,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   if (action === 'freeze_room') {
     const updated = db.setRoomFrozen(roomId, Boolean(enabled));
     if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-    const pubRoom = db.sanitizeRoomForPublic(updated);
+    const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
     if (io && pubRoom) io.to(roomId).emit('room_updated', pubRoom);
     broadcastRoomsList();
     emitRoomNoticeMessage(
@@ -11040,7 +11622,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   if (action === 'pin_message') {
     const updated = db.setRoomPinnedMessage(roomId, message || '', actor.name);
     if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-    const pubRoom = db.sanitizeRoomForPublic(updated);
+    const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
     if (io && pubRoom) io.to(roomId).emit('room_updated', pubRoom);
     broadcastRoomsList();
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: message ? 'تثبيت رسالة ملكية' : 'إزالة الرسالة المثبتة', targetKey: roomId, details: String(message || '').slice(0, 80) });
@@ -11092,7 +11674,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const vol = Math.max(0, Math.min(10, Math.round(Number(req.body?.sound_default_volume ?? 8))));
     db.updateSiteSettings({ sound_default_volume: vol });
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11117,7 +11699,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     }
     db.updateSiteSettings({ sound_effects: { ...curEffects, [soundKey]: '' } });
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11155,7 +11737,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     db.updateSiteSettings({ last_global_broadcast: broadcastObj });
     const pubSettings = db.getPublicSiteSettings();
     if (io) {
-      io.emit('settings', pubSettings);
+      io.emit('settings', toLightSettingsCopy(pubSettings));
       io.emit('global_broadcast', broadcastObj);
     }
     for (const r of db.getAllRooms()) {
@@ -11265,7 +11847,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   if (action === 'update_protections') {
     db.updateSiteSettings(protections || {});
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     broadcastRoomsList();
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تحديث إعدادات الحماية والمميزات' });
     await db.flushWrites();
@@ -11301,10 +11883,10 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
         }
       }
     }
-    const ranksNow = db.getAllRanks();
-    const framesCat = getEffectiveFramesCatalog();
+    const ranksNow = toLightRanksList(db.getAllRanks());
+    const framesCat = toLightFramesList(getEffectiveFramesCatalog());
     if (io) {
-      io.emit('settings', pubSettings);
+      io.emit('settings', toLightSettingsCopy(pubSettings));
       io.emit('ranks', ranksNow);
       io.emit('frames_catalog', framesCat);
     }
@@ -11318,7 +11900,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const { sections } = req.body || {};
     const updated = db.updateSiteSettings({ custom_drawer_sections: Array.isArray(sections) ? sections : [] });
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11351,7 +11933,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     }
     const updated = db.updateSiteSettings(patch);
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11369,7 +11951,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const list = Array.isArray(req.body?.stations) ? req.body.stations : [];
     db.updateSiteSettings({ radio_stations: list });
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11395,7 +11977,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     const val = req.body?.enabled ? 1 : 0;
     db.updateSiteSettings({ [field]: val });
     const pubSettings = db.getPublicSiteSettings();
-    if (io) io.emit('settings', pubSettings);
+    if (io) io.emit('settings', toLightSettingsCopy(pubSettings));
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
@@ -11711,7 +12293,7 @@ function clearRoomYoutubeIfStartedBy(roomId, userKey) {
     startedByName: ''
   });
   if (updated) {
-    const pub = db.sanitizeRoomForPublic(updated);
+    const pub = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
     if (io && pub) io.to(roomId).emit('room_updated', pub);
     broadcastRoomsList();
     return true;
@@ -11797,7 +12379,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
 
   ensureCompetitionsQuizBotRunning(targetRoomId);
   const qBot = roomQuizBots.get(targetRoomId);
-  const pubRoom = db.sanitizeRoomForPublic(room);
+  const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(room));
   const isManager = db.isRoomManager(targetRoomId, entry.userId, entry.role);
   const canStyleRoom = db.hasRoomOwnerPermission(targetRoomId, entry.userId, entry.role, 'style_bg');
   const activeMuteRow = db.getActiveMute(entry.key, targetRoomId);
@@ -11830,8 +12412,10 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
       : `انضم إلى الغرفه مؤسس ومالك الشات ${entry.name} • أهلاً بك`;
 
     if (isOwnerJoin) {
-      royalEntrance = {
+      royalEntrance = toLightUserCopy({
         roomId: targetRoomId,
+        key: entry.key,
+        userId: entry.userId,
         name: entry.name,
         email: entry.email || '',
         role: entry.role,
@@ -11840,7 +12424,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
         joinMessage: ownerJoinText,
         fireGlow: true,
         ts: Date.now()
-      };
+      });
       if (io) {
         io.to(targetRoomId).emit('royal_entrance', royalEntrance);
       }
@@ -11874,7 +12458,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
     ? db.getRoomMessages(targetRoomId, msgLimit + 1, entry.key)
     : db.getRoomMessages(targetRoomId, msgLimit, entry.key);
   const hasMoreMessages = isSupremeViewer && fetchedMsgs.length > msgLimit;
-  const messages = hasMoreMessages ? fetchedMsgs.slice(-msgLimit) : fetchedMsgs;
+  const messages = toLightMessagesList(hasMoreMessages ? fetchedMsgs.slice(-msgLimit) : fetchedMsgs);
 
   return {
     room: pubRoom,
@@ -12038,10 +12622,10 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
   const viewerIsOwner = isViewerSupremeOwner(entry);
   const currentRoomId = joined.room?.id || initialRoomId;
   return res.json({
-    user: freshUser,
-    settings: db.getPublicSiteSettings(),
-    ranks: db.getAllRanks(),
-    emojis: db.getAllCustomEmojis(),
+    user: toLightUserCopy(freshUser),
+    settings: toLightSettingsCopy(db.getPublicSiteSettings()),
+    ranks: toLightRanksList(db.getAllRanks()),
+    emojis: toLightEmojisList(db.getAllCustomEmojis()),
     rooms: buildRoomsPayload(viewerIsOwner),
     onlineUsers: buildGlobalOnlineUsers(viewerIsOwner),
     persistentMembers: buildPersistentMembersList(viewerIsOwner),
@@ -12050,8 +12634,8 @@ app.get('/api/chat/bootstrap', requireAuth, async (req, res) => {
     roomUsersSeq: getRoomUsersSeq(currentRoomId),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     news: db.getAllNews(),
-    giftsCatalog: db.getGiftsCatalog(),
-    framesCatalog: getEffectiveFramesCatalog(),
+    giftsCatalog: toLightGiftsList(db.getGiftsCatalog()),
+    framesCatalog: toLightFramesList(getEffectiveFramesCatalog()),
     activeMute: activeMute ? buildSanitizedMutePayload(activeMute, currentRoomId) : null,
     roomState: joined
   });
@@ -12111,9 +12695,9 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     roomUsers: needRoomUsers ? getRoomUsersList(roomId, viewerIsOwner) : undefined,
     roomKingKey: needRoomUsers ? computeRoomKingKey(roomId) : undefined,
     mics: getPublicMicSlots(roomId),
-    messages: req.body?.includeMessages ? db.getRoomMessages(roomId, getMessageHistoryLimitForEntry(entry), entry.key) : undefined,
+    messages: req.body?.includeMessages ? toLightMessagesList(db.getRoomMessages(roomId, getMessageHistoryLimitForEntry(entry), entry.key)) : undefined,
     deletedMsgIds,
-    updatedMessages,
+    updatedMessages: toLightMessagesList(updatedMessages),
     activeMute: buildSanitizedMutePayload(activeMute, roomId),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
     quizBot: {
@@ -13019,7 +13603,7 @@ app.post('/api/chat/youtube', requireAuth, async (req, res) => {
     startedByName: entry.name
   });
   if (!updated) return res.status(500).json({ error: 'تعذر تحديث يوتيوب.' });
-  const pub = db.sanitizeRoomForPublic(updated);
+  const pub = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
   if (io && pub) io.to(targetRoomId).emit('room_updated', pub);
   broadcastRoomsList();
   await db.flushWrites();
@@ -13878,7 +14462,7 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
   }
   const updated = db.updateRoom(rid, patch);
   if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
-  const pubRoom = db.sanitizeRoomForPublic(updated);
+  const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
   if (io && pubRoom) io.to(rid).emit('room_updated', pubRoom);
   broadcastRoomsList();
   db.addAdminLog({
@@ -14314,16 +14898,17 @@ function runDbInitAttempt() {
     .init({
       onMessageAdded(msg) {
         if (!io || !msg || !msg.room_id) return;
+        const lightMsg = toLightMessageCopy(msg);
         if (msg.is_ghost_only) {
-          emitToUserKey(msg.sender_key, 'new_message', msg);
+          emitToUserKey(msg.sender_key, 'new_message', lightMsg);
         } else {
-          io.to(msg.room_id).emit('new_message', msg);
+          io.to(msg.room_id).emit('new_message', lightMsg);
         }
         scheduleQuietRoomPruneCheck(msg.room_id);
       },
       onMessageUpdated(msg) {
         if (!io || !msg || !msg.room_id) return;
-        io.to(msg.room_id).emit('message_updated', msg);
+        io.to(msg.room_id).emit('message_updated', toLightMessageCopy(msg));
       },
       onMessageDeleted(msgId, roomId) {
         if (!io || !roomId) return;
@@ -14341,8 +14926,9 @@ function runDbInitAttempt() {
       },
       onPrivateMessage(pm) {
         if (!io || !pm) return;
-        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', pm);
-        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', pm);
+        const lightPm = toLightPrivateMessageCopy(pm);
+        if (pm.from_key) emitToUserKey(pm.from_key, 'private_message', lightPm);
+        if (pm.to_key && pm.to_key !== pm.from_key) emitToUserKey(pm.to_key, 'private_message', lightPm);
       },
       onNotification(notif) {
         if (!io || !notif) return;
@@ -14354,22 +14940,22 @@ function runDbInitAttempt() {
       },
       onEmojisChanged(emojis) {
         if (!io) return;
-        io.emit('emojis', emojis || db.getAllCustomEmojis());
+        io.emit('emojis', toLightEmojisList(emojis || db.getAllCustomEmojis()));
       },
       onFramesChanged() {
         if (!io) return;
-        io.emit('frames_catalog', getEffectiveFramesCatalog());
+        io.emit('frames_catalog', toLightFramesList(getEffectiveFramesCatalog()));
       },
       onGiftsChanged(gifts) {
         if (!io) return;
-        io.emit('gifts_catalog', gifts || db.getGiftsCatalog());
+        io.emit('gifts_catalog', toLightGiftsList(gifts || db.getGiftsCatalog()));
       },
       onUsersChanged() {
         scheduleBroadcastPersistentMembers();
       },
       onRanksChanged(ranks) {
         if (!io) return;
-        io.emit('ranks', ranks || db.getAllRanks());
+        io.emit('ranks', toLightRanksList(ranks || db.getAllRanks()));
       },
       onSettingsChanged(settings) {
         const syncedIconVer = Number(settings?.iconUpdatedAt) || 0;
@@ -14379,7 +14965,7 @@ function runDbInitAttempt() {
         }
         reconcileQuizBotWithSettings(settings);
         if (!io) return;
-        io.emit('settings', db.getPublicSiteSettings(settings));
+        io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings(settings)));
       }
     })
     .then(() => {
@@ -14409,9 +14995,9 @@ function runDbInitAttempt() {
       }
 
       if (io) {
-        io.emit('rooms', db.getAllRooms());
-        io.emit('ranks', db.getAllRanks());
-        io.emit('settings', db.getPublicSiteSettings(db.getSiteSettings()));
+        io.emit('rooms', buildRoomsPayload(false));
+        io.emit('ranks', toLightRanksList(db.getAllRanks()));
+        io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings(db.getSiteSettings())));
         scheduleBroadcastPersistentMembers();
       }
     })
@@ -14428,9 +15014,9 @@ function runDbInitAttempt() {
           startScheduledMessagesLoop();
         }
         if (io) {
-          io.emit('rooms', db.getAllRooms());
-          io.emit('ranks', db.getAllRanks());
-          io.emit('settings', db.getPublicSiteSettings(db.getSiteSettings()));
+          io.emit('rooms', buildRoomsPayload(false));
+          io.emit('ranks', toLightRanksList(db.getAllRanks()));
+          io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings(db.getSiteSettings())));
           scheduleBroadcastPersistentMembers();
         }
       }

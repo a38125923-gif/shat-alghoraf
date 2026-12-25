@@ -6219,7 +6219,7 @@
           </div>
           <div class="classic-bc-body">
             <div class="classic-bc-avatar-box">
-              <img id="gbPopupAvatarImg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" />
+              <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" />
               <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback"><i class="fa-solid fa-user-shield"></i></span>
             </div>
             <div class="classic-bc-text-col">
@@ -7799,7 +7799,7 @@
             existingTopImg.dataset.currentSrc = safeIconSrc;
           }
         } else {
-          topIconWrap.innerHTML = `<img src="${escapeHtml(safeIconSrc)}" data-current-src="${escapeHtml(safeIconSrc)}" class="top-room-custom-icon" alt="" decoding="async" />`;
+          topIconWrap.innerHTML = `<img src="${escapeHtml(safeIconSrc)}" data-current-src="${escapeHtml(safeIconSrc)}" class="top-room-custom-icon" alt="" loading="lazy" decoding="async" />`;
         }
       } else {
         topIconWrap.innerHTML = '<i class="fa-solid fa-door-open"></i>';
@@ -12582,6 +12582,8 @@
             if (!cImg) {
               cImg = document.createElement('img');
               cImg.className = 'profile-cover-img';
+              cImg.loading = 'lazy';
+              cImg.decoding = 'async';
               cImg.alt = '';
               coverHero.insertBefore(cImg, coverHero.firstChild);
             }
@@ -15736,7 +15738,7 @@
     body.innerHTML = `
       <div class="download-app-box">
         <div class="download-app-hero">
-          <img src="/api/app-icon.png?v=4" alt="شات العرب الاصيل" style="width:72px;height:72px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(245,158,11,0.32);" />
+          <img src="/api/app-icon.png?v=4" loading="lazy" decoding="async" alt="شات العرب الاصيل" style="width:72px;height:72px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(245,158,11,0.32);" />
           <strong>شات العرب الاصيل</strong>
           <span id="installPwaHintText" class="muted" style="font-size:12px;line-height:1.6;"></span>
         </div>
@@ -16740,7 +16742,7 @@
             </div>
             <div id="rmSettingsIconWrap" class="rm-icon-upload-row hidden">
               <div class="rm-icon-preview-circle">
-                <img id="rmSettingsIconPreviewImg" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="أيقونة الغرفة" class="hidden" />
+                <img id="rmSettingsIconPreviewImg" loading="lazy" decoding="async" src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201%201%22%2F%3E" alt="أيقونة الغرفة" class="hidden" />
                 <i id="rmSettingsIconFallback" class="fa-solid fa-door-open"></i>
               </div>
               <div class="rm-icon-upload-meta">
