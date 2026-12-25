@@ -1612,17 +1612,27 @@ async function fsGetAll(colName, { fromServer = false } = {}) {
   }
 }
 
-async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction = 'desc' } = {}) {
+function getMessageTimestampMs(m) {
+  const rawMs = Number(m?.created_at_ms);
+  if (Number.isFinite(rawMs) && rawMs > 0) return rawMs;
+  return toMs(m?.created_at) || 0;
+}
+
+async function fsGetLimited(colName, { orderField = '', fallbackOrderField = '', maxDocs = 300, direction = 'desc' } = {}) {
   if (isQuotaCooldownActive()) {
     const e = new Error(quotaExhaustedMessage || 'Firestore daily quota exhausted (cooldown active)');
     e.code = 'resource-exhausted';
     throw e;
   }
   const cap = Math.max(1, Math.min(1000, Number(maxDocs) || 300));
+  const orderFields = [];
+  if (orderField) orderFields.push(orderField);
+  if (fallbackOrderField && fallbackOrderField !== orderField) orderFields.push(fallbackOrderField);
+
   if (fsMode === 'admin') {
-    if (orderField) {
+    for (const field of orderFields) {
       try {
-        const snap = await fsAdminDb.collection(colName).orderBy(orderField, direction).limit(cap).get();
+        const snap = await fsAdminDb.collection(colName).orderBy(field, direction).limit(cap).get();
         recordFirestoreReads(Math.max(1, snap.docs.length));
         lastFirestoreSyncAt = nowIso();
         if (!lastInitError) lastFirestoreError = null;
@@ -1633,7 +1643,11 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
           throw err;
         }
         if (isNonRetryableFirestoreError(err)) throw err;
+        console.warn(`[fsGetLimited] ${colName} orderBy(${field}, ${direction}) failed, trying fallback:`, err?.message || err);
       }
+    }
+    if (orderFields.length) {
+      console.warn(`[fsGetLimited] ${colName} falling back to unordered limit(${cap})`);
     }
     try {
       const snap = await fsAdminDb.collection(colName).limit(cap).get();
@@ -1648,9 +1662,9 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
     }
   }
   const colRef = collection(fsClientDb, colName);
-  if (orderField) {
+  for (const field of orderFields) {
     try {
-      const orderedQuery = query(colRef, orderBy(orderField, direction), limit(cap));
+      const orderedQuery = query(colRef, orderBy(field, direction), limit(cap));
       const snap = await getDocsFromServer(orderedQuery);
       recordFirestoreReads(Math.max(1, snap.docs.length));
       lastFirestoreSyncAt = nowIso();
@@ -1662,7 +1676,11 @@ async function fsGetLimited(colName, { orderField = '', maxDocs = 300, direction
         throw err;
       }
       if (isNonRetryableFirestoreError(err)) throw err;
+      console.warn(`[fsGetLimited] ${colName} orderBy(${field}, ${direction}) failed, trying fallback:`, err?.message || err);
     }
+  }
+  if (orderFields.length) {
+    console.warn(`[fsGetLimited] ${colName} falling back to unordered limit(${cap})`);
   }
   try {
     const cappedQuery = query(colRef, limit(cap));
@@ -3603,7 +3621,7 @@ async function init(eventHooks = {}) {
         fsGetAll('settings', { fromServer: true }),
         fsGetAll('rooms', { fromServer: true }),
         fsGetAll('room_staff', { fromServer: true }),
-        fsGetLimited('messages', { orderField: 'created_at_ms', maxDocs: MAX_CACHED_MESSAGES, direction: 'desc' }),
+        fsGetLimited('messages', { orderField: 'created_at_ms', fallbackOrderField: 'created_at', maxDocs: MAX_CACHED_MESSAGES, direction: 'desc' }),
         fsGetAll('custom_emojis', { fromServer: true }),
         fsGetLimited('banned_users', { maxDocs: 300 }),
         fsGetLimited('muted_users', { maxDocs: 200 }),
@@ -3829,12 +3847,23 @@ async function init(eventHooks = {}) {
       }
     }
 
+    const normalizedMessages = [];
     for (const d of messagesDocs) {
       const msg = normalizeMessageDoc(d.id, d.data);
-      store.messagesById.set(String(msg.id), msg);
+      normalizedMessages.push(msg);
       if (typeof msg.id === 'number') {
         store.counters.messages = Math.max(store.counters.messages, msg.id);
       }
+    }
+    normalizedMessages.sort(
+      (a, b) =>
+        (getMessageTimestampMs(a) - getMessageTimestampMs(b)) ||
+        ((Number(a.id) || 0) - (Number(b.id) || 0))
+    );
+    const keepStartIdx = Math.max(0, normalizedMessages.length - MAX_CACHED_MESSAGES);
+    for (let i = keepStartIdx; i < normalizedMessages.length; i += 1) {
+      const msg = normalizedMessages[i];
+      store.messagesById.set(String(msg.id), msg);
     }
 
     for (const d of emojisDocs) {
@@ -7643,8 +7672,8 @@ function addMessage({
   if (store.messagesById.size > MAX_CACHED_MESSAGES + 100) {
     const entries = Array.from(store.messagesById.entries()).sort(
       (a, b) =>
-        (Number(a[1]?.created_at_ms) || 0) - (Number(b[1]?.created_at_ms) || 0) ||
-        (Number(a[1]?.id) || 0) - (Number(b[1]?.id) || 0)
+        (getMessageTimestampMs(a[1]) - getMessageTimestampMs(b[1])) ||
+        ((Number(a[1]?.id) || 0) - (Number(b[1]?.id) || 0))
     );
     const excess = entries.length - MAX_CACHED_MESSAGES;
     for (let i = 0; i < excess; i += 1) {
@@ -7670,8 +7699,8 @@ function getRoomMessages(roomId, limit = 100, viewerKey = '') {
   }
   list.sort(
     (a, b) =>
-      (Number(a.created_at_ms) || 0) - (Number(b.created_at_ms) || 0) ||
-      (Number(a.id) || 0) - (Number(b.id) || 0)
+      (getMessageTimestampMs(a) - getMessageTimestampMs(b)) ||
+      ((Number(a.id) || 0) - (Number(b.id) || 0))
   );
   return list.slice(-safeLimit);
 }
@@ -7683,7 +7712,7 @@ function getRoomMessagesAfter(roomId, afterMs = 0, limit = 100, viewerKey = '') 
   for (const m of store.messagesById.values()) {
     if (
       m.room_id === roomId &&
-      Number(m.created_at_ms || 0) > safeAfter &&
+      getMessageTimestampMs(m) > safeAfter &&
       (!m.is_ghost_only || m.sender_key === viewerKey)
     ) {
       list.push(m);
@@ -7691,8 +7720,8 @@ function getRoomMessagesAfter(roomId, afterMs = 0, limit = 100, viewerKey = '') 
   }
   list.sort(
     (a, b) =>
-      (Number(a.created_at_ms) || 0) - (Number(b.created_at_ms) || 0) ||
-      (Number(a.id) || 0) - (Number(b.id) || 0)
+      (getMessageTimestampMs(a) - getMessageTimestampMs(b)) ||
+      ((Number(a.id) || 0) - (Number(b.id) || 0))
   );
   return list.slice(-safeLimit);
 }

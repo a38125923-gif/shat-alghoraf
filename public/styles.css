@@ -10221,9 +10221,30 @@ textarea:focus {
   .live-mic-tile,
   .mics-dock,
   .qu-hero-card,
-  .qu-header-banner {
+  .qu-header-banner,
+  #customizeModal .hero-circle-glass-btn,
+  .owner-profile-intro-skip-btn {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+
+  /* Stop heavy infinite decorative GPU animations inside chat feed rows on mobile while keeping colors/gradients/fonts intact */
+  .chat-feed .cody-msg-row,
+  .chat-feed .cody-msg-row::before,
+  .chat-feed .cody-msg-row::after,
+  .chat-feed .cody-msg-row .owner-portal-edge-dots,
+  .chat-feed .cody-msg-row .owner-portal-edge-dots::before,
+  .chat-feed .cody-msg-row .owner-portal-edge-dots::after,
+  .chat-feed .cody-msg-row .msg-name-trigger *,
+  .chat-feed .cody-msg-row .avatar-wrap::before,
+  .chat-feed .cody-msg-row .avatar-wrap::after,
+  .chat-feed .cody-msg-row .name-shine-effect,
+  .chat-feed .cody-msg-row .vip-wing-badge,
+  .chat-feed .cody-msg-row .sticker-anim-float,
+  .chat-feed .cody-msg-row .admin-notice-prefix,
+  .chat-feed .cody-msg-row .join-royal-bar,
+  .chat-feed .cody-msg-row .join-royal-rank-badge {
+    animation: none !important;
   }
 }
 

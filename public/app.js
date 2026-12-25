@@ -320,7 +320,7 @@
           rooms: Array.isArray(state?.rooms) ? state.rooms : [],
           emojis: Array.isArray(state?.emojis) ? state.emojis.slice(0, 120) : [],
           persistentMembers: Array.isArray(state?.persistentMembers) ? state.persistentMembers.slice(0, 80) : [],
-          messages: Array.isArray(state?.messages) ? state.messages.slice(-60) : []
+          messages: Array.isArray(state?.messages) ? state.messages.slice().sort(compareMessagesDesc).slice(0, 60) : []
         };
         localStorage.setItem(MIRROR_CACHE_KEY, JSON.stringify(snapshot));
       } catch {
@@ -10146,134 +10146,114 @@
       scheduleDiceRowReveal(row, diceRenderPlan, msg);
     }
 
-    const openTarget = () => openQuickUserModal(targetObj);
-    row.querySelector('.msg-avatar-trigger').addEventListener('click', (e) => {
-      e.stopPropagation();
-      openTarget();
-    });
-    row.querySelector('.msg-name-trigger').addEventListener('click', (e) => {
-      e.stopPropagation();
-      insertMention(liveSenderName, msg.sender_key);
-    });
-    row.querySelector('.msg-dismiss-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      row.remove();
-    });
-    row.querySelectorAll('.mention-inline-badge, .mention-plain-name').forEach((badge) => {
-      badge.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const found = findKnownUserByMention(badge.dataset.mentionName);
-        if (found) openQuickUserModal(found);
-        else insertMention(badge.dataset.mentionName, badge.dataset.mentionKey || null);
-      });
+    feedRowMetaMap.set(row, {
+      kind: 'msg',
+      msg,
+      targetObj,
+      liveSenderName
     });
 
-    row.querySelectorAll('[data-react-key]').forEach((rBtn) => {
-      rBtn.addEventListener('click', (e) => {
+    return row;
+  }
+
+  const feedRowMetaMap = new WeakMap();
+  let _chatFeedDelegatedBound = false;
+
+  function getMsgSortTs(m) {
+    const raw = Number(m?.created_at_ms);
+    if (Number.isFinite(raw) && raw > 0) return raw;
+    const parsed = Date.parse(String(m?.created_at || ''));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function compareMessagesDesc(a, b) {
+    const tsDiff = getMsgSortTs(b) - getMsgSortTs(a);
+    if (tsDiff !== 0) return tsDiff;
+    return (Number(b?.id) || 0) - (Number(a?.id) || 0);
+  }
+
+  function reactionsSig(r) {
+    if (!r || typeof r !== 'object') return '';
+    return `${Array.isArray(r.heart) ? r.heart.length : 0}:${Array.isArray(r.ok) ? r.ok.length : 0}:${Array.isArray(r.broken) ? r.broken.length : 0}:${Array.isArray(r.laugh) ? r.laugh.length : 0}:${Array.isArray(r.fire) ? r.fire.length : 0}`;
+  }
+
+  async function deleteFeedMessage(msg) {
+    if (!msg?.id) return;
+    try {
+      await api(`/api/chat/messages/${encodeURIComponent(String(msg.id))}?roomId=${encodeURIComponent(String(state.currentRoom?.id || ''))}`, { method: 'DELETE' });
+      state.messages = (state.messages || []).filter((m) => String(m.id) !== String(msg.id));
+      const el = $('chatFeed')?.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`);
+      if (el) el.remove();
+      showToast('تم حذف الرسالة للجميع.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function bindChatFeedDelegatedEvents(feed) {
+    if (!feed || _chatFeedDelegatedBound) return;
+    _chatFeedDelegatedBound = true;
+
+    feed.addEventListener('click', async (e) => {
+      const target = e.target;
+      const row = target?.closest?.('.cody-msg-row');
+      if (!row || !feed.contains(row)) return;
+      const meta = feedRowMetaMap.get(row);
+      if (!meta) return;
+
+      if (target.closest('.msg-avatar-trigger')) {
+        e.stopPropagation();
+        openQuickUserModal(meta.targetObj);
+        return;
+      }
+      if (target.closest('.msg-name-trigger')) {
+        e.stopPropagation();
+        if (meta.kind === 'join') insertMention(meta.targetObj?.name, meta.targetObj?.key);
+        else insertMention(meta.liveSenderName, meta.msg?.sender_key);
+        return;
+      }
+      if (meta.kind !== 'msg') return;
+      const { msg, targetObj } = meta;
+
+      if (target.closest('.msg-dismiss-btn')) {
+        e.stopPropagation();
+        row.remove();
+        return;
+      }
+      const mentionBadge = target.closest('.mention-inline-badge, .mention-plain-name');
+      if (mentionBadge) {
+        e.stopPropagation();
+        const found = findKnownUserByMention(mentionBadge.dataset.mentionName);
+        if (found) openQuickUserModal(found);
+        else insertMention(mentionBadge.dataset.mentionName, mentionBadge.dataset.mentionKey || null);
+        return;
+      }
+      const reactBtn = target.closest('[data-react-key]');
+      if (reactBtn) {
         e.stopPropagation();
         row.querySelector('.msg-click-action-bar')?.classList.add('hidden');
         row.querySelector('.msg-dots-menu')?.classList.add('hidden');
-        reactToMessage(msg.id, rBtn.dataset.reactKey);
-      });
-    });
-
-    const ytCard = row.querySelector('.chat-yt-video-card');
-    if (ytCard) {
-      ytCard.addEventListener('click', (e) => {
-        if (e.target.closest('.chat-yt-card-stop-btn')) {
+        reactToMessage(msg.id, reactBtn.dataset.reactKey);
+        return;
+      }
+      const ytCard = target.closest('.chat-yt-video-card');
+      if (ytCard) {
+        if (target.closest('.chat-yt-card-stop-btn')) {
           e.stopPropagation();
           stopActiveChatVideoCard();
           return;
         }
-        if (e.target.closest('[data-yt-play-trigger="1"]') || e.target.closest('.chat-yt-play-overlay-btn')) {
+        if (target.closest('[data-yt-play-trigger="1"]') || target.closest('.chat-yt-play-overlay-btn')) {
           e.stopPropagation();
           playChatVideoCard(ytCard);
         }
-      });
-    }
-
-    const clickBar = row.querySelector('.msg-click-action-bar');
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('button, a, img, audio, iframe, .chat-yt-video-card, .msg-avatar-trigger, .msg-name-trigger, .mention-inline-badge, .mention-plain-name, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) {
         return;
       }
-      if (!clickBar) return;
-      const willShow = clickBar.classList.contains('hidden');
-      $('chatFeed')?.querySelectorAll('.msg-click-action-bar').forEach((b) => b.classList.add('hidden'));
-      if (willShow) clickBar.classList.remove('hidden');
-    });
-
-    // WhatsApp-style mobile touch swipe-to-reply
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchLastDx = 0;
-    let touchSwiping = false;
-    row.addEventListener('touchstart', (e) => {
-      if (!e.touches || e.touches.length !== 1) return;
-      if (e.target.closest('button, a, audio, iframe, .chat-yt-video-card, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) return;
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
-      touchLastDx = 0;
-      touchSwiping = false;
-      row.classList.remove('swipe-snap-back');
-    }, { passive: true });
-    row.addEventListener('touchmove', (e) => {
-      if (!touchStartX || !e.touches || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - touchStartX;
-      const dy = e.touches[0].clientY - touchStartY;
-      if (!touchSwiping) {
-        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) {
-          touchStartX = 0;
-          return;
-        }
-        if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-          touchSwiping = true;
-          row.classList.add('is-swiping-reply');
-        }
-      }
-      if (touchSwiping) {
-        touchLastDx = dx;
-        const clamped = Math.max(-72, Math.min(72, dx));
-        row.style.transform = `translateX(${clamped}px)`;
-      }
-    }, { passive: true });
-    const endSwipeReply = () => {
-      if (!touchSwiping) {
-        touchStartX = 0;
-        return;
-      }
-      const triggered = Math.abs(touchLastDx) >= 48;
-      touchSwiping = false;
-      touchStartX = 0;
-      touchLastDx = 0;
-      row.classList.remove('is-swiping-reply');
-      row.classList.add('swipe-snap-back');
-      row.style.transform = '';
-      if (triggered) {
-        setReplyTarget(msg);
-      }
-    };
-    row.addEventListener('touchend', endSwipeReply, { passive: true });
-    row.addEventListener('touchcancel', endSwipeReply, { passive: true });
-
-    const runDeleteMessage = async () => {
-      if (!msg.id) return;
-      try {
-        await api(`/api/chat/messages/${encodeURIComponent(String(msg.id))}?roomId=${encodeURIComponent(String(state.currentRoom?.id || ''))}`, { method: 'DELETE' });
-        state.messages = state.messages.filter((m) => String(m.id) !== String(msg.id));
-        const el = $('chatFeed')?.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`);
-        if (el) el.remove();
-        showToast('تم حذف الرسالة للجميع.');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    };
-
-    clickBar?.querySelectorAll('[data-bar-act]').forEach((barBtn) => {
-      barBtn.addEventListener('click', async (e) => {
+      const barBtn = target.closest('[data-bar-act]');
+      if (barBtn) {
         e.stopPropagation();
         const act = barBtn.dataset.barAct;
-        clickBar.classList.add('hidden');
+        row.querySelector('.msg-click-action-bar')?.classList.add('hidden');
         if (act === 'reply') {
           setReplyTarget(msg);
         } else if (act === 'copy') {
@@ -10298,27 +10278,29 @@
             showToast(err.message, true);
           }
         } else if (act === 'delete') {
-          await runDeleteMessage();
+          await deleteFeedMessage(msg);
         }
-      });
-    });
-
-    const dotsBtn = row.querySelector('.msg-dots-btn');
-    const dotsMenu = row.querySelector('.msg-dots-menu');
-    dotsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const willOpen = dotsMenu.classList.contains('hidden');
-      document.querySelectorAll('.msg-dots-menu').forEach((m) => m.classList.add('hidden'));
-      if (willOpen) dotsMenu.classList.remove('hidden');
-    });
-    dotsMenu.querySelector('.msg-dots-close-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      dotsMenu.classList.add('hidden');
-    });
-    dotsMenu.querySelectorAll('button[data-msg-act]').forEach((actBtn) => {
-      actBtn.addEventListener('click', async (e) => {
+        return;
+      }
+      const dotsBtn = target.closest('.msg-dots-btn');
+      if (dotsBtn) {
         e.stopPropagation();
-        dotsMenu.classList.add('hidden');
+        const dotsMenu = row.querySelector('.msg-dots-menu');
+        if (!dotsMenu) return;
+        const willOpen = dotsMenu.classList.contains('hidden');
+        feed.querySelectorAll('.msg-dots-menu').forEach((m) => m.classList.add('hidden'));
+        if (willOpen) dotsMenu.classList.remove('hidden');
+        return;
+      }
+      if (target.closest('.msg-dots-close-btn')) {
+        e.stopPropagation();
+        row.querySelector('.msg-dots-menu')?.classList.add('hidden');
+        return;
+      }
+      const actBtn = target.closest('button[data-msg-act]');
+      if (actBtn) {
+        e.stopPropagation();
+        row.querySelector('.msg-dots-menu')?.classList.add('hidden');
         const act = actBtn.dataset.msgAct;
         if (act === 'mention') {
           insertMention(msg.sender_name, msg.sender_key);
@@ -10327,7 +10309,7 @@
         } else if (act === 'pm') {
           openSlideSheetDrawer('pm', targetObj);
         } else if (act === 'profile') {
-          openTarget();
+          openQuickUserModal(targetObj);
         } else if (act === 'pin' && state.currentRoom) {
           try {
             await api('/api/owner/action', {
@@ -10339,7 +10321,7 @@
             showToast(err.message, true);
           }
         } else if (act === 'delete' && msg.id) {
-          await runDeleteMessage();
+          await deleteFeedMessage(msg);
         } else if (act === 'clear_room') {
           if (confirm('مسح جميع رسائل هذه الغرفة؟')) {
             try {
@@ -10409,15 +10391,87 @@
             openQuickUserModal(targetObj, { initialTab: 'admin', initialAction: 'ban' });
           }
         }
-      });
+        return;
+      }
+
+      if (target.closest('button, a, img, audio, iframe, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar, [data-internal-link]')) {
+        return;
+      }
+      const clickBar = row.querySelector('.msg-click-action-bar');
+      if (!clickBar) return;
+      const willShow = clickBar.classList.contains('hidden');
+      feed.querySelectorAll('.msg-click-action-bar').forEach((b) => b.classList.add('hidden'));
+      if (willShow) clickBar.classList.remove('hidden');
     });
 
-    return row;
+    // Single delegated mobile swipe-to-reply handler (replaces 4 listeners per message row)
+    let swipeRow = null;
+    let swipeMsg = null;
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchLastDx = 0;
+    let touchSwiping = false;
+    feed.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      if (e.target.closest('button, a, audio, iframe, .chat-yt-video-card, .msg-actions-wrap, .msg-click-action-bar, .msg-reactions-bar')) return;
+      const row = e.target.closest?.('.cody-msg-row');
+      const meta = row ? feedRowMetaMap.get(row) : null;
+      if (!row || !meta || meta.kind !== 'msg') return;
+      swipeRow = row;
+      swipeMsg = meta.msg;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchLastDx = 0;
+      touchSwiping = false;
+      row.classList.remove('swipe-snap-back');
+    }, { passive: true });
+    feed.addEventListener('touchmove', (e) => {
+      if (!swipeRow || !touchStartX || !e.touches || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - touchStartX;
+      const dy = e.touches[0].clientY - touchStartY;
+      if (!touchSwiping) {
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) {
+          touchStartX = 0;
+          swipeRow = null;
+          swipeMsg = null;
+          return;
+        }
+        if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          touchSwiping = true;
+          swipeRow.classList.add('is-swiping-reply');
+        }
+      }
+      if (touchSwiping && swipeRow) {
+        touchLastDx = dx;
+        const clamped = Math.max(-72, Math.min(72, dx));
+        swipeRow.style.transform = `translateX(${clamped}px)`;
+      }
+    }, { passive: true });
+    const endSwipeReply = () => {
+      if (!swipeRow) return;
+      const row = swipeRow;
+      const msg = swipeMsg;
+      const triggered = touchSwiping && Math.abs(touchLastDx) >= 48;
+      swipeRow = null;
+      swipeMsg = null;
+      touchSwiping = false;
+      touchStartX = 0;
+      touchLastDx = 0;
+      row.classList.remove('is-swiping-reply');
+      row.classList.add('swipe-snap-back');
+      row.style.transform = '';
+      if (triggered && msg) {
+        setReplyTarget(msg);
+      }
+    };
+    feed.addEventListener('touchend', endSwipeReply, { passive: true });
+    feed.addEventListener('touchcancel', endSwipeReply, { passive: true });
   }
 
+  // Feed is newest-first at top (scrollTop = 0); browsing older messages means scrolling DOWN
   function isFeedScrolledUp(feed, threshold = 120) {
     if (!feed) return false;
-    return (feed.scrollHeight - feed.scrollTop - feed.clientHeight) > threshold;
+    return feed.scrollTop > threshold;
   }
 
   function renderOlderHistoryIndicator(feed, mode) {
@@ -10431,7 +10485,7 @@
       bar = document.createElement('div');
       bar.className = 'older-history-status-pill';
       bar.style.cssText = 'text-align:center;font-size:11.5px;font-weight:700;color:#fbbf24;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);border-radius:999px;padding:4px 12px;margin:6px auto;width:fit-content;';
-      feed.prepend(bar);
+      feed.appendChild(bar);
     }
     bar.textContent = mode === 'loading'
       ? '⏳ جاري تحميل رسائل أقدم...'
@@ -10442,7 +10496,7 @@
     const feed = $('chatFeed');
     const roomId = state.currentRoom?.id;
     if (!feed || !roomId || !isExclusiveOwnerObj(state.user)) return;
-    if (feed.scrollTop > 48) return;
+    if ((feed.scrollHeight - feed.scrollTop - feed.clientHeight) > 80) return;
     if (state.olderHistoryLoading || !state.olderHistoryHasMore) return;
     if ((state.messages || []).length >= 500) {
       state.olderHistoryHasMore = false;
@@ -10453,9 +10507,10 @@
     if (now - (state.lastOlderHistoryFetchAt || 0) < 700) return;
 
     const currentMsgs = Array.isArray(state.messages) ? state.messages : [];
-    const oldest = currentMsgs[0];
+    // state.messages is sorted newest-first, so the oldest message is at the end
+    const oldest = currentMsgs[currentMsgs.length - 1];
     if (!oldest) return;
-    const beforeMs = Number(oldest.created_at_ms) || 0;
+    const beforeMs = getMsgSortTs(oldest);
     const beforeId = Number(oldest.id) || 0;
     if (!beforeMs && !beforeId) return;
     const cursorKey = `${roomId}:${beforeMs}:${beforeId}`;
@@ -10476,19 +10531,14 @@
       const fetched = Array.isArray(res?.messages) ? res.messages : [];
       const existingIds = new Set((state.messages || []).map((m) => String(m?.id || '')));
       const olderUnique = fetched.filter((m) => m && m.id && !existingIds.has(String(m.id)));
-      olderUnique.sort((a, b) => {
-        const tsDiff = (Number(a.created_at_ms) || 0) - (Number(b.created_at_ms) || 0);
-        if (tsDiff !== 0) return tsDiff;
-        return (Number(a.id) || 0) - (Number(b.id) || 0);
-      });
+      olderUnique.sort(compareMessagesDesc);
 
-      const prevScrollHeight = feed.scrollHeight;
-      const prevScrollTop = feed.scrollTop;
       renderOlderHistoryIndicator(feed, null);
 
       if (olderUnique.length > 0) {
-        const merged = [...olderUnique, ...(state.messages || [])];
-        state.messages = merged.length > 500 ? merged.slice(-500) : merged;
+        const merged = [...(state.messages || []), ...olderUnique];
+        merged.sort(compareMessagesDesc);
+        state.messages = merged.length > 500 ? merged.slice(0, 500) : merged;
         state.olderHistoryLoadedCount = (state.olderHistoryLoadedCount || 0) + olderUnique.length;
 
         const frag = document.createDocumentFragment();
@@ -10500,17 +10550,13 @@
         } finally {
           state._suppressDiceAnimForBatch = false;
         }
-        feed.prepend(frag);
+        feed.appendChild(frag);
       }
 
       const moreAvail = Boolean(res?.hasMore) && (state.messages || []).length < 500 && olderUnique.length > 0;
       state.olderHistoryHasMore = moreAvail;
       if (!moreAvail) {
         renderOlderHistoryIndicator(feed, 'done');
-      }
-      if (olderUnique.length > 0) {
-        const heightDelta = feed.scrollHeight - prevScrollHeight;
-        feed.scrollTop = Math.max(0, prevScrollTop + heightDelta);
       }
     } catch {
       renderOlderHistoryIndicator(feed, null);
@@ -10524,7 +10570,7 @@
     if (isExclusiveOwnerObj(state.user) && (state.olderHistoryLoadedCount || 0) > 0) {
       return 500;
     }
-    if (window.innerWidth <= 900) return 60;
+    if (window.innerWidth <= 900) return 40;
     return isExclusiveOwnerObj(state.user) ? 150 : 120;
   }
 
@@ -10532,61 +10578,82 @@
     const feed = $('chatFeed');
     if (!feed) return;
     const preserveScroll = Boolean(opts?.preserveScrollIfReadingUp) && isFeedScrolledUp(feed, 120);
-    const prevBottomOffset = preserveScroll ? Math.max(0, feed.scrollHeight - feed.scrollTop) : 0;
+    const prevScrollTop = preserveScroll ? feed.scrollTop : 0;
     state.activeChatYtCardEl = null;
     const maxDom = getMaxFeedDomCount();
-    const list = (state.messages || []).filter((m) => !isUserIgnored(m?.sender_key) && !isGlobalBroadcastFeedMessage(m)).slice(-maxDom);
+    const sorted = Array.isArray(state.messages) ? state.messages.slice().sort(compareMessagesDesc) : [];
+    state.messages = sorted;
+    const list = sorted.filter((m) => !isUserIgnored(m?.sender_key) && !isGlobalBroadcastFeedMessage(m)).slice(0, maxDom);
     const frag = document.createDocumentFragment();
     for (const m of list) {
-      const ts = Number(m.created_at_ms) || 0;
+      const ts = getMsgSortTs(m);
       if (ts > (state.lastRoomMsgTs || 0)) state.lastRoomMsgTs = ts;
       frag.appendChild(createMessageRowElement(m));
     }
     feed.replaceChildren(frag);
-    if (preserveScroll) {
-      feed.scrollTop = Math.max(0, feed.scrollHeight - prevBottomOffset);
-    } else {
-      feed.scrollTop = feed.scrollHeight;
-    }
+    feed.scrollTop = preserveScroll ? prevScrollTop : 0;
   }
 
   function appendOrReconcileMessage(msg) {
     const feed = $('chatFeed');
     if (!feed || !msg) return;
     if (isGlobalBroadcastFeedMessage(msg)) return;
-    const msgTs = Number(msg.created_at_ms) || 0;
+    const msgTs = getMsgSortTs(msg);
     if (msg.id && msgTs > (state.lastRoomMsgTs || 0)) state.lastRoomMsgTs = msgTs;
     if (msg.client_msg_id) {
       const existing = feed.querySelector(`[data-client-msg-id="${CSS.escape(msg.client_msg_id)}"]`);
       if (existing) {
         const fresh = createMessageRowElement(msg);
         existing.replaceWith(fresh);
+        const idx = (state.messages || []).findIndex((m) => m?.client_msg_id === msg.client_msg_id);
+        if (idx !== -1) state.messages[idx] = { ...state.messages[idx], ...msg };
         return;
       }
     }
     if (msg.id && feed.querySelector(`[data-msg-id="${CSS.escape(String(msg.id))}"]`)) {
       return;
     }
-    const wasReadingUp = isFeedScrolledUp(feed, 120);
+    const wasReadingHistory = isFeedScrolledUp(feed, 120);
     const isSelfMsg = Boolean(state.user && msg.sender_key && msg.sender_key === state.user.key);
-    state.messages.push(msg);
+    if (!Array.isArray(state.messages)) state.messages = [];
+    // Insert in newest-first position (fast-path prepend for live messages)
+    if (!state.messages.length || compareMessagesDesc(msg, state.messages[0]) <= 0) {
+      state.messages.unshift(msg);
+    } else {
+      state.messages.push(msg);
+      state.messages.sort(compareMessagesDesc);
+    }
     const maxDom = getMaxFeedDomCount();
     const maxBuf = isExclusiveOwnerObj(state.user) ? 500 : 130;
-    if (state.messages.length > maxBuf) state.messages.shift();
+    if (state.messages.length > maxBuf) state.messages.length = maxBuf;
     if (isUserIgnored(msg.sender_key)) return;
-    feed.appendChild(createMessageRowElement(msg));
-    while (feed.childElementCount > maxDom && feed.firstElementChild) {
-      feed.firstElementChild.remove();
+    const newRow = createMessageRowElement(msg);
+    const firstMsgEl = feed.firstElementChild;
+    const firstMeta = firstMsgEl ? feedRowMetaMap.get(firstMsgEl) : null;
+    if (!firstMsgEl || !firstMeta?.msg || compareMessagesDesc(msg, firstMeta.msg) <= 0) {
+      feed.prepend(newRow);
+    } else {
+      let ref = firstMsgEl.nextElementSibling;
+      while (ref) {
+        const rMeta = feedRowMetaMap.get(ref);
+        if (rMeta?.msg && compareMessagesDesc(msg, rMeta.msg) <= 0) break;
+        ref = ref.nextElementSibling;
+      }
+      if (ref) feed.insertBefore(newRow, ref);
+      else feed.appendChild(newRow);
     }
-    if (!wasReadingUp || isSelfMsg) {
-      feed.scrollTop = feed.scrollHeight;
+    while (feed.childElementCount > maxDom && feed.lastElementChild) {
+      feed.lastElementChild.remove();
+    }
+    if (!wasReadingHistory || isSelfMsg) {
+      feed.scrollTop = 0;
     }
   }
 
   function appendRoomNotice(payload) {
     const feed = $('chatFeed');
     if (!feed) return;
-    const wasReadingUp = isFeedScrolledUp(feed, 120);
+    const wasReadingHistory = isFeedScrolledUp(feed, 120);
     const isJoinObj = payload && typeof payload === 'object' && (payload.kind === 'join' || payload.kind === 'royal_join') && payload.user;
     if (isJoinObj) {
       const u = payload.user;
@@ -10617,17 +10684,14 @@
           </div>
         </div>
       `;
-      row.querySelector('.msg-avatar-trigger').addEventListener('click', (e) => {
-        e.stopPropagation();
-        openQuickUserModal(u);
-      });
-      row.querySelector('.msg-name-trigger').addEventListener('click', (e) => {
-        e.stopPropagation();
-        insertMention(u.name, u.key);
-      });
-      feed.appendChild(row);
-      if (!wasReadingUp) {
-        feed.scrollTop = feed.scrollHeight;
+      feedRowMetaMap.set(row, { kind: 'join', targetObj: u });
+      feed.prepend(row);
+      const maxDom = getMaxFeedDomCount();
+      while (feed.childElementCount > maxDom && feed.lastElementChild) {
+        feed.lastElementChild.remove();
+      }
+      if (!wasReadingHistory) {
+        feed.scrollTop = 0;
       }
       return;
     }
@@ -10635,9 +10699,9 @@
     const div = document.createElement('div');
     div.className = 'room-notice-row';
     div.textContent = typeof payload === 'string' ? payload : (payload?.text || '');
-    feed.appendChild(div);
-    if (!wasReadingUp) {
-      feed.scrollTop = feed.scrollHeight;
+    feed.prepend(div);
+    if (!wasReadingHistory) {
+      feed.scrollTop = 0;
     }
   }
 
@@ -17292,7 +17356,7 @@
     state.canStyleRoom = Boolean(data.canStyleRoom || data.isRoomManager);
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
     if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
-    const incomingMsgs = Array.isArray(data.messages) ? data.messages : [];
+    const incomingMsgs = Array.isArray(data.messages) ? data.messages.slice().sort(compareMessagesDesc) : [];
     if (isSameRoomResume) {
       const existingIds = new Set(state.messages.map((m) => String(m?.id || '')));
       for (const m of incomingMsgs) {
@@ -17300,7 +17364,8 @@
           state.messages.push(m);
         }
       }
-      if (state.messages.length > 500) state.messages = state.messages.slice(-500);
+      state.messages.sort(compareMessagesDesc);
+      if (state.messages.length > 500) state.messages = state.messages.slice(0, 500);
     } else {
       clearAllDiceTimers();
       cancelRoomUsersScheduledRender();
@@ -17708,7 +17773,7 @@
                 continue;
               }
               const fresh = snapMap.get(sid);
-              if (fresh && JSON.stringify(oldMsg.reactions || {}) !== JSON.stringify(fresh.reactions || {})) {
+              if (fresh && reactionsSig(oldMsg.reactions) !== reactionsSig(fresh.reactions)) {
                 const updated = { ...oldMsg, ...fresh };
                 keep.push(updated);
                 const domEl = $('chatFeed')?.querySelector(`[data-msg-id="${CSS.escape(sid)}"]`);
@@ -17725,13 +17790,20 @@
             }
             if (changed) state.messages = keep;
           }
-          const incomingNew = msgs.filter((m) => !prevIds.has(String(m.id)));
+          const incomingNew = msgs
+            .filter((m) => !prevIds.has(String(m.id)))
+            .sort((a, b) => compareMessagesDesc(b, a));
           const isInitialBacklog = prevIds.size === 0 && incomingNew.length > 0;
           state._suppressDiceAnimForBatch = isInitialBacklog;
           try {
-            for (const m of incomingNew) {
-              appendOrReconcileMessage(m);
-              handleIncomingRoomMessageEffects(m, prevIds.size > 0);
+            if (isInitialBacklog) {
+              state.messages = incomingNew.slice().sort(compareMessagesDesc);
+              renderAllMessages();
+            } else {
+              for (const m of incomingNew) {
+                appendOrReconcileMessage(m);
+                handleIncomingRoomMessageEffects(m, prevIds.size > 0);
+              }
             }
           } finally {
             state._suppressDiceAnimForBatch = false;
@@ -17766,7 +17838,8 @@
             renderAllMessages();
             return;
           }
-          for (const m of msgs) {
+          const orderedDelta = msgs.slice().sort((a, b) => compareMessagesDesc(b, a));
+          for (const m of orderedDelta) {
             const isNew = !prevIds.has(String(m.id));
             appendOrReconcileMessage(m);
             if (isNew) handleIncomingRoomMessageEffects(m, true);
@@ -21156,6 +21229,8 @@
       }
     });
 
+    bindChatFeedDelegatedEvents($('chatFeed'));
+
     $('chatFeed')?.addEventListener('click', (e) => {
       const linkEl = e.target?.closest?.('[data-internal-link]');
       if (!linkEl) return;
@@ -21176,7 +21251,8 @@
       if (_chatFeedScrollRaf) return;
       _chatFeedScrollRaf = requestAnimationFrame(() => {
         _chatFeedScrollRaf = 0;
-        if (isExclusiveOwnerObj(state.user) && ($('chatFeed')?.scrollTop || 0) <= 48) {
+        const f = $('chatFeed');
+        if (f && isExclusiveOwnerObj(state.user) && (f.scrollHeight - f.scrollTop - f.clientHeight) <= 80) {
           maybeLoadOlderOwnerMessages();
         }
       });

@@ -369,10 +369,27 @@
     };
   }
 
+  function getClientMsgTs(m) {
+    const num = Number(m?.created_at_ms);
+    if (Number.isFinite(num) && num > 0) return num;
+    const parsed = Date.parse(String(m?.created_at || ''));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function getMaxMsgId(list) {
+    let maxId = 0;
+    if (!Array.isArray(list)) return 0;
+    for (const m of list) {
+      const idNum = Number(m?.id) || 0;
+      if (idNum > maxId) maxId = idNum;
+    }
+    return maxId;
+  }
+
   function attachFirestoreGlobalListeners() {
     clearUnsubs(session.unsubs);
     if (!sdkState.db || !sdkState.mods?.fsMod) return;
-    // Skip client Firestore listeners when client has no Firebase Auth user; Socket.IO delivers realtime updates directly
+    // Skip redundant heavy Firestore collection listeners on mobile; Socket.IO + seq-gated HTTP deliver realtime updates with zero duplicate load
     if (!sdkState.auth?.currentUser) {
       session.firestoreActive = false;
       return;
@@ -382,93 +399,6 @@
     const cb = session.callbacks || {};
 
     try {
-      let initialRoomsSnap = true;
-      let roomsRefreshTimer = null;
-      session.unsubs.push(() => {
-        if (roomsRefreshTimer) {
-          clearTimeout(roomsRefreshTimer);
-          roomsRefreshTimer = null;
-        }
-      });
-      session.unsubs.push(
-        onSnapshot(collection(fsDb, 'rooms'), () => {
-          if (initialRoomsSnap) {
-            initialRoomsSnap = false;
-            return;
-          }
-          if (session.socketConnected) return;
-          if (roomsRefreshTimer) return;
-          roomsRefreshTimer = setTimeout(() => {
-            roomsRefreshTimer = null;
-            if (session.active && !session.socketConnected) refreshRoomsAndUsersViaHttp();
-          }, 300);
-        }, () => {})
-      );
-      let initialRanksSnap = true;
-      session.unsubs.push(
-        onSnapshot(collection(fsDb, 'ranks'), (snap) => {
-          if (initialRanksSnap) {
-            initialRanksSnap = false;
-            if (session.socketConnected && session.hasSocketJoinedOnce) return;
-          } else if (session.socketConnected && session.hasSocketJoinedOnce) {
-            return;
-          }
-          const ranks = snap.docs
-            .map((d) => normalizeClientRankDoc(d.data()))
-            .filter((r) => r && r.key && r.isActive !== false)
-            .sort(
-              (a, b) =>
-                (Number(b.power) || 0) - (Number(a.power) || 0) ||
-                (Number(b.tier_order) || 0) - (Number(a.tier_order) || 0)
-            );
-          if (ranks.length && typeof cb.onRanks === 'function') cb.onRanks(ranks);
-        }, () => {})
-      );
-      let initialSettingsSnap = true;
-      session.unsubs.push(
-        onSnapshot(doc(fsDb, 'settings', 'site'), (snap) => {
-          if (initialSettingsSnap) {
-            initialSettingsSnap = false;
-            if (session.socketConnected && session.hasSocketJoinedOnce) return;
-          } else if (session.socketConnected && session.hasSocketJoinedOnce) {
-            return;
-          }
-          if (!snap.exists()) return;
-          const raw = { ...(snap.data() || {}) };
-          delete raw.welcome_bot_gemini_key;
-          if (typeof cb.onSettings === 'function') cb.onSettings(raw);
-        }, () => {})
-      );
-      let presenceFlushTimer = null;
-      let latestPresenceList = null;
-      session.unsubs.push(() => {
-        if (presenceFlushTimer) {
-          clearTimeout(presenceFlushTimer);
-          presenceFlushTimer = null;
-        }
-        latestPresenceList = null;
-      });
-      session.unsubs.push(
-        onSnapshot(collection(fsDb, 'online_presence'), (snap) => {
-          if (session.socketConnected && session.hasSocketJoinedOnce) return;
-          const viewerIsOwner = Boolean(
-            session.user &&
-              (session.user.role === 'site_owner' ||
-                session.user.isSupremeOwner ||
-                String(session.user.email || '').toLowerCase() === 'a38125923@gmail.com')
-          );
-          latestPresenceList = snap.docs
-            .map((d) => d.data())
-            .filter((u) => u && u.key && (viewerIsOwner || (!u.isStealth && !u.isHidden)));
-          if (presenceFlushTimer) return;
-          presenceFlushTimer = setTimeout(() => {
-            presenceFlushTimer = null;
-            if (session.active && latestPresenceList && typeof cb.onPresenceSnapshot === 'function') {
-              cb.onPresenceSnapshot(latestPresenceList);
-            }
-          }, 120);
-        }, () => {})
-      );
       if (session.user?.key) {
         const safeKey = safeFirestoreDocId(session.user.key);
         session.unsubs.push(
@@ -495,22 +425,6 @@
           );
         }
       }
-      if (session.user?.role === 'site_owner' || session.user?.isSupremeOwner) {
-        const triggerOwnerSync = (colName) => {
-          if (session.active && typeof cb.onAdminSync === 'function') {
-            cb.onAdminSync({ kind: 'firestore_sync', collection: colName, at: Date.now() });
-          }
-        };
-        session.unsubs.push(
-          onSnapshot(collection(fsDb, 'banned_users'), () => triggerOwnerSync('banned_users'), () => {})
-        );
-        session.unsubs.push(
-          onSnapshot(collection(fsDb, 'muted_users'), () => triggerOwnerSync('muted_users'), () => {})
-        );
-        session.unsubs.push(
-          onSnapshot(collection(fsDb, 'reports'), () => triggerOwnerSync('reports'), () => {})
-        );
-      }
       session.firestoreActive = true;
     } catch (err) {
       console.warn('[Firestore Global Listeners] Falling back to HTTP delta sync:', err?.message || err);
@@ -532,9 +446,30 @@
     return Math.max(10, Math.min(75, (power + 1) * 5));
   }
 
+  async function refreshLatestMessagesViaHttp(roomId) {
+    if (!session.active || !session.apiFetch || !roomId || session.roomId !== roomId) return;
+    try {
+      const limit = getFirestoreRoomHistoryLimit(session.user);
+      const res = await session.apiFetch(`/api/rooms/${encodeURIComponent(roomId)}/messages?limit=${encodeURIComponent(String(limit))}`);
+      if (!session.active || session.roomId !== roomId || !Array.isArray(res?.messages)) return;
+      const msgs = res.messages
+        .filter((m) => m && m.id)
+        .sort((a, b) => (getClientMsgTs(a) - getClientMsgTs(b)) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+      const maxId = getMaxMsgId(msgs);
+      if (maxId > session.lastMsgId) session.lastMsgId = maxId;
+      if (typeof session.callbacks?.onMessages === 'function') {
+        session.callbacks.onMessages(msgs, { roomId, fromSnapshot: false });
+      }
+    } catch {
+      // silent retry on next heartbeat
+    }
+  }
+
   function attachFirestoreRoomListeners(roomId) {
     clearUnsubs(session.roomUnsubs);
     if (!session.firestoreActive || !sdkState.db || !sdkState.mods?.fsMod || !roomId) return;
+    // When Socket.IO is connected, avoid opening duplicate Firestore room listeners on mobile
+    if (session.socketConnected && session.hasSocketJoinedOnce) return;
     const fsDb = sdkState.db;
     const { collection, doc, limit, onSnapshot, orderBy, query, where } = sdkState.mods.fsMod;
     const cb = session.callbacks || {};
@@ -546,26 +481,10 @@
       const msgs = snap.docs
         .map((d) => d.data())
         .filter((m) => m && m.id)
-        .sort((a, b) => Number(a.id) - Number(b.id));
-      if (msgs.length) {
-        session.lastMsgId = Math.max(session.lastMsgId, Number(msgs[msgs.length - 1].id) || 0);
-      }
+        .sort((a, b) => (getClientMsgTs(a) - getClientMsgTs(b)) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+      const maxId = getMaxMsgId(msgs);
+      if (maxId > session.lastMsgId) session.lastMsgId = maxId;
       if (typeof cb.onMessages === 'function') cb.onMessages(msgs, { roomId, fromSnapshot: true });
-    };
-
-    const attachUnorderedFallback = () => {
-      if (!session.active || session.roomId !== roomId) return;
-      try {
-        session.roomUnsubs.push(
-          onSnapshot(
-            query(collection(fsDb, 'messages'), where('room_id', '==', roomId), limit(historyLimit)),
-            emitMessagesSnap,
-            () => {}
-          )
-        );
-      } catch {
-        // ignore if Firestore query unavailable
-      }
     };
 
     try {
@@ -574,13 +493,13 @@
           query(
             collection(fsDb, 'messages'),
             where('room_id', '==', roomId),
-            orderBy('id', 'desc'),
+            orderBy('created_at_ms', 'desc'),
             limit(historyLimit)
           ),
           emitMessagesSnap,
           () => {
-            // Fallback seamlessly when Firestore composite index (room_id, id) is not yet created
-            attachUnorderedFallback();
+            // Never fall back to an unordered query (which returns oldest docs); fetch guaranteed newest from server RAM instead
+            refreshLatestMessagesViaHttp(roomId);
             refreshRoomsAndUsersViaHttp();
           }
         )
@@ -649,7 +568,7 @@
       cb.onUpdatedMessages(data.updatedMessages, data.roomId || session.roomId);
     }
     if (Array.isArray(data.messages) && data.messages.length && typeof cb.onDeltaMessages === 'function') {
-      const maxId = Number(data.messages[data.messages.length - 1]?.id) || 0;
+      const maxId = getMaxMsgId(data.messages);
       if (maxId > session.lastMsgId) session.lastMsgId = maxId;
       cb.onDeltaMessages(data.messages, data.roomId || session.roomId);
     }
@@ -979,9 +898,10 @@
     if (session.socialTimer) clearInterval(session.socialTimer);
 
     const hasLiveSocket = Boolean(session.socketConnected);
-    const hbMs = hasLiveSocket ? 15000 : (session.firestoreActive ? 9000 : 3500);
+    const hbMs = hasLiveSocket ? 18000 : (session.firestoreActive ? 9000 : 6000);
     session.heartbeatTimer = setInterval(async () => {
       if (!session.active || !session.apiFetch) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const res = await session.apiFetch('/api/chat/heartbeat', {
           method: 'POST',
@@ -990,9 +910,9 @@
             includeMessages: !hasLiveSocket,
             lastMsgId: session.lastMsgId,
             typingInRoom: session.typingInRoom,
-            presenceSeq: hasLiveSocket ? session.presenceSeq : 0,
-            roomsSeq: hasLiveSocket ? session.roomsSeq : 0,
-            roomUsersSeq: hasLiveSocket ? session.roomUsersSeq : 0
+            presenceSeq: session.presenceSeq,
+            roomsSeq: session.roomsSeq,
+            roomUsersSeq: session.roomUsersSeq
           }
         });
         applyHeartbeatPayload(res);
@@ -1001,7 +921,7 @@
       }
     }, hbMs);
 
-    const socialMs = hasLiveSocket ? 18000 : (session.firestoreActive ? 14000 : 6000);
+    const socialMs = hasLiveSocket ? 22000 : (session.firestoreActive ? 16000 : 12000);
     session.socialTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncSocialState();
@@ -1067,9 +987,7 @@
       session.typingInRoom = '';
       session.hasSocketJoinedOnce = true;
       session.roomUsersSeq = 0;
-      session.lastMsgId = Array.isArray(res.messages) && res.messages.length
-        ? Number(res.messages[res.messages.length - 1]?.id) || 0
-        : 0;
+      session.lastMsgId = getMaxMsgId(res.messages);
       if (session.socket) {
         session.socket.auth = { token: session.token, roomId: session.roomId, ...getClientTokensForSocket() };
       }
