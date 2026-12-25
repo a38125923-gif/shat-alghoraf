@@ -1314,11 +1314,10 @@ function getPurchasableRanksCatalog() {
       price: Math.max(0, Number(s.rank_price_royal_vip ?? 800)),
       multiplier: vipMult,
       rubyMultiplier: vipMult,
-      benefits: `مضاعف ربح الروبي ×${vipMult} + بطاقة دخول سينمائية + أجنحة ملكية`,
+      benefits: `مضاعف ربح الروبي ×${vipMult} + بطاقة دخول سينمائية`,
       perks: [
         `مضاعف ربح الروبي ×${vipMult}`,
-        'بطاقة دخول سينمائية فاخرة عند دخول الغرف',
-        'إطار الأجنحة الذهبية الملكية هدية فورية'
+        'بطاقة دخول سينمائية فاخرة عند دخول الغرف'
       ]
     },
     {
@@ -5673,7 +5672,7 @@ app.post('/api/shop/equip', requireRegistered, async (req, res) => {
     if (!exists) return res.status(400).json({ error: 'الخلفية المتحركة غير موجودة.' });
     patch = { profileBgEffect: itemId };
   } else if (type === 'wings') {
-    patch = { vipWings: Boolean(itemId) };
+    return res.status(400).json({ error: 'تم إيقاف ميزة الأجنحة بجانب الاسم.' });
   } else if (type === 'music') {
     patch = { profileMusic: String(itemId || '').slice(0, 300) };
   } else {
@@ -7022,6 +7021,7 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
   if (req.authUser.role !== 'site_owner' && !canDo(req.authUser.role, 'manage_rooms')) {
     return res.status(403).json({ error: 'لا تملك صلاحية إدارة الغرف.' });
   }
+  const rawBody = req.body || {};
   const {
     name,
     description,
@@ -7039,14 +7039,21 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     ownerUserId,
     ownerPerms,
     ownerAllowedRoles
-  } = req.body || {};
-  const resolvedImageUrl = imageUrl !== undefined ? imageUrl : iconUrl;
+  } = rawBody;
+  const resolvedImageUrl = imageUrl !== undefined ? imageUrl : (iconUrl !== undefined ? iconUrl : rawBody.image_url);
+  const resolvedWallpaperUrl =
+    wallpaperUrl !== undefined ? wallpaperUrl :
+    rawBody.wallpaper_url !== undefined ? rawBody.wallpaper_url :
+    rawBody.bg_image_url !== undefined ? rawBody.bg_image_url :
+    rawBody.bgImageUrl !== undefined ? rawBody.bgImageUrl :
+    rawBody.background !== undefined ? rawBody.background :
+    rawBody.bg;
   if (resolvedImageUrl) {
     const chk = validateHttpsOrLocalUrl(resolvedImageUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `صورة الغرفة: ${chk.error}` });
   }
-  if (wallpaperUrl) {
-    const chk = validateHttpsOrLocalUrl(wallpaperUrl, { allowDataImage: true });
+  if (resolvedWallpaperUrl) {
+    const chk = validateHttpsOrLocalUrl(resolvedWallpaperUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `خلفية الغرفة: ${chk.error}` });
   }
   const cleanName = db.sanitizePlainText(String(name || ''), 60);
@@ -7059,7 +7066,7 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     icon,
     imageUrl: resolvedImageUrl,
     bgTheme,
-    wallpaperUrl,
+    wallpaperUrl: resolvedWallpaperUrl,
     bgCustom,
     cardBgColor,
     cardTextColor,
@@ -7091,17 +7098,27 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه الغرفة.' });
   }
   const patch = { ...(req.body || {}) };
-  const resolvedPatchImageUrl = patch.imageUrl !== undefined ? patch.imageUrl : patch.iconUrl;
+  const resolvedPatchImageUrl = patch.imageUrl !== undefined ? patch.imageUrl : (patch.iconUrl !== undefined ? patch.iconUrl : patch.image_url);
   if (resolvedPatchImageUrl) {
     const chk = validateHttpsOrLocalUrl(resolvedPatchImageUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `صورة الغرفة: ${chk.error}` });
     patch.imageUrl = resolvedPatchImageUrl;
-  } else if (patch.imageUrl === undefined && patch.iconUrl !== undefined) {
+  } else if (patch.imageUrl === undefined && (patch.iconUrl !== undefined || patch.image_url !== undefined)) {
     patch.imageUrl = '';
   }
-  if (patch.wallpaperUrl) {
-    const chk = validateHttpsOrLocalUrl(patch.wallpaperUrl, { allowDataImage: true });
-    if (!chk.ok) return res.status(400).json({ error: `خلفية الغرفة: ${chk.error}` });
+  const resolvedPatchWp =
+    patch.wallpaperUrl !== undefined ? patch.wallpaperUrl :
+    patch.wallpaper_url !== undefined ? patch.wallpaper_url :
+    patch.bg_image_url !== undefined ? patch.bg_image_url :
+    patch.bgImageUrl !== undefined ? patch.bgImageUrl :
+    patch.background !== undefined ? patch.background :
+    patch.bg;
+  if (resolvedPatchWp !== undefined) {
+    if (resolvedPatchWp) {
+      const chk = validateHttpsOrLocalUrl(resolvedPatchWp, { allowDataImage: true });
+      if (!chk.ok) return res.status(400).json({ error: `خلفية الغرفة: ${chk.error}` });
+    }
+    patch.wallpaperUrl = resolvedPatchWp;
   }
   if (!isFullRoomAdmin) {
     delete patch.ownerUserId;
@@ -7143,14 +7160,22 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
   if (!isFullRoomAdmin && !canStyle) {
     return res.status(403).json({ error: 'ليست لديك صلاحية تغيير ستايل أو خلفية هذه الغرفة.' });
   }
-  const { bgTheme, wallpaperUrl, bgCustom, welcomeMessage, micsEnabled } = req.body || {};
-  if (wallpaperUrl) {
-    const chk = validateHttpsOrLocalUrl(wallpaperUrl, { allowDataImage: true });
+  const styleBody = req.body || {};
+  const { bgTheme, wallpaperUrl, bgCustom, welcomeMessage, micsEnabled } = styleBody;
+  const resolvedStyleWp =
+    wallpaperUrl !== undefined ? wallpaperUrl :
+    styleBody.wallpaper_url !== undefined ? styleBody.wallpaper_url :
+    styleBody.bg_image_url !== undefined ? styleBody.bg_image_url :
+    styleBody.bgImageUrl !== undefined ? styleBody.bgImageUrl :
+    styleBody.background !== undefined ? styleBody.background :
+    styleBody.bg;
+  if (resolvedStyleWp) {
+    const chk = validateHttpsOrLocalUrl(resolvedStyleWp, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `خلفية الغرفة: ${chk.error}` });
   }
   const updated = db.updateRoom(rm.id, {
     bgTheme,
-    wallpaperUrl,
+    wallpaperUrl: resolvedStyleWp,
     bgCustom,
     welcomeMessage,
     micsEnabled

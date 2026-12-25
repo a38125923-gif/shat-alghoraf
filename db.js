@@ -874,10 +874,11 @@ const quotaTracker = {
 const BUNDLE_COL = 'settings';
 const BUNDLE_META_DOC_ID = 'bundle_meta';
 const BUNDLE_DOC_PREFIX = 'bundle_';
-const BUNDLE_CHUNK_MAX_BYTES = 680 * 1024;
+const BUNDLE_CHUNK_MAX_BYTES = 650 * 1024;
 const BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES = 920 * 1024;
 const BUNDLE_SCHEMA_VERSION = 1;
 const BUNDLE_FLUSH_DEBOUNCE_MS = 3000;
+const CRITICAL_BUNDLE_FLUSH_DEBOUNCE_MS = 600;
 const BUNDLE_HIGH_FREQ_COLS = new Set([
   'messages',
   'user_sessions',
@@ -1314,17 +1315,19 @@ function trackWrite(promise) {
 
 async function flushWrites({ waitJson = false, maxWaitMs = 1500 } = {}) {
   const deadline = Date.now() + Math.max(200, Number(maxWaitMs) || 1500);
-  if (bundleModeActive && dirtyBundleBuckets.size > 0 && !shouldSkipFirestoreWrite()) {
+  while (bundleModeActive && dirtyBundleBuckets.size > 0 && !shouldSkipFirestoreWrite()) {
     if (bundleFlushTimer) {
       clearTimeout(bundleFlushTimer);
       bundleFlushTimer = null;
     }
-    const remainingForBundle = Math.max(200, deadline - Date.now());
+    const remainingForBundle = deadline - Date.now();
+    if (remainingForBundle <= 0) break;
     await withTimeout(
       saveDirtyBundlesToFirestore().catch(() => {}),
-      remainingForBundle,
+      Math.max(200, remainingForBundle),
       null
     );
+    if (Date.now() >= deadline) break;
   }
   while (pendingWrites.size > 0) {
     const remaining = deadline - Date.now();
@@ -2095,14 +2098,39 @@ function chunkItemsByBytes(items, maxBytes = BUNDLE_CHUNK_MAX_BYTES) {
     if (serialized === undefined) continue;
     const itemBytes = Buffer.byteLength(serialized, 'utf8');
     if (itemBytes + 2 > BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES) {
-      console.warn(`[Bundle] Skipping oversized item (${itemBytes} bytes > hard limit) to protect Firestore 1MB limit.`);
-      continue;
+      // Preserve critical records (settings/users/rooms) by stripping bloated inline base64 images rather than dropping the whole item
+      try {
+        const cloned = JSON.parse(serialized);
+        const stripOversizedDataUrls = (obj) => {
+          if (!obj || typeof obj !== 'object') return;
+          for (const k of Object.keys(obj)) {
+            const v = obj[k];
+            if (typeof v === 'string' && v.length > 180 * 1024 && /^data:image\//i.test(v)) {
+              obj[k] = '';
+            } else if (v && typeof v === 'object') {
+              stripOversizedDataUrls(v);
+            }
+          }
+        };
+        stripOversizedDataUrls(cloned);
+        serialized = JSON.stringify(cloned);
+      } catch {
+        console.warn(`[Bundle] Skipping oversized item (${itemBytes} bytes > hard limit) to protect Firestore 1MB limit.`);
+        continue;
+      }
+      const reducedBytes = Buffer.byteLength(serialized, 'utf8');
+      if (reducedBytes + 2 > BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES) {
+        console.warn(`[Bundle] Skipping oversized item (${reducedBytes} bytes > hard limit) to protect Firestore 1MB limit.`);
+        continue;
+      }
+      console.warn(`[Bundle] Stripped bloated inline image from item (${itemBytes} -> ${reducedBytes} bytes) to preserve record in Firestore.`);
     }
-    const extra = parts.length > 0 ? 1 + itemBytes : itemBytes;
+    const finalItemBytes = Buffer.byteLength(serialized, 'utf8');
+    const extra = parts.length > 0 ? 1 + finalItemBytes : finalItemBytes;
     if (parts.length > 0 && currentBytes + extra > safeMax) {
       chunks.push(`[${parts.join(',')}]`);
       parts = [serialized];
-      currentBytes = 2 + itemBytes;
+      currentBytes = 2 + finalItemBytes;
     } else {
       parts.push(serialized);
       currentBytes += extra;
@@ -2528,13 +2556,19 @@ function scheduleBundleFlush(colName) {
   if (!bucket) return;
   dirtyBundleBuckets.add(bucket);
   if (!bundleModeActive || shouldSkipFirestoreWrite()) return;
-  if (bundleFlushTimer) return;
+  const isCritical = bucket === 'core' || bucket === 'users';
+  const delayMs = isCritical ? CRITICAL_BUNDLE_FLUSH_DEBOUNCE_MS : BUNDLE_FLUSH_DEBOUNCE_MS;
+  if (bundleFlushTimer) {
+    if (!isCritical) return;
+    clearTimeout(bundleFlushTimer);
+    bundleFlushTimer = null;
+  }
   bundleFlushTimer = setTimeout(() => {
     bundleFlushTimer = null;
     if (dirtyBundleBuckets.size > 0 && bundleModeActive && !shouldSkipFirestoreWrite()) {
       saveDirtyBundlesToFirestore().catch(() => {});
     }
-  }, BUNDLE_FLUSH_DEBOUNCE_MS);
+  }, delayMs);
   if (typeof bundleFlushTimer.unref === 'function') bundleFlushTimer.unref();
 }
 
@@ -2972,15 +3006,28 @@ function normalizeMessageDoc(docId, data) {
 }
 
 function normalizeRoomDoc(docId, data) {
+  const unifiedWp = String(
+    data.wallpaper_url ??
+    data.bg_image_url ??
+    data.wallpaperUrl ??
+    data.bgImageUrl ??
+    data.background ??
+    data.bg ??
+    ''
+  ).trim();
+  const unifiedIcon = String(data.image_url ?? data.iconUrl ?? '/assets/rooms/default.svg').trim() || '/assets/rooms/default.svg';
   return {
     id: String(data.id || docId),
     name: String(data.name || ''),
     description: String(data.description || ''),
     icon: String(data.icon || '💬'),
-    image_url: String(data.image_url || '/assets/rooms/default.svg'),
-    bg_theme: String(data.bg_theme || 'warm_peach'),
-    wallpaper_url: String(data.wallpaper_url || ''),
-    bg_custom: String(data.bg_custom || ''),
+    image_url: unifiedIcon,
+    iconUrl: unifiedIcon,
+    bg_theme: String(data.bg_theme || data.bgTheme || 'warm_peach'),
+    wallpaper_url: unifiedWp,
+    bg_image_url: unifiedWp,
+    background: unifiedWp,
+    bg_custom: String(data.bg_custom || data.bgCustom || ''),
     welcome_message: String(data.welcome_message || ''),
     room_password: String(data.room_password || ''),
     min_rank_power: Number(data.min_rank_power) || 0,
@@ -7227,8 +7274,20 @@ function setRoomYoutube(roomId, { videoId = '', title = '', isPlaying = false, m
 function sanitizeRoomForPublic(room) {
   if (!room) return null;
   const { room_password, ...rest } = room;
+  const unifiedWp = String(
+    room.wallpaper_url ||
+    room.bg_image_url ||
+    room.background ||
+    ''
+  ).trim();
+  const unifiedIcon = String(room.image_url || room.iconUrl || '').trim();
   return {
     ...rest,
+    image_url: unifiedIcon || '/assets/rooms/default.svg',
+    iconUrl: unifiedIcon || '/assets/rooms/default.svg',
+    wallpaper_url: unifiedWp,
+    bg_image_url: unifiedWp,
+    background: unifiedWp,
     hasPassword: Boolean(room_password && room_password.trim()),
     min_rank_power: Number(room.min_rank_power) || 0,
     owner_user_id: room.owner_user_id ? Number(room.owner_user_id) : null,
@@ -7294,14 +7353,22 @@ function createRoom({
   const cleanAllowedRoles = Array.isArray(ownerAllowedRoles)
     ? Array.from(new Set(ownerAllowedRoles.map((r) => String(r || '').trim()).filter((r) => r && r !== 'site_owner'))).slice(0, 30)
     : [];
+  const resolvedCreateImg = sanitizeSafeUrl(imageUrl !== undefined ? imageUrl : arguments[0]?.iconUrl, { maxLen: 500 }) || '/assets/rooms/default.svg';
+  const resolvedCreateWp = sanitizeSafeUrl(
+    wallpaperUrl !== undefined ? wallpaperUrl : (arguments[0]?.wallpaper_url ?? arguments[0]?.bg_image_url ?? arguments[0]?.bgImageUrl ?? arguments[0]?.background ?? arguments[0]?.bg ?? ''),
+    { maxLen: 500 }
+  );
   const room = {
     id,
     name: sanitizePlainText(name || '', 50) || 'غرفة جديدة',
     description: sanitizePlainText(description || '', 220),
     icon: sanitizePlainText(icon || '💬', 10) || '💬',
-    image_url: sanitizeSafeUrl(imageUrl, { maxLen: 500 }) || '/assets/rooms/default.svg',
+    image_url: resolvedCreateImg,
+    iconUrl: resolvedCreateImg,
     bg_theme: sanitizePlainText(bgTheme || 'classic_light', 40) || 'classic_light',
-    wallpaper_url: sanitizeSafeUrl(wallpaperUrl || '', { maxLen: 500 }),
+    wallpaper_url: resolvedCreateWp,
+    bg_image_url: resolvedCreateWp,
+    background: resolvedCreateWp,
     bg_custom: sanitizePlainText(bgCustom || '', 180),
     card_bg_color: sanitizeHexColor(cardBgColor, ''),
     card_text_color: sanitizeHexColor(cardTextColor, ''),
@@ -7388,18 +7455,38 @@ function updateRoom(
 
   const cleanNextName = name !== undefined ? sanitizePlainText(name, 50) : '';
   const cleanNextIcon = icon !== undefined ? sanitizePlainText(icon, 10) : '';
-  const resolvedImgArg = imageUrl !== undefined ? imageUrl : arguments[1]?.iconUrl;
+  const rawPatchArg = arguments[1] || {};
+  const resolvedImgArg = imageUrl !== undefined ? imageUrl : (rawPatchArg.iconUrl !== undefined ? rawPatchArg.iconUrl : rawPatchArg.image_url);
   const cleanNextImg = resolvedImgArg !== undefined ? sanitizeSafeUrl(resolvedImgArg, { maxLen: 500 }) : '';
+  const nextImageFinal = resolvedImgArg !== undefined ? (cleanNextImg || '/assets/rooms/default.svg') : (current.image_url || '/assets/rooms/default.svg');
+
+  const resolvedWpArg =
+    wallpaperUrl !== undefined ? wallpaperUrl :
+    rawPatchArg.wallpaper_url !== undefined ? rawPatchArg.wallpaper_url :
+    rawPatchArg.bg_image_url !== undefined ? rawPatchArg.bg_image_url :
+    rawPatchArg.bgImageUrl !== undefined ? rawPatchArg.bgImageUrl :
+    rawPatchArg.background !== undefined ? rawPatchArg.background :
+    rawPatchArg.bg !== undefined ? rawPatchArg.bg :
+    undefined;
+  const nextWpFinal = resolvedWpArg !== undefined
+    ? sanitizeSafeUrl(resolvedWpArg, { maxLen: 500 })
+    : String(current.wallpaper_url || current.bg_image_url || current.background || '');
+  const resolvedBgThemeArg = bgTheme !== undefined ? bgTheme : rawPatchArg.bg_theme;
+  const resolvedBgCustomArg = bgCustom !== undefined ? bgCustom : rawPatchArg.bg_custom;
 
   const updated = {
     ...current,
     name: cleanNextName || current.name,
     description: description !== undefined ? sanitizePlainText(description, 220) : current.description,
     icon: cleanNextIcon || current.icon,
-    image_url: resolvedImgArg !== undefined ? (cleanNextImg || '/assets/rooms/default.svg') : current.image_url,
-    bg_theme: bgTheme !== undefined && sanitizePlainText(bgTheme, 40) ? sanitizePlainText(bgTheme, 40) : current.bg_theme || 'classic_light',
-    wallpaper_url: wallpaperUrl !== undefined ? sanitizeSafeUrl(wallpaperUrl, { maxLen: 500 }) : current.wallpaper_url || '',
-    bg_custom: bgCustom !== undefined ? sanitizePlainText(bgCustom, 180) : current.bg_custom || '',
+    image_url: nextImageFinal,
+    iconUrl: nextImageFinal,
+    bg_theme: resolvedBgThemeArg !== undefined && sanitizePlainText(resolvedBgThemeArg, 40) ? sanitizePlainText(resolvedBgThemeArg, 40) : current.bg_theme || 'classic_light',
+    wallpaper_url: nextWpFinal,
+    bg_image_url: nextWpFinal,
+    background: nextWpFinal,
+    bg_custom: resolvedBgCustomArg !== undefined ? sanitizePlainText(resolvedBgCustomArg, 180) : current.bg_custom || '',
+    updated_at: nowIso(),
     card_bg_color: cardBgColor !== undefined ? (cardBgColor ? sanitizeHexColor(cardBgColor, '') : '') : current.card_bg_color || '',
     card_text_color: cardTextColor !== undefined ? (cardTextColor ? sanitizeHexColor(cardTextColor, '') : '') : current.card_text_color || '',
     welcome_message:

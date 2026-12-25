@@ -19,9 +19,7 @@
     { id: 'royal_shield', label: 'درع ذهبي ملكي', iconClass: 'fa-solid fa-shield-halved' },
     { id: 'silver_shield', label: 'درع الحماية الفضي', iconClass: 'fa-solid fa-shield' },
     { id: 'diamond_gem', label: 'ماسة براقة', iconClass: 'fa-solid fa-gem' },
-    { id: 'vip_wings', label: 'أجنحة VIP ملكية', iconClass: 'fa-solid fa-feather-pointed' },
-    { id: 'silver_wing', label: 'جناح فضي لامع', iconClass: 'fa-solid fa-dove' },
-    { id: 'gold_eagle', label: 'نسر ذهبي مجنح', iconClass: 'fa-solid fa-feather-pointed' },
+    { id: 'gold_eagle', label: 'نسر ذهبي', iconClass: 'fa-solid fa-feather-pointed' },
     { id: 'neon_badge', label: 'شارة نيون حديثة', iconClass: 'fa-solid fa-certificate' },
     { id: 'diamond_medal', label: 'وسام ماسي متوهج', iconClass: 'fa-solid fa-gem' }
   ];
@@ -2640,7 +2638,7 @@
               </div>
               <div class="inline-row" style="flex-wrap:wrap;">
                 <input type="file" id="admRoomWallpaperFile" accept="image/gif,image/webp,image/png,image/jpeg,image/*" />
-                <input type="text" id="admRoomWallpaperUrl" value="${escapeHtml(editRm?.wallpaper_url || '')}" placeholder="رابط صورة خلفية الغرفة" style="flex:1" />
+                <input type="text" id="admRoomWallpaperUrl" value="${escapeHtml(editRm?.wallpaper_url || editRm?.bg_image_url || editRm?.background || '')}" placeholder="رابط صورة خلفية الغرفة" style="flex:1" />
                 <label class="switch-label"><input type="checkbox" id="admRoomMicsEnabled" ${!editRm || editRm.mics_enabled !== 0 ? 'checked' : ''} /><span>🎙️ المايكات</span></label>
                 ${isEditingRm && editRm?.hasPassword ? '<label class="switch-label"><input type="checkbox" id="admRoomClearPass" /><span>🔓 إلغاء كلمة المرور الحالية</span></label>' : ''}
               </div>
@@ -2957,6 +2955,9 @@
             icon: $('admRoomIcon').value.trim() || '💬',
             bgTheme: $('admRoomTheme').value,
             wallpaperUrl,
+            wallpaper_url: wallpaperUrl,
+            bg_image_url: wallpaperUrl,
+            background: wallpaperUrl,
             ownerUserId: $('admRoomOwner').value ? Number($('admRoomOwner').value) : null,
             ownerPerms,
             ownerAllowedRoles,

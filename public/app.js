@@ -2885,11 +2885,25 @@
     return String(roomObj.iconUrl || roomObj.image_url || '').trim();
   }
 
+  function getEffectiveRoomWallpaperUrl(roomObj) {
+    if (!roomObj || typeof roomObj !== 'object') return '';
+    return String(
+      roomObj.wallpaper_url ||
+      roomObj.bg_image_url ||
+      roomObj.wallpaperUrl ||
+      roomObj.bgImageUrl ||
+      roomObj.background ||
+      roomObj.bg ||
+      ''
+    ).trim();
+  }
+
   function getRoomMediaBustToken(r) {
     const rid = String(r?.id || '').trim();
     if (!rid) return '';
     const effIcon = getEffectiveRoomIconUrl(r);
-    const sig = `${effIcon}|${String(r.bg_image_url || '').trim()}|${String(r.wallpaper_url || '').trim()}`;
+    const effWp = getEffectiveRoomWallpaperUrl(r);
+    const sig = `${effIcon}|${effWp}`;
     const prev = roomMediaSigById.get(rid);
     roomMediaSigById.set(rid, sig);
     if (prev !== undefined && prev !== sig) {
@@ -5205,8 +5219,8 @@
     if (weightItalic.style === 'italic') styles.push('font-style:italic');
     styles.push(`font-size:${nameFontSize}px`);
 
-    const leftWing = wings ? '<span class="vip-wing">🪽</span>' : isExclusiveOwner ? '<span class="vip-wing">👑</span>' : '';
-    const rightWing = wings ? '<span class="vip-wing">🪽</span>' : '';
+    const leftWing = isExclusiveOwner ? '<span class="vip-wing">👑</span>' : '';
+    const rightWing = '';
 
     const verifiedHtml = isExclusiveOwner
       ? '<i class="fa-solid fa-circle-check owner-verified-badge" title="مؤسس ومالك الشات الموثق"></i>'
@@ -6626,6 +6640,27 @@
         color: var(--user-theme-text) !important;
         border-color: var(--user-theme-border) !important;
       }
+      #chatStage.has-room-wallpaper {
+        background-size: cover !important;
+        background-position: center center !important;
+        background-repeat: no-repeat !important;
+      }
+      #chatStage.has-room-wallpaper .chat-feed {
+        background: rgba(15, 23, 42, 0.34) !important;
+        position: relative;
+        z-index: 1;
+      }
+      #chatStage.has-room-wallpaper .cody-msg-row:not(.owner-portal-card):not(.admin-notice-row):not(.gift-msg-row):not(.quiz-bot-msg-card):not(.welcome-bot-msg-card) {
+        background: rgba(15, 23, 42, 0.42);
+        border-bottom-color: rgba(255, 255, 255, 0.12);
+      }
+      #chatStage.has-room-wallpaper .msg-auto-color {
+        color: #f8fafc;
+      }
+      #chatStage.has-room-wallpaper .msg-time,
+      #chatStage.has-room-wallpaper .msg-dots-btn {
+        color: #e2e8f0;
+      }
       #appView.user-custom-theme-active #chatStage {
         background: var(--user-theme-bg) !important;
         background-image: none !important;
@@ -6802,8 +6837,9 @@
     const activeUserTheme = resolveActiveUserRoomTheme();
     if (activeUserTheme) return activeUserTheme.isDark;
     const r = state.currentRoom || {};
-    const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
-    return Boolean(nightOn || r.bg_theme === 'royal_night' || r.wallpaper_url || r.bg_custom);
+    const effWp = getEffectiveRoomWallpaperUrl(r);
+    const nightOn = isNightAtmosphereActive() && !effWp && !r.bg_custom;
+    return Boolean(nightOn || r.bg_theme === 'royal_night' || effWp || r.bg_custom);
   }
 
   function isRankedRoyaltyRole(roleKey) {
@@ -7699,7 +7735,8 @@
     if (!r || !$('roomBannerName')) return;
     const s = state.settings || {};
     const canManageCurRoom = canManageSpecificRoom(r);
-    const nightOn = isNightAtmosphereActive() && !r.wallpaper_url && !r.bg_custom;
+    const effWallpaperUrl = getEffectiveRoomWallpaperUrl(r);
+    const nightOn = isNightAtmosphereActive() && !effWallpaperUrl && !r.bg_custom;
     const boosted = Math.max(state.roomUsers.length, Number(r.onlineCount || 0));
     if ($('roomOnlineCounter') && $('roomOnlineCounter').textContent !== String(boosted)) {
       $('roomOnlineCounter').textContent = String(boosted);
@@ -7716,7 +7753,7 @@
       r.pinned_message || '',
       r.welcome_message || '',
       r.bg_theme || '',
-      r.wallpaper_url || '',
+      effWallpaperUrl || '',
       r.bg_custom || '',
       r.updated_at || '',
       canManageCurRoom ? 1 : 0,
@@ -7873,16 +7910,28 @@
     const stage = $('chatStage');
     if (!stage) return;
     const rawTheme = r.bg_theme || 'classic_light';
-    const isDarkStage = Boolean(nightOn || rawTheme === 'royal_night' || r.wallpaper_url || r.bg_custom);
-    stage.className = `chat-stage theme-${rawTheme} ${isDarkStage ? 'is-dark-stage' : 'is-light-stage'}${nightOn ? ' night-atmosphere-active' : ''}`;
+    const isDarkStage = Boolean(nightOn || rawTheme === 'royal_night' || effWallpaperUrl || r.bg_custom);
+    stage.className = `chat-stage theme-${rawTheme} ${isDarkStage ? 'is-dark-stage' : 'is-light-stage'}${nightOn ? ' night-atmosphere-active' : ''}${effWallpaperUrl ? ' has-room-wallpaper' : ''}`;
     $('appView')?.classList.toggle('app-dark-mode', isDarkStage);
     $('appView')?.classList.toggle('app-light-mode', !isDarkStage);
-    if (r.wallpaper_url) {
-      stage.style.backgroundImage = `url("${r.wallpaper_url}")`;
+    if (effWallpaperUrl) {
+      const safeWpCss = withSafeExternalCacheBust(effWallpaperUrl, roomMediaBust).replace(/["'\\]/g, '');
+      stage.style.background = '';
+      stage.style.backgroundImage = `url("${safeWpCss}")`;
+      stage.style.backgroundSize = 'cover';
+      stage.style.backgroundPosition = 'center center';
+      stage.style.backgroundRepeat = 'no-repeat';
     } else if (r.bg_custom) {
+      stage.style.backgroundImage = '';
+      stage.style.backgroundSize = '';
+      stage.style.backgroundPosition = '';
+      stage.style.backgroundRepeat = '';
       stage.style.background = r.bg_custom;
     } else {
       stage.style.backgroundImage = '';
+      stage.style.backgroundSize = '';
+      stage.style.backgroundPosition = '';
+      stage.style.backgroundRepeat = '';
       stage.style.background = '';
     }
     $('nightStarsLayer')?.classList.toggle('hidden', !nightOn);
@@ -12882,7 +12931,7 @@
     setSub('addonBadge_shine', shineObj && shineObj.id !== 'none' ? shineObj.label : 'افتراضي');
     setSub('addonBadge_avatar', u.avatarUrl ? 'صورة مفعلة' : 'حرف افتراضي');
     setSub('addonBadge_name_bg', u.nameBgColor ? u.nameBgColor : 'شفاف');
-    setSub('addonBadge_name_glow', u.vipWings ? 'أجنحة + توهج' : (u.neonColor ? 'توهج مفعل' : 'عادي'));
+    setSub('addonBadge_name_glow', u.neonColor ? 'توهج مفعل' : 'عادي');
     setSub('addonBadge_profile_colors', accentHex || (bgEffObj && bgEffObj.id !== 'none' ? bgEffObj.label : 'كلاسيكي'));
     setSub('addonBadge_colored_border', state.simpleMode ? 'معطل بالبسيط' : (borderCfg ? `${borderCfg.color}` : 'غير مفعل'));
     setSub('addonBadge_profile_music', activeMusic ? (MUSIC_LABEL_MAP[activeMusic] || 'MP3 مرفوع') : 'بدون موسيقى');
@@ -14223,7 +14272,7 @@
         closeCustomizeSubModal();
       });
     } else if (kind === 'addon_name_glow') {
-      titleEl.innerHTML = '<i class="fa-solid fa-sparkles"></i> توهج خلفية الاسم والأجنحة';
+      titleEl.innerHTML = '<i class="fa-solid fa-sparkles"></i> توهج خلفية الاسم';
       const curNeon = /^#[0-9a-f]{6}$/i.test(u.neonColor || '') ? u.neonColor : '';
       let clearedNeon = !curNeon;
       let selectedAnim = u.nameAnim || 'none';
@@ -14268,15 +14317,6 @@
               <option value="fast" ${u.nameAnimSpeed === 'fast' ? 'selected' : ''}>سريع</option>
             </select>
           </div>
-          ${canAddons ? `
-            <label class="cust-switch-row">
-              <span class="cust-switch-label"><i class="fa-solid fa-feather-pointed" style="color:#f59e0b;"></i> تفعيل الأجنحة المتحركة بجانب الاسم</span>
-              <span class="cust-toggle-switch">
-                <input type="checkbox" id="subVipWingsToggle" ${u.vipWings ? 'checked' : ''} />
-                <span class="cust-toggle-slider"></span>
-              </span>
-            </label>
-          ` : ''}
         </div>
       `;
       $('subNeonColorPicker')?.addEventListener('input', () => {
@@ -14292,14 +14332,13 @@
           $('subNameAnimPills').querySelectorAll('.name-anim-pill-btn').forEach((x) => x.classList.toggle('active', x === b));
         });
       });
-      setFooterSave('حفظ التوهج والأجنحة', async () => {
+      setFooterSave('حفظ التوهج والحركة', async () => {
         await commitUserCustomizationPatch({
           neonColor: clearedNeon ? '' : ($('subNeonColorPicker')?.value || ''),
           nameStyleMode: $('subNameStyleModeSelect')?.value || 'solid',
           nameGradient: $('subNameGradientSelect')?.value || 'gold_royal',
           nameAnim: selectedAnim,
-          nameAnimSpeed: $('subNameAnimSpeed')?.value || 'normal',
-          vipWings: $('subVipWingsToggle') ? Boolean($('subVipWingsToggle').checked) : Boolean(u.vipWings)
+          nameAnimSpeed: $('subNameAnimSpeed')?.value || 'normal'
         });
         closeCustomizeSubModal();
       });
@@ -15405,7 +15444,6 @@
                 <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="shines"><i class="fa-solid fa-wand-magic-sparkles"></i> اللمعات</button>
                 <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="nameplates"><i class="fa-solid fa-id-badge"></i> أشرطة</button>
                 <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="backgrounds"><i class="fa-solid fa-sparkles"></i> خلفيات</button>
-                <button type="button" class="lb-tab store-tab store-sub-pill" data-store-tab="badges"><i class="fa-solid fa-shield-halved"></i> أجنحة</button>
               </div>
             </div>
             <div id="storeModalBody" class="modal-body store-modal-body"></div>
@@ -15563,15 +15601,6 @@
         ? state.shopItems.rankBadgeStyles
         : RANK_BADGE_STYLES;
       itemsHtml = `
-        <div class="addon-card ${u.vipWings ? 'active' : ''}" style="margin-bottom:10px;flex-direction:row;justify-content:space-between;align-items:center;padding:10px 12px;">
-          <div style="text-align:right;">
-            <strong style="font-size:13px;">🪽 أجنحة VIP الملكية بجانب الاسم</strong>
-            <div class="muted">إضافة أجنحة مذهبة تطير بجانب اسمك داخل الغرفة وفي الملف الشخصي</div>
-          </div>
-          <button type="button" class="btn-primary btn-xs store-equip-btn" data-equip-type="wings" data-item-id="${u.vipWings ? '0' : '1'}" ${!canAddons && u.vipWings !== 1 ? 'disabled' : ''}>
-            ${u.vipWings ? 'إزالة الأجنحة' : 'تفعيل الأجنحة'}
-          </button>
-        </div>
         <div class="muted" style="margin-bottom:6px;font-weight:700;">مكتبة أيقونات الرتب المدمجة (متاحة مجاناً في لوحة التحكم ومنشئ الرتب):</div>
         <div class="rank-svg-picker-grid">
           ${badgeList.map((bs) => `
@@ -16856,6 +16885,9 @@
         bgTheme,
         welcomeMessage,
         wallpaperUrl,
+        wallpaper_url: wallpaperUrl,
+        bg_image_url: wallpaperUrl,
+        background: wallpaperUrl,
         micsEnabled
       };
       if (isFullAdmin) {
@@ -16922,7 +16954,7 @@
     if ($('rmSettingsMicsEnabled')) {
       $('rmSettingsMicsEnabled').checked = Number(r.mics_enabled) !== 0 && r.mics_enabled !== false;
     }
-    syncRoomWpPreview(r.wallpaper_url || '');
+    syncRoomWpPreview(getEffectiveRoomWallpaperUrl(r));
     syncRoomIconPreview(getEffectiveRoomIconUrl(r));
 
     $('rmSettingsIconWrap')?.classList.toggle('hidden', !isOwner);
@@ -17420,16 +17452,36 @@
                 }
               }
             }
+            cacheUserCustomUiStyles(state.user);
+            patchUserInLists(state.user);
             if (state.user && state.token) persistSessionState(state.user, state.token, state.sessionId);
           }
           if (Array.isArray(data.emojis)) state.emojis = data.emojis;
-          if (Array.isArray(data.rooms)) state.rooms = data.rooms;
+          if (Array.isArray(data.rooms)) {
+            state.rooms = data.rooms;
+            const nowTs = Date.now();
+            const syncedIcons = { ...(state.roomIconsById || {}) };
+            for (const rmItem of data.rooms) {
+              const rid = String(rmItem?.id || '').trim();
+              if (!rid) continue;
+              const localAt = lastLocalRoomIconSetAt.get(rid) || 0;
+              if (localAt && nowTs - localAt < 15000) continue;
+              const srvIcon = String(rmItem?.image_url || rmItem?.iconUrl || '').trim();
+              if (srvIcon && srvIcon !== '/assets/rooms/default.svg') {
+                syncedIcons[rid] = srvIcon;
+              } else if (srvIcon === '/assets/rooms/default.svg' && Object.prototype.hasOwnProperty.call(syncedIcons, rid)) {
+                syncedIcons[rid] = '';
+              }
+            }
+            state.roomIconsById = syncedIcons;
+          }
           if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
           if (Array.isArray(data.persistentMembers)) state.persistentMembers = data.persistentMembers;
           if (Array.isArray(data.news)) state.news = data.news;
           if (Array.isArray(data.giftsCatalog)) state.giftsCatalog = data.giftsCatalog;
           if (Array.isArray(data.framesCatalog)) state.shopItems.frames = data.framesCatalog;
           if (data.settings) applySiteSettings(data.settings, true);
+          syncLocalMirror(true);
           updateNotificationBadge(data.unreadNotifCount || 0);
           lastSeenNotifCount = Number(data.unreadNotifCount || 0);
           const pBadge = $('pmBadge');
@@ -17655,12 +17707,12 @@
           if (state.currentRoom) {
             const fresh = state.rooms.find((r) => r.id === state.currentRoom.id);
             if (fresh) {
-              const roomSig = (r) => !r ? '' : `${r.id}|${r.name}|${r.description}|${r.image_url}|${r.is_frozen}|${r.activity_points}|${r.pinned_message}|${r.welcome_message}|${r.quiz_bot_active}|${r.youtube_video_id}|${r.youtube_is_playing}|${r.theme}|${r.bg_image_url}|${r.room_bg_effect}|${r.onlineCount}`;
+              const roomSig = (r) => !r ? '' : `${r.id}|${r.name}|${r.description}|${r.image_url}|${r.iconUrl}|${r.is_frozen}|${r.activity_points}|${r.pinned_message}|${r.welcome_message}|${r.quiz_bot_active}|${r.youtube_video_id}|${r.youtube_is_playing}|${r.bg_theme}|${r.theme}|${getEffectiveRoomWallpaperUrl(r)}|${r.bg_custom}|${r.room_bg_effect}|${r.onlineCount}|${r.updated_at || ''}`;
               const changed = roomSig(state.currentRoom) !== roomSig(fresh);
-              state.currentRoom = fresh;
+              state.currentRoom = { ...state.currentRoom, ...fresh };
               state.quizBotState = { active: Boolean(fresh.quiz_bot_active) };
               if (changed) {
-                renderRoomBanner();
+                renderRoomBanner({ force: true });
                 renderQuizBotRoomBar();
                 renderRoomYoutubeBar();
               }
@@ -19664,7 +19716,7 @@
                   <button type="button" class="addon-hub-card" data-addon-card="addon_name_glow">
                     <span class="ahc-icon ic-purple"><i class="fa-solid fa-sparkles"></i></span>
                     <strong>توهج خلفية الاسم</strong>
-                    <span class="ahc-desc">نيون، تدرجات، وأجنحة VIP</span>
+                    <span class="ahc-desc">نيون، تدرجات، وحركة الاسم</span>
                     <span class="ahc-badge" id="addonBadge_name_glow">عادي</span>
                   </button>
                   <button type="button" class="addon-hub-card" data-addon-card="addon_profile_colors">
