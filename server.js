@@ -3493,7 +3493,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
+    flushWritesNonBlocking(1200);
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -3586,7 +3586,7 @@ app.post('/api/register', async (req, res) => {
       isGuest: false,
       telemetry: { ip, deviceId, fingerprint, userAgent }
     });
-    await db.flushWrites({ waitJson: false, maxWaitMs: 900 });
+    flushWritesNonBlocking(1200);
     scheduleBroadcastPersistentMembers();
     return res.json({
       token,
@@ -5597,7 +5597,7 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
   });
   if (!updated) return res.status(404).json({ error: 'الحساب غير موجود.' });
   syncUserPresence(req.authUser.userId);
-  await db.flushWrites();
+  flushWritesNonBlocking(1200);
   return res.json({ user: mapUserRow(updated) });
 });
 
@@ -10433,75 +10433,96 @@ app.get('/api/owner/scheduled-messages', requireOwner, (_req, res) => {
 });
 
 app.post('/api/owner/scheduled-messages', requireOwner, async (req, res) => {
-  const actor = req.authUser;
-  const result = db.upsertScheduledMessage(req.body || {}, actor);
-  if (result?.error) return res.status(400).json({ error: result.error });
-  db.addAdminLog({
-    actorKey: actor.key,
-    actorName: actor.name,
-    actorRole: actor.role,
-    action: 'إضافة رسالة مجدولة',
-    targetKey: result.item.targetRoomId,
-    details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
-  });
-  await db.flushWrites();
-  emitAdminSyncEvent('scheduled_messages_updated');
-  return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
-});
-
-app.put('/api/owner/scheduled-messages/:id', requireOwner, async (req, res) => {
-  const actor = req.authUser;
-  const id = String(req.params.id || '').trim();
-  if (!id) return res.status(400).json({ error: 'معرف الرسالة المجدولة مفقود.' });
-  const existing = db.getScheduledMessageById(id);
-  if (!existing) return res.status(404).json({ error: 'الرسالة المجدولة غير موجودة.' });
-
-  if (req.body && req.body.toggleOnly === true) {
-    const toggled = db.toggleScheduledMessage(id, req.body.isActive !== undefined ? Boolean(req.body.isActive) : !existing.isActive);
-    if (toggled?.error) return res.status(400).json({ error: toggled.error });
+  try {
+    const actor = req.authUser;
+    const result = await db.upsertScheduledMessage(req.body || {}, actor);
+    if (result?.error || !result?.item) {
+      return res.status(400).json({ error: result?.error || 'تعذر حفظ الرسالة المجدولة.' });
+    }
     db.addAdminLog({
       actorKey: actor.key,
       actorName: actor.name,
       actorRole: actor.role,
-      action: toggled.item.isActive ? 'تشغيل رسالة مجدولة' : 'إيقاف رسالة مجدولة مؤقتاً',
-      targetKey: id,
-      details: toggled.item.title || toggled.item.content.slice(0, 50)
+      action: 'إضافة رسالة مجدولة',
+      targetKey: result.item.targetRoomId,
+      details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
     });
-    await db.flushWrites();
+    flushWritesNonBlocking(900);
     emitAdminSyncEvent('scheduled_messages_updated');
-    return res.json({ ok: true, item: toggled.item, items: db.getScheduledMessages() });
+    return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
+  } catch (err) {
+    console.error('[POST /api/owner/scheduled-messages error]', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'تعذر إضافة الرسالة المجدولة حالياً.' });
   }
+});
 
-  const result = db.upsertScheduledMessage({ ...(req.body || {}), id }, actor);
-  if (result?.error) return res.status(400).json({ error: result.error });
-  db.addAdminLog({
-    actorKey: actor.key,
-    actorName: actor.name,
-    actorRole: actor.role,
-    action: 'تعديل رسالة مجدولة',
-    targetKey: id,
-    details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
-  });
-  await db.flushWrites();
-  emitAdminSyncEvent('scheduled_messages_updated');
-  return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
+app.put('/api/owner/scheduled-messages/:id', requireOwner, async (req, res) => {
+  try {
+    const actor = req.authUser;
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'معرف الرسالة المجدولة مفقود.' });
+    const existing = db.getScheduledMessageById(id);
+    if (!existing) return res.status(404).json({ error: 'الرسالة المجدولة غير موجودة.' });
+
+    if (req.body && req.body.toggleOnly === true) {
+      const toggled = await db.toggleScheduledMessage(id, req.body.isActive !== undefined ? Boolean(req.body.isActive) : !existing.isActive);
+      if (toggled?.error || !toggled?.item) {
+        return res.status(400).json({ error: toggled?.error || 'تعذر تحديث حالة الرسالة المجدولة.' });
+      }
+      db.addAdminLog({
+        actorKey: actor.key,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: toggled.item.isActive ? 'تشغيل رسالة مجدولة' : 'إيقاف رسالة مجدولة مؤقتاً',
+        targetKey: id,
+        details: toggled.item.title || toggled.item.content.slice(0, 50)
+      });
+      flushWritesNonBlocking(900);
+      emitAdminSyncEvent('scheduled_messages_updated');
+      return res.json({ ok: true, item: toggled.item, items: db.getScheduledMessages() });
+    }
+
+    const result = await db.upsertScheduledMessage({ ...(req.body || {}), id }, actor);
+    if (result?.error || !result?.item) {
+      return res.status(400).json({ error: result?.error || 'تعذر تعديل الرسالة المجدولة.' });
+    }
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'تعديل رسالة مجدولة',
+      targetKey: id,
+      details: `${result.item.title || result.item.content.slice(0, 50)} (كل ${result.item.intervalMinutes} د)`
+    });
+    flushWritesNonBlocking(900);
+    emitAdminSyncEvent('scheduled_messages_updated');
+    return res.json({ ok: true, item: result.item, items: db.getScheduledMessages() });
+  } catch (err) {
+    console.error('[PUT /api/owner/scheduled-messages error]', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'تعذر تعديل الرسالة المجدولة حالياً.' });
+  }
 });
 
 app.delete('/api/owner/scheduled-messages/:id', requireOwner, async (req, res) => {
-  const actor = req.authUser;
-  const id = String(req.params.id || '').trim();
-  const result = db.deleteScheduledMessage(id);
-  if (result?.error) return res.status(404).json({ error: result.error });
-  db.addAdminLog({
-    actorKey: actor.key,
-    actorName: actor.name,
-    actorRole: actor.role,
-    action: 'حذف رسالة مجدولة',
-    targetKey: id
-  });
-  await db.flushWrites();
-  emitAdminSyncEvent('scheduled_messages_updated');
-  return res.json({ ok: true, items: db.getScheduledMessages() });
+  try {
+    const actor = req.authUser;
+    const id = String(req.params.id || '').trim();
+    const result = await db.deleteScheduledMessage(id);
+    if (result?.error) return res.status(404).json({ error: result.error });
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'حذف رسالة مجدولة',
+      targetKey: id
+    });
+    flushWritesNonBlocking(900);
+    emitAdminSyncEvent('scheduled_messages_updated');
+    return res.json({ ok: true, items: db.getScheduledMessages() });
+  } catch (err) {
+    console.error('[DELETE /api/owner/scheduled-messages error]', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'تعذر حذف الرسالة المجدولة حالياً.' });
+  }
 });
 
 app.put('/api/owner/ads', requireAdsAccess, async (req, res) => {

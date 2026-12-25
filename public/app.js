@@ -6661,7 +6661,7 @@
       #chatStage.has-room-wallpaper .msg-dots-btn {
         color: #e2e8f0;
       }
-      #appView.user-custom-theme-active #chatStage {
+      #appView.user-custom-theme-active #chatStage:not(.has-room-wallpaper) {
         background: var(--user-theme-bg) !important;
         background-image: none !important;
         color: var(--user-theme-text) !important;
@@ -6819,10 +6819,13 @@
         appView.classList.toggle('app-light-mode', !isDark);
       }
       if (stage) {
-        stage.classList.toggle('is-dark-stage', isDark);
-        stage.classList.toggle('is-light-stage', !isDark);
-        stage.style.backgroundImage = 'none';
-        stage.style.background = active.bg;
+        const hasRoomWallpaper = stage.classList.contains('has-room-wallpaper');
+        stage.classList.toggle('is-dark-stage', hasRoomWallpaper ? true : isDark);
+        stage.classList.toggle('is-light-stage', hasRoomWallpaper ? false : !isDark);
+        if (!hasRoomWallpaper) {
+          stage.style.backgroundImage = 'none';
+          stage.style.background = active.bg;
+        }
       }
     }
 
@@ -7917,21 +7920,24 @@
     if (effWallpaperUrl) {
       const safeWpCss = withSafeExternalCacheBust(effWallpaperUrl, roomMediaBust).replace(/["'\\]/g, '');
       stage.style.background = '';
-      stage.style.backgroundImage = `url("${safeWpCss}")`;
-      stage.style.backgroundSize = 'cover';
-      stage.style.backgroundPosition = 'center center';
-      stage.style.backgroundRepeat = 'no-repeat';
+      stage.style.setProperty('background-color', '#0f172a');
+      stage.style.setProperty('background-image', `url("${safeWpCss}")`, 'important');
+      stage.style.setProperty('background-size', 'cover', 'important');
+      stage.style.setProperty('background-position', 'center center', 'important');
+      stage.style.setProperty('background-repeat', 'no-repeat', 'important');
     } else if (r.bg_custom) {
-      stage.style.backgroundImage = '';
-      stage.style.backgroundSize = '';
-      stage.style.backgroundPosition = '';
-      stage.style.backgroundRepeat = '';
+      stage.style.removeProperty('background-image');
+      stage.style.removeProperty('background-size');
+      stage.style.removeProperty('background-position');
+      stage.style.removeProperty('background-repeat');
+      stage.style.removeProperty('background-color');
       stage.style.background = r.bg_custom;
     } else {
-      stage.style.backgroundImage = '';
-      stage.style.backgroundSize = '';
-      stage.style.backgroundPosition = '';
-      stage.style.backgroundRepeat = '';
+      stage.style.removeProperty('background-image');
+      stage.style.removeProperty('background-size');
+      stage.style.removeProperty('background-position');
+      stage.style.removeProperty('background-repeat');
+      stage.style.removeProperty('background-color');
       stage.style.background = '';
     }
     $('nightStarsLayer')?.classList.toggle('hidden', !nightOn);
@@ -16910,16 +16916,23 @@
           Promise.resolve(saveRoomIconToFirebase(rm.id, iconUrl)).catch(() => {});
         }
         if (res?.room) {
-          const mergedRoom = isOwner ? { ...res.room, iconUrl, image_url: iconUrl || res.room.image_url } : res.room;
+          const mergedWp = String(res.room.wallpaper_url || res.room.bg_image_url || res.room.background || wallpaperUrl || '').trim();
+          const mergedRoom = {
+            ...res.room,
+            wallpaper_url: mergedWp,
+            bg_image_url: mergedWp,
+            background: mergedWp,
+            ...(isOwner ? { iconUrl, image_url: iconUrl || res.room.image_url } : {})
+          };
           const idx = (state.rooms || []).findIndex((x) => x.id === mergedRoom.id);
           if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...mergedRoom };
           if (state.currentRoom?.id === mergedRoom.id) {
             state.currentRoom = { ...state.currentRoom, ...mergedRoom };
-            renderRoomBanner();
+            renderRoomBanner({ force: true });
             renderAllMessages();
             renderMics();
           }
-          syncLocalMirror();
+          syncLocalMirror(true);
         }
         state.editingTargetRoom = null;
         closeModal('roomSettingsModal');
@@ -17728,7 +17741,7 @@
           if (state.currentRoom?.id === fresh.id) {
             state.currentRoom = { ...state.currentRoom, ...fresh };
             state.quizBotState = { active: Boolean(state.currentRoom.quiz_bot_active) };
-            renderRoomBanner();
+            renderRoomBanner({ force: true });
             renderQuizBotRoomBar();
             renderRoomYoutubeBar();
           }
