@@ -871,38 +871,8 @@ const quotaTracker = {
   lastWriteAt: null,
   updatedAt: null
 };
-const BUNDLE_COL = 'settings';
-const BUNDLE_META_DOC_ID = 'bundle_meta';
-const BUNDLE_DOC_PREFIX = 'bundle_';
-const BUNDLE_CHUNK_MAX_BYTES = 440 * 1024;
-const BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES = 920 * 1024;
-const BUNDLE_SCHEMA_VERSION = 1;
-const BUNDLE_FLUSH_DEBOUNCE_MS = 3000;
-const CRITICAL_BUNDLE_FLUSH_DEBOUNCE_MS = 600;
-const BUNDLE_HIGH_FREQ_COLS = new Set([
-  'messages',
-  'user_sessions',
-  'guests',
-  'staff_activity',
-  'private_messages',
-  'friendships',
-  'wall_posts',
-  'banned_users',
-  'user_bans',
-  'bans',
-  'banned_devices',
-  'muted_users',
-  'mutes',
-  'reports',
-  'notifications'
-]);
-let bundleModeActive = false;
-const dirtyBundleBuckets = new Set();
-let bundleFlushTimer = null;
-let bundleFlushPromise = null;
-let lastBundleSavedAt = null;
-let lastBundleChunkCounts = {};
-let lastBundleWrittenCounts = {};
+const LEGACY_BUNDLE_META_DOC_ID = 'bundle_meta';
+const LEGACY_BUNDLE_DOC_PREFIX = 'bundle_';
 let ownerIntroConfigCache = null;
 let ownerIntroMediaCache = undefined;
 let jsonSnapshotDirty = false;
@@ -1315,21 +1285,6 @@ function trackWrite(promise) {
 
 async function flushWrites({ waitJson = false, maxWaitMs = 1500 } = {}) {
   const deadline = Date.now() + Math.max(200, Number(maxWaitMs) || 1500);
-  while (bundleModeActive && dirtyBundleBuckets.size > 0 && !shouldSkipFirestoreWrite()) {
-    if (bundleFlushTimer) {
-      clearTimeout(bundleFlushTimer);
-      bundleFlushTimer = null;
-    }
-    const remainingForBundle = deadline - Date.now();
-    if (remainingForBundle <= 0) break;
-    const flushRes = await withTimeout(
-      saveDirtyBundlesToFirestore().catch(() => ({ ok: false })),
-      Math.max(200, remainingForBundle),
-      { ok: false }
-    );
-    if (flushRes && flushRes.ok === false) break;
-    if (Date.now() >= deadline) break;
-  }
   while (pendingWrites.size > 0) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -1502,10 +1457,10 @@ function getDbStats() {
     lastReadAt: quotaTracker.lastReadAt,
     lastWriteAt: quotaTracker.lastWriteAt,
     quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
-    bundleModeActive,
-    lastBundleSavedAt,
-    bundleChunkCounts: { ...lastBundleChunkCounts },
-    zeroReadRuntime: initialized && !quotaExhausted,
+    bundleModeActive: false,
+    lastBundleSavedAt: null,
+    bundleChunkCounts: {},
+    zeroReadRuntime: false,
     lastSyncAt: lastFirestoreSyncAt,
     lastError: lastFirestoreError,
     checkedAt: nowIso()
@@ -2044,177 +1999,155 @@ function fsListen(colName, onChanges) {
   }
 }
 
-function mapCollectionToBundleBucket(colName) {
-  switch (String(colName || '')) {
-    case 'settings':
-    case 'counters':
-    case 'ranks':
-    case 'rooms':
-    case 'room_staff':
-    case 'custom_frames':
-    case 'gifts_catalog':
-    case 'custom_emojis':
-    case 'scheduled_messages':
-      return 'core';
-    case 'users':
-      return 'users';
-    case 'guests':
-    case 'private_messages':
-    case 'friendships':
-    case 'wall_posts':
-    case 'banned_users':
-    case 'user_bans':
-    case 'bans':
-    case 'banned_devices':
-    case 'muted_users':
-    case 'mutes':
-    case 'reports':
-    case 'notifications':
-    case 'staff_activity':
-      return 'social';
-    case 'user_sessions':
-      return 'sessions';
-    case 'messages':
-      return 'messages';
-    default:
-      return null;
+async function migrateLegacyBundleDocsToCollections(legacyChunkDocs, legacyBundleDocIds, { hasSiteSettingsDoc = false } = {}) {
+  const chunks = Array.isArray(legacyChunkDocs) ? legacyChunkDocs : [];
+  const docIdsToClean = Array.from(new Set((Array.isArray(legacyBundleDocIds) ? legacyBundleDocIds : []).filter(Boolean)));
+  if (chunks.length === 0 && docIdsToClean.length === 0) {
+    return { migrated: false, migratedDocs: 0, cleanedDocs: 0, hasSiteSettingsDoc };
   }
-}
 
-function chunkItemsByBytes(items, maxBytes = BUNDLE_CHUNK_MAX_BYTES) {
-  const list = Array.isArray(items) ? items : [];
-  if (list.length === 0) return ['[]'];
-  const safeMax = Math.max(16 * 1024, Number(maxBytes) || BUNDLE_CHUNK_MAX_BYTES);
-  const chunks = [];
-  let parts = [];
-  let currentBytes = 2; // "[" + "]"
-
-  for (const item of list) {
-    let serialized;
+  const parsedEntries = [];
+  for (const ch of chunks) {
+    const rawJson = ch?.data?.payloadJson;
+    if (typeof rawJson !== 'string' || !rawJson.trim()) continue;
+    let arr;
     try {
-      serialized = JSON.stringify(item);
+      arr = JSON.parse(rawJson);
     } catch {
+      console.warn(`[LegacyBundleMigration] Skipping unparseable chunk: ${ch?.id || 'unknown'}`);
       continue;
     }
-    if (serialized === undefined) continue;
-    const itemBytes = Buffer.byteLength(serialized, 'utf8');
-    if (itemBytes + 2 > BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES) {
-      // Preserve critical records (settings/users/rooms) by stripping bloated inline base64 images rather than dropping the whole item
-      try {
-        const cloned = JSON.parse(serialized);
-        const stripOversizedDataUrls = (obj) => {
-          if (!obj || typeof obj !== 'object') return;
-          for (const k of Object.keys(obj)) {
-            const v = obj[k];
-            if (typeof v === 'string' && v.length > 180 * 1024 && /^data:image\//i.test(v)) {
-              obj[k] = '';
-            } else if (v && typeof v === 'object') {
-              stripOversizedDataUrls(v);
-            }
-          }
-        };
-        stripOversizedDataUrls(cloned);
-        serialized = JSON.stringify(cloned);
-      } catch {
-        console.warn(`[Bundle] Skipping oversized item (${itemBytes} bytes > hard limit) to protect Firestore 1MB limit.`);
-        continue;
+    if (!Array.isArray(arr)) continue;
+    const bucket = String(ch?.data?.bucket || '').trim();
+    for (const item of arr) {
+      if (item && typeof item === 'object') {
+        parsedEntries.push({ bucket, item });
       }
-      const reducedBytes = Buffer.byteLength(serialized, 'utf8');
-      if (reducedBytes + 2 > BUNDLE_SINGLE_ITEM_HARD_MAX_BYTES) {
-        console.warn(`[Bundle] Skipping oversized item (${reducedBytes} bytes > hard limit) to protect Firestore 1MB limit.`);
-        continue;
-      }
-      console.warn(`[Bundle] Stripped bloated inline image from item (${itemBytes} -> ${reducedBytes} bytes) to preserve record in Firestore.`);
-    }
-    const finalItemBytes = Buffer.byteLength(serialized, 'utf8');
-    const extra = parts.length > 0 ? 1 + finalItemBytes : finalItemBytes;
-    if (parts.length > 0 && currentBytes + extra > safeMax) {
-      chunks.push(`[${parts.join(',')}]`);
-      parts = [serialized];
-      currentBytes = 2 + finalItemBytes;
-    } else {
-      parts.push(serialized);
-      currentBytes += extra;
     }
   }
-  if (parts.length > 0) chunks.push(`[${parts.join(',')}]`);
-  return chunks.length > 0 ? chunks : ['[]'];
-}
 
-function buildBundleBucketItems(bucketName) {
-  if (bucketName === 'core') {
-    const items = [
-      { t: 'site', d: getPublicSiteSettingsForFirestore(store.siteSettings) },
-      { t: 'counters', d: { ...store.counters } }
-    ];
-    for (const r of store.ranksByKey.values()) items.push({ t: 'rank', d: r });
-    for (const rm of store.roomsById.values()) items.push({ t: 'room', d: rm });
-    for (const st of store.roomStaffByKey.values()) items.push({ t: 'room_staff', d: st });
-    for (const cf of store.customFramesById.values()) items.push({ t: 'frame', d: cf });
-    for (const gf of store.giftsCatalogById.values()) items.push({ t: 'gift_cat', d: gf });
-    for (const em of store.customEmojisById.values()) items.push({ t: 'emoji', d: em });
-    for (const sm of store.scheduledMessagesById.values()) items.push({ t: 'sched_msg', d: sm });
-    return items;
-  }
-  if (bucketName === 'users') {
-    return Array.from(store.usersById.values());
-  }
-  if (bucketName === 'social') {
-    const items = [];
-    for (const g of store.guestsByKey.values()) items.push({ t: 'guest', d: g });
-    for (const pm of store.privateMessagesById.values()) items.push({ t: 'pm', d: pm });
-    for (const fr of store.friendshipsByKey.values()) items.push({ t: 'friend', d: fr });
-    for (const wp of store.wallPostsById.values()) items.push({ t: 'wall', d: wp });
-    for (const nw of store.newsById.values()) items.push({ t: 'news', d: nw });
-    for (const gf of store.giftsById.values()) items.push({ t: 'gift', d: gf });
-    for (const rb of store.roomBansByKey.values()) items.push({ t: 'room_ban', d: rb });
-    for (const bn of store.bansByKey.values()) items.push({ t: 'ban', d: bn });
-    for (const bd of store.bannedDevicesById.values()) items.push({ t: 'banned_device', d: bd });
-    for (const mt of store.mutesByKey.values()) items.push({ t: 'mute', d: mt });
-    for (const rp of store.reportsById.values()) items.push({ t: 'report', d: rp });
-    for (const lg of store.adminLogsById.values()) items.push({ t: 'admin_log', d: lg });
-    for (const pl of store.pmLinkAlertsById.values()) items.push({ t: 'pm_link', d: pl });
-    for (const vl of store.violationLogsById.values()) items.push({ t: 'violation', d: vl });
-    for (const nt of store.notificationsById.values()) items.push({ t: 'notif', d: nt });
-    for (const sa of store.staffActivityByKey.values()) items.push({ t: 'staff_act', d: sa });
-    return items;
-  }
-  if (bucketName === 'sessions') {
-    const nowTs = Date.now();
-    const out = [];
-    for (const sess of store.sessionsById.values()) {
-      if (!sess?.id) continue;
+  const writeQueues = {
+    ranks: new Map(),
+    rooms: new Map(),
+    room_staff: new Map(),
+    custom_frames: new Map(),
+    gifts_catalog: new Map(),
+    custom_emojis: new Map(),
+    scheduled_messages: new Map(),
+    users: new Map(),
+    guests: new Map(),
+    private_messages: new Map(),
+    friendships: new Map(),
+    wall_posts: new Map(),
+    reports: new Map(),
+    banned_users: new Map(),
+    banned_devices: new Map(),
+    muted_users: new Map(),
+    notifications: new Map(),
+    staff_activity: new Map(),
+    user_sessions: new Map(),
+    messages: new Map()
+  };
+  let siteDirty = false;
+  let countersDirty = false;
+  let sawSiteInBundle = hasSiteSettingsDoc;
+  const nowTs = Date.now();
+
+  const bucketOrder = { core: 0, users: 1, social: 2, sessions: 3, messages: 4 };
+  parsedEntries.sort((a, b) => (bucketOrder[a.bucket] ?? 9) - (bucketOrder[b.bucket] ?? 9));
+
+  for (const { bucket, item } of parsedEntries) {
+    if (bucket === 'users' || (!bucket && !item.t && item.username && item.id)) {
+      const u = normalizeUserDoc(item.id, item);
+      if (!u?.id) continue;
+      const cur = store.usersById.get(u.id);
+      if (!cur) {
+        if (isSupremeOwnerEmail(u.email)) enforceSupremeOwnerUser(u);
+        store.usersById.set(u.id, u);
+        store.counters.users = Math.max(store.counters.users, u.id);
+        countersDirty = true;
+        writeQueues.users.set(String(u.id), { docId: String(u.id), data: u, merge: true });
+      } else {
+        const bunUpd = Math.max(toMs(u.updated_at), Number(u.last_seen_ms) || 0, toMs(u.last_seen_at));
+        const curUpd = Math.max(toMs(cur.updated_at), Number(cur.last_seen_ms) || 0, toMs(cur.last_seen_at));
+        if (bunUpd > curUpd) {
+          const mergedUser = { ...cur, ...u };
+          if (isSupremeOwnerEmail(mergedUser.email)) enforceSupremeOwnerUser(mergedUser);
+          store.usersById.set(u.id, mergedUser);
+          writeQueues.users.set(String(u.id), { docId: String(u.id), data: mergedUser, merge: true });
+        } else if (bunUpd === curUpd) {
+          const nextUser = { ...cur };
+          let patched = false;
+          if ((Number(u.coins) || 0) > (Number(cur.coins) || 0)) {
+            nextUser.coins = Number(u.coins) || 0;
+            patched = true;
+          }
+          if ((Number(u.activity_points) || 0) > (Number(cur.activity_points) || 0)) {
+            nextUser.activity_points = Number(u.activity_points) || 0;
+            patched = true;
+          }
+          if (!String(cur.avatar_url || '').trim() && String(u.avatar_url || '').trim()) {
+            nextUser.avatar_url = u.avatar_url;
+            patched = true;
+          }
+          if (!String(cur.cover_url || '').trim() && String(u.cover_url || '').trim()) {
+            nextUser.cover_url = u.cover_url;
+            patched = true;
+          }
+          if (patched) {
+            if (isSupremeOwnerEmail(nextUser.email)) enforceSupremeOwnerUser(nextUser);
+            store.usersById.set(u.id, nextUser);
+            writeQueues.users.set(String(u.id), { docId: String(u.id), data: nextUser, merge: true });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (bucket === 'sessions') {
+      if (!item?.id) continue;
+      const sess = normalizeSessionDoc(item.id, item);
+      if (!sess.id) continue;
       if (sess.expires_at && Number(sess.expires_at) <= nowTs) continue;
       if (sess.revoked && sess.revoked_at && nowTs - toMs(sess.revoked_at) > 7 * 24 * 60 * 60 * 1000) continue;
-      out.push(sess);
+      if (!store.sessionsById.has(sess.id)) {
+        store.sessionsById.set(sess.id, sess);
+        writeQueues.user_sessions.set(sess.id, { docId: sess.id, data: sess, merge: true });
+      }
+      continue;
     }
-    return out;
-  }
-  if (bucketName === 'messages') {
-    return Array.from(store.messagesById.values())
-      .sort(
-        (a, b) =>
-          (Number(a?.created_at_ms) || 0) - (Number(b?.created_at_ms) || 0) ||
-          (Number(a?.id) || 0) - (Number(b?.id) || 0)
-      )
-      .slice(-MAX_CACHED_MESSAGES);
-  }
-  return [];
-}
 
-function hydrateFromBundlePayload(bucketName, items) {
-  if (!Array.isArray(items)) return false;
-  if (bucketName === 'core') {
-    let sawSite = false;
-    for (const entry of items) {
-      if (!entry || typeof entry !== 'object') continue;
-      const d = entry.d;
-      if (!d) continue;
-      switch (entry.t) {
-        case 'site': {
-          sawSite = true;
+    if (bucket === 'messages') {
+      const msg = normalizeMessageDoc(item.doc_id || item.id, item);
+      if (!msg?.id) continue;
+      const key = String(msg.id);
+      if (!store.messagesById.has(key)) {
+        store.messagesById.set(key, msg);
+        if (typeof msg.id === 'number') {
+          if (msg.id > (store.counters.messages || 0)) {
+            store.counters.messages = msg.id;
+            countersDirty = true;
+          }
+        }
+        const docId = String(msg.doc_id || msg.id);
+        writeQueues.messages.set(docId, { docId, data: msg, merge: true });
+      }
+      continue;
+    }
+
+    const d = item.d;
+    if (!d || typeof d !== 'object') continue;
+    switch (item.t) {
+      case 'site': {
+        const bunSiteTs = Math.max(toMs(d.updated_at), Number(d.iconUpdatedAt) || 0);
+        const curSiteTs = Math.max(toMs(store.siteSettings?.updated_at), Number(store.siteSettings?.iconUpdatedAt) || 0);
+        if (!sawSiteInBundle || bunSiteTs > curSiteTs) {
           const preservedKey = store.siteSettings?.welcome_bot_gemini_key || '';
-          store.siteSettings = { ...DEFAULT_SITE_SETTINGS, ...d, id: 1 };
+          const preservedLogo = String(store.siteSettings?.site_logo || '').trim();
+          store.siteSettings = { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings, ...d, id: 1 };
+          if (preservedLogo && !String(d.site_logo || '').trim()) {
+            store.siteSettings.site_logo = preservedLogo;
+          }
           if (preservedKey && !store.siteSettings.welcome_bot_gemini_key) {
             store.siteSettings.welcome_bot_gemini_key = preservedKey;
           }
@@ -2222,445 +2155,401 @@ function hydrateFromBundlePayload(bucketName, items) {
           if (!loadedSiteName || loadedSiteName === 'شات الغرف المباشر') {
             store.siteSettings.site_name = 'شات العرب الاصيل';
           }
-          break;
+          sawSiteInBundle = true;
+          siteDirty = true;
+        } else if (!String(store.siteSettings?.site_logo || '').trim() && String(d.site_logo || '').trim()) {
+          store.siteSettings.site_logo = String(d.site_logo).trim();
+          siteDirty = true;
         }
-        case 'counters': {
-          for (const [k, v] of Object.entries(d)) {
-            store.counters[k] = Math.max(store.counters[k] || 0, Number(v) || 0);
+        break;
+      }
+      case 'counters': {
+        for (const [k, v] of Object.entries(d)) {
+          const num = Number(v) || 0;
+          if (num > (Number(store.counters[k]) || 0)) {
+            store.counters[k] = num;
+            countersDirty = true;
           }
-          break;
         }
-        case 'rank': {
-          const rk = normalizeRankDoc(d.key, d);
-          if (rk?.key && !Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, rk.key)) {
-            store.ranksByKey.set(rk.key, rk);
+        break;
+      }
+      case 'rank': {
+        const rk = normalizeRankDoc(d.key, d);
+        if (!rk?.key || Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, rk.key)) break;
+        const cur = store.ranksByKey.get(rk.key);
+        if (!cur || toMs(rk.updated_at) > toMs(cur.updated_at)) {
+          store.ranksByKey.set(rk.key, rk);
+          writeQueues.ranks.set(rk.key, { docId: rk.key, data: rk, merge: true });
+        }
+        break;
+      }
+      case 'room': {
+        const rm = normalizeRoomDoc(d.id, d);
+        if (!rm?.id) break;
+        const cur = store.roomsById.get(rm.id);
+        if (!cur) {
+          store.roomsById.set(rm.id, rm);
+          writeQueues.rooms.set(rm.id, { docId: rm.id, data: rm, merge: true });
+        } else {
+          const bunTs = toMs(rm.updated_at);
+          const curTs = toMs(cur.updated_at);
+          if (bunTs > curTs) {
+            const merged = { ...cur, ...rm };
+            store.roomsById.set(rm.id, merged);
+            writeQueues.rooms.set(rm.id, { docId: rm.id, data: merged, merge: true });
+          } else if (bunTs === curTs) {
+            const bunWp = String(rm.wallpaper_url || rm.bg_image_url || rm.background || '').trim();
+            const curWp = String(cur.wallpaper_url || cur.bg_image_url || cur.background || '').trim();
+            const bunIcon = String(rm.image_url || '').trim();
+            const curIcon = String(cur.image_url || '').trim();
+            const nextRm = { ...cur };
+            let patched = false;
+            if (!curWp && bunWp) {
+              nextRm.wallpaper_url = bunWp;
+              nextRm.bg_image_url = bunWp;
+              nextRm.background = bunWp;
+              patched = true;
+            }
+            if ((!curIcon || curIcon === '/assets/rooms/default.svg') && bunIcon && bunIcon !== '/assets/rooms/default.svg') {
+              nextRm.image_url = bunIcon;
+              nextRm.iconUrl = bunIcon;
+              patched = true;
+            }
+            if (patched) {
+              store.roomsById.set(rm.id, nextRm);
+              writeQueues.rooms.set(rm.id, { docId: rm.id, data: nextRm, merge: true });
+            }
           }
-          break;
         }
-        case 'room': {
-          const rm = normalizeRoomDoc(d.id, d);
-          if (rm?.id) store.roomsById.set(rm.id, rm);
-          break;
-        }
-        case 'room_staff': {
-          if (d.room_id && d.user_id) {
-            store.roomStaffByKey.set(`${d.room_id}:${d.user_id}`, {
+        break;
+      }
+      case 'room_staff': {
+        if (d.room_id && d.user_id) {
+          const k = `${d.room_id}:${d.user_id}`;
+          if (!store.roomStaffByKey.has(k)) {
+            const rec = {
               room_id: String(d.room_id),
               user_id: Number(d.user_id),
               staff_role: String(d.staff_role || 'مشرف غرفة'),
               assigned_by: String(d.assigned_by || ''),
               created_at: String(d.created_at || nowIso())
-            });
+            };
+            store.roomStaffByKey.set(k, rec);
+            const docId = safeDocId(k);
+            writeQueues.room_staff.set(docId, { docId, data: rec, merge: true });
           }
-          break;
         }
-        case 'frame': {
-          const cf = normalizeCustomFrameDoc(d.id, d);
-          if (cf) store.customFramesById.set(cf.id, cf);
-          break;
+        break;
+      }
+      case 'frame': {
+        const cf = normalizeCustomFrameDoc(d.id, d);
+        if (!cf) break;
+        const cur = store.customFramesById.get(cf.id);
+        if (!cur || toMs(cf.updatedAt || cf.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
+          store.customFramesById.set(cf.id, cf);
+          writeQueues.custom_frames.set(cf.id, { docId: cf.id, data: cf, merge: true });
         }
-        case 'gift_cat': {
-          const gf = normalizeGiftCatalogDoc(d.id, d, store.giftsCatalogById.size);
-          if (gf) store.giftsCatalogById.set(gf.id, gf);
-          break;
+        break;
+      }
+      case 'gift_cat': {
+        const gf = normalizeGiftCatalogDoc(d.id, d, store.giftsCatalogById.size);
+        if (!gf) break;
+        const cur = store.giftsCatalogById.get(gf.id);
+        if (!cur || toMs(gf.updatedAt || gf.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
+          store.giftsCatalogById.set(gf.id, gf);
+          writeQueues.gifts_catalog.set(gf.id, { docId: gf.id, data: gf, merge: true });
         }
-        case 'emoji': {
-          const id = Number(d.id);
-          if (id) {
-            store.customEmojisById.set(id, { ...d, id });
-            store.counters.custom_emojis = Math.max(store.counters.custom_emojis, id);
+        break;
+      }
+      case 'emoji': {
+        const id = Number(d.id);
+        if (id && !store.customEmojisById.has(id)) {
+          const rec = { ...d, id };
+          store.customEmojisById.set(id, rec);
+          if (id > (store.counters.custom_emojis || 0)) {
+            store.counters.custom_emojis = id;
+            countersDirty = true;
           }
-          break;
+          writeQueues.custom_emojis.set(String(id), { docId: String(id), data: rec, merge: true });
         }
-        case 'sched_msg': {
-          const sm = normalizeScheduledMessageDoc(d.id, d);
-          if (sm?.id) store.scheduledMessagesById.set(sm.id, sm);
-          break;
+        break;
+      }
+      case 'sched_msg': {
+        const sm = normalizeScheduledMessageDoc(d.id, d);
+        if (!sm?.id) break;
+        const cur = store.scheduledMessagesById.get(sm.id);
+        if (!cur || toMs(sm.updatedAt || sm.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
+          store.scheduledMessagesById.set(sm.id, sm);
+          writeQueues.scheduled_messages.set(sm.id, { docId: sm.id, data: sm, merge: true });
         }
+        break;
+      }
+      case 'guest': {
+        const g = normalizeGuestDoc(d.key, d);
+        if (g?.key && !store.guestsByKey.has(g.key)) {
+          store.guestsByKey.set(g.key, g);
+          const docId = safeDocId(g.key);
+          writeQueues.guests.set(docId, { docId, data: g, merge: true });
+        }
+        break;
+      }
+      case 'pm': {
+        const id = Number(d.id);
+        if (id && !store.privateMessagesById.has(id)) {
+          const rec = { ...d, id };
+          store.privateMessagesById.set(id, rec);
+          if (id > (store.counters.private_messages || 0)) {
+            store.counters.private_messages = id;
+            countersDirty = true;
+          }
+          writeQueues.private_messages.set(String(id), { docId: String(id), data: rec, merge: true });
+        }
+        break;
+      }
+      case 'friend': {
+        if (d.user_key && d.friend_key) {
+          const k = `${d.user_key}::${d.friend_key}`;
+          if (!store.friendshipsByKey.has(k)) {
+            store.friendshipsByKey.set(k, d);
+            const docId = safeDocId(k);
+            writeQueues.friendships.set(docId, { docId, data: d, merge: true });
+          }
+        }
+        break;
+      }
+      case 'wall': {
+        const id = Number(d.id);
+        if (id && !store.wallPostsById.has(id)) {
+          const rec = { ...d, id };
+          store.wallPostsById.set(id, rec);
+          if (id > (store.counters.wall_posts || 0)) {
+            store.counters.wall_posts = id;
+            countersDirty = true;
+          }
+          writeQueues.wall_posts.set(String(id), { docId: String(id), data: rec, merge: true });
+        }
+        break;
+      }
+      case 'news': {
+        const nid = Number(d.id);
+        if (nid && !store.newsById.has(nid)) {
+          const rec = {
+            ...d,
+            id: nid,
+            post_type: 'news',
+            liked_by: Array.isArray(d.liked_by) ? d.liked_by.map((x) => String(x || '')).filter(Boolean) : [],
+            likes_count: Number(d.likes_count) || 0,
+            comments: Array.isArray(d.comments) ? d.comments : []
+          };
+          store.newsById.set(nid, rec);
+          if (nid > (store.counters.news || 0)) {
+            store.counters.news = nid;
+            countersDirty = true;
+          }
+          writeQueues.wall_posts.set(`news_${nid}`, { docId: `news_${nid}`, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'gift': {
+        const gid = Number(d.id);
+        if (gid && !store.giftsById.has(gid)) {
+          const rec = { ...d, id: gid, post_type: 'gift_tx' };
+          store.giftsById.set(gid, rec);
+          if (gid > (store.counters.gifts || 0)) {
+            store.counters.gifts = gid;
+            countersDirty = true;
+          }
+          writeQueues.wall_posts.set(`gift_${gid}`, { docId: `gift_${gid}`, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'room_ban': {
+        if (d.room_id && d.target_key && !isProtectedSupremeOwnerKey(d.target_key)) {
+          const k = `${d.room_id}::${d.target_key}`;
+          if (!store.roomBansByKey.has(k)) {
+            const rec = { ...d, log_type: 'room_ban' };
+            store.roomBansByKey.set(k, rec);
+            const docId = `rban_${safeDocId(k)}`;
+            writeQueues.reports.set(docId, { docId, data: rec, merge: true });
+          }
+        }
+        break;
+      }
+      case 'ban': {
+        if (d.target_key && !isSupremeOwnerEmail(d.email) && !isProtectedOwnerAccountKey(d.target_key)) {
+          const tk = String(d.target_key);
+          if (!store.bansByKey.has(tk)) {
+            store.bansByKey.set(tk, d);
+            const docId = safeDocId(tk);
+            writeQueues.banned_users.set(docId, { docId, data: d, merge: true });
+          }
+        }
+        break;
+      }
+      case 'banned_device': {
+        const did = String(d.id || '').trim();
+        if (did && !isProtectedSupremeOwnerDevice(d.device_id || d.device_token, d.fingerprint) && !store.bannedDevicesById.has(did)) {
+          const rec = { ...d, id: did };
+          store.bannedDevicesById.set(did, rec);
+          writeQueues.banned_devices.set(did, { docId: did, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'mute': {
+        if (d.target_key && Number(d.expires_at) > nowTs) {
+          const k = `${d.target_key}::${d.room_id || '*'}`;
+          if (!store.mutesByKey.has(k)) {
+            store.mutesByKey.set(k, d);
+            const docId = safeDocId(k);
+            writeQueues.muted_users.set(docId, { docId, data: d, merge: true });
+          }
+        }
+        break;
+      }
+      case 'report': {
+        const id = Number(d.id);
+        if (id && !store.reportsById.has(id)) {
+          const rec = { ...d, id };
+          store.reportsById.set(id, rec);
+          if (id > (store.counters.reports || 0)) {
+            store.counters.reports = id;
+            countersDirty = true;
+          }
+          writeQueues.reports.set(String(id), { docId: String(id), data: rec, merge: true });
+        }
+        break;
+      }
+      case 'admin_log': {
+        const lid = Number(d.id);
+        if (lid && !store.adminLogsById.has(lid)) {
+          const rec = { ...d, id: lid, log_type: 'admin_log' };
+          store.adminLogsById.set(lid, rec);
+          if (lid > (store.counters.admin_logs || 0)) {
+            store.counters.admin_logs = lid;
+            countersDirty = true;
+          }
+          writeQueues.reports.set(`log_${lid}`, { docId: `log_${lid}`, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'pm_link': {
+        const pid = Number(d.id);
+        if (pid && !store.pmLinkAlertsById.has(pid)) {
+          const rec = { ...d, id: pid, log_type: 'pm_link_alert' };
+          store.pmLinkAlertsById.set(pid, rec);
+          if (pid > (store.counters.pm_link_alerts || 0)) {
+            store.counters.pm_link_alerts = pid;
+            countersDirty = true;
+          }
+          writeQueues.reports.set(`pml_${pid}`, { docId: `pml_${pid}`, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'violation': {
+        const vid = Number(d.id);
+        if (vid && !store.violationLogsById.has(vid)) {
+          const rec = { ...d, id: vid, log_type: 'violation_log' };
+          store.violationLogsById.set(vid, rec);
+          if (vid > (store.counters.violation_logs || 0)) {
+            store.counters.violation_logs = vid;
+            countersDirty = true;
+          }
+          writeQueues.reports.set(`vio_${vid}`, { docId: `vio_${vid}`, data: rec, merge: true });
+        }
+        break;
+      }
+      case 'notif': {
+        const id = Number(d.id);
+        if (id && !store.notificationsById.has(id)) {
+          const rec = { ...d, id };
+          store.notificationsById.set(id, rec);
+          if (id > (store.counters.notifications || 0)) {
+            store.counters.notifications = id;
+            countersDirty = true;
+          }
+          writeQueues.notifications.set(String(id), { docId: String(id), data: rec, merge: true });
+        }
+        break;
+      }
+      case 'staff_act': {
+        const act = normalizeStaffActivityDoc(d.user_key, d);
+        if (act?.user_key && !store.staffActivityByKey.has(act.user_key)) {
+          store.staffActivityByKey.set(act.user_key, act);
+          const docId = safeDocId(act.user_key);
+          writeQueues.staff_activity.set(docId, { docId, data: act, merge: true });
+        }
+        break;
       }
     }
-    return sawSite || store.roomsById.size > 0 || store.ranksByKey.size > 0;
   }
-  if (bucketName === 'users') {
-    for (const raw of items) {
-      if (!raw || typeof raw !== 'object') continue;
-      const u = normalizeUserDoc(raw.id, raw);
-      if (u.id) {
-        store.usersById.set(u.id, u);
-        store.counters.users = Math.max(store.counters.users, u.id);
-      }
-    }
-    return true;
-  }
-  if (bucketName === 'social') {
-    const nowTs = Date.now();
-    for (const entry of items) {
-      if (!entry || typeof entry !== 'object' || !entry.d) continue;
-      const d = entry.d;
-      switch (entry.t) {
-        case 'guest': {
-          const g = normalizeGuestDoc(d.key, d);
-          if (g?.key) store.guestsByKey.set(g.key, g);
-          break;
-        }
-        case 'pm': {
-          const id = Number(d.id);
-          if (id) {
-            store.privateMessagesById.set(id, { ...d, id });
-            store.counters.private_messages = Math.max(store.counters.private_messages, id);
-          }
-          break;
-        }
-        case 'friend': {
-          if (d.user_key && d.friend_key) {
-            store.friendshipsByKey.set(`${d.user_key}::${d.friend_key}`, d);
-          }
-          break;
-        }
-        case 'wall': {
-          const id = Number(d.id);
-          if (id) {
-            store.wallPostsById.set(id, { ...d, id });
-            store.counters.wall_posts = Math.max(store.counters.wall_posts, id);
-          }
-          break;
-        }
-        case 'news': {
-          const nid = Number(d.id);
-          if (nid) {
-            store.newsById.set(nid, {
-              ...d,
-              id: nid,
-              liked_by: Array.isArray(d.liked_by) ? d.liked_by.map((x) => String(x || '')).filter(Boolean) : [],
-              likes_count: Number(d.likes_count) || 0,
-              comments: Array.isArray(d.comments) ? d.comments : []
-            });
-            store.counters.news = Math.max(store.counters.news, nid);
-          }
-          break;
-        }
-        case 'gift': {
-          const gid = Number(d.id);
-          if (gid) {
-            store.giftsById.set(gid, { ...d, id: gid });
-            store.counters.gifts = Math.max(store.counters.gifts, gid);
-          }
-          break;
-        }
-        case 'room_ban': {
-          if (d.room_id && d.target_key) {
-            store.roomBansByKey.set(`${d.room_id}::${d.target_key}`, d);
-          }
-          break;
-        }
-        case 'ban': {
-          if (d.target_key) store.bansByKey.set(String(d.target_key), d);
-          break;
-        }
-        case 'banned_device': {
-          const did = String(d.id || '').trim();
-          if (did && !isProtectedSupremeOwnerDevice(d.device_id || d.device_token, d.fingerprint)) {
-            store.bannedDevicesById.set(did, { ...d, id: did });
-          }
-          break;
-        }
-        case 'mute': {
-          if (d.target_key && Number(d.expires_at) > nowTs) {
-            store.mutesByKey.set(`${d.target_key}::${d.room_id || '*'}`, d);
-          }
-          break;
-        }
-        case 'report': {
-          const id = Number(d.id);
-          if (id) {
-            store.reportsById.set(id, { ...d, id });
-            store.counters.reports = Math.max(store.counters.reports, id);
-          }
-          break;
-        }
-        case 'admin_log': {
-          const lid = Number(d.id);
-          if (lid) {
-            store.adminLogsById.set(lid, { ...d, id: lid });
-            store.counters.admin_logs = Math.max(store.counters.admin_logs, lid);
-          }
-          break;
-        }
-        case 'pm_link': {
-          const pid = Number(d.id);
-          if (pid) {
-            store.pmLinkAlertsById.set(pid, { ...d, id: pid });
-            store.counters.pm_link_alerts = Math.max(store.counters.pm_link_alerts, pid);
-          }
-          break;
-        }
-        case 'violation': {
-          const vid = Number(d.id);
-          if (vid) {
-            store.violationLogsById.set(vid, { ...d, id: vid });
-            store.counters.violation_logs = Math.max(store.counters.violation_logs || 0, vid);
-          }
-          break;
-        }
-        case 'notif': {
-          const id = Number(d.id);
-          if (id) {
-            store.notificationsById.set(id, { ...d, id });
-            store.counters.notifications = Math.max(store.counters.notifications, id);
-          }
-          break;
-        }
-        case 'staff_act': {
-          const act = normalizeStaffActivityDoc(d.user_key, d);
-          if (act?.user_key) store.staffActivityByKey.set(act.user_key, act);
-          break;
-        }
-      }
-    }
-    return true;
-  }
-  if (bucketName === 'sessions') {
-    const nowTs = Date.now();
-    for (const raw of items) {
-      if (!raw?.id) continue;
-      const sess = normalizeSessionDoc(raw.id, raw);
-      if (!sess.id) continue;
-      if (sess.expires_at && Number(sess.expires_at) <= nowTs) continue;
-      if (sess.revoked && sess.revoked_at && nowTs - toMs(sess.revoked_at) > 7 * 24 * 60 * 60 * 1000) continue;
-      store.sessionsById.set(sess.id, sess);
-    }
-    return true;
-  }
-  if (bucketName === 'messages') {
-    for (const raw of items) {
-      if (!raw || typeof raw !== 'object') continue;
-      const msg = normalizeMessageDoc(raw.doc_id || raw.id, raw);
-      if (msg.id) {
-        store.messagesById.set(String(msg.id), msg);
-        if (typeof msg.id === 'number') store.counters.messages = Math.max(store.counters.messages, msg.id);
-      }
-    }
-    return true;
-  }
-  return false;
-}
 
-const ALL_BUNDLE_BUCKETS = ['core', 'users', 'social', 'sessions', 'messages'];
+  let allWritesOk = true;
+  let migratedDocs = 0;
 
-async function saveDirtyBundlesToFirestore({ all = false } = {}) {
-  if (shouldSkipFirestoreWrite()) return { skipped: true };
-  if (bundleFlushPromise) {
-    if (all) ALL_BUNDLE_BUCKETS.forEach((b) => dirtyBundleBuckets.add(b));
-    return bundleFlushPromise;
-  }
-  const targets = all
-    ? [...ALL_BUNDLE_BUCKETS]
-    : ALL_BUNDLE_BUCKETS.filter((b) => dirtyBundleBuckets.has(b));
-  if (targets.length === 0) return { skipped: true };
-
-  targets.forEach((b) => dirtyBundleBuckets.delete(b));
-
-  bundleFlushPromise = (async () => {
-    const updatedAt = nowIso();
-    const nextChunkCounts = { ...lastBundleChunkCounts };
-    const nextBucketsMeta = {};
-    for (const b of ALL_BUNDLE_BUCKETS) {
-      const prevCount = Math.max(0, Number(lastBundleWrittenCounts[b]) || 0);
-      nextBucketsMeta[b] = Array.from({ length: prevCount }, (_, i) => `${BUNDLE_DOC_PREFIX}${b}_${i}`);
-    }
-
+  const writeCollectionSafe = async (colName, entries) => {
+    if (!entries || entries.length === 0) return;
     try {
-      for (const bucketName of targets) {
-        const items = buildBundleBucketItems(bucketName);
-        const chunks = chunkItemsByBytes(items, BUNDLE_CHUNK_MAX_BYTES);
-        const docIds = chunks.map((_, idx) => `${BUNDLE_DOC_PREFIX}${bucketName}_${idx}`);
-        for (let i = 0; i < chunks.length; i += 3) {
-          const slice = chunks.slice(i, i + 3);
-          await Promise.all(
-            slice.map((payloadJson, offset) => {
-              const idx = i + offset;
-              return fsSetDoc(
-                BUNDLE_COL,
-                docIds[idx],
-                {
-                  bucket: bucketName,
-                  index: idx,
-                  total: chunks.length,
-                  schemaVersion: BUNDLE_SCHEMA_VERSION,
-                  updatedAt,
-                  payloadJson
-                },
-                false
-              );
-            })
-          );
+      await fsBatchSet(colName, entries);
+      migratedDocs += entries.length;
+    } catch (batchErr) {
+      console.warn(`[LegacyBundleMigration] Batch failed for ${colName}, retrying doc-by-doc:`, batchErr?.message || batchErr);
+      for (const entry of entries) {
+        try {
+          await fsSetDoc(colName, entry.docId, entry.data, Boolean(entry.merge));
+          migratedDocs += 1;
+        } catch (docErr) {
+          allWritesOk = false;
+          console.error(`[LegacyBundleMigration] Doc write failed ${colName}/${entry.docId}:`, docErr?.message || docErr);
         }
-        const prevCount = Number(lastBundleWrittenCounts[bucketName]) || 0;
-        if (prevCount > chunks.length) {
-          await Promise.all(
-            Array.from({ length: prevCount - chunks.length }, (_, k) =>
-              fsDeleteDoc(BUNDLE_COL, `${BUNDLE_DOC_PREFIX}${bucketName}_${chunks.length + k}`).catch(() => {})
-            )
-          );
-        }
-        nextBucketsMeta[bucketName] = docIds;
-        nextChunkCounts[bucketName] = chunks.length;
-        lastBundleWrittenCounts[bucketName] = chunks.length;
       }
+    }
+  };
 
-      await fsSetDoc(
-        BUNDLE_COL,
-        BUNDLE_META_DOC_ID,
-        {
-          schemaVersion: BUNDLE_SCHEMA_VERSION,
-          updatedAt,
-          chunkMaxBytes: BUNDLE_CHUNK_MAX_BYTES,
-          buckets: nextBucketsMeta,
-          counts: {
-            users: store.usersById.size,
-            rooms: store.roomsById.size,
-            ranks: store.ranksByKey.size,
-            customFrames: store.customFramesById.size,
-            giftsCatalog: store.giftsCatalogById.size,
-            messages: Math.min(store.messagesById.size, MAX_CACHED_MESSAGES),
-            sessions: store.sessionsById.size
-          }
-        },
-        false
-      );
+  for (const [colName, map] of Object.entries(writeQueues)) {
+    if (map.size > 0) {
+      await writeCollectionSafe(colName, Array.from(map.values()));
+    }
+  }
 
-      lastBundleChunkCounts = nextChunkCounts;
-      lastBundleSavedAt = updatedAt;
-      lastFirestoreSyncAt = updatedAt;
-      return { ok: true, updatedAt, buckets: targets, chunkCounts: nextChunkCounts };
+  if (siteDirty) {
+    try {
+      await fsSetDoc('settings', 'site', getPublicSiteSettingsForFirestore(store.siteSettings), true);
+      migratedDocs += 1;
     } catch (err) {
-      // Re-queue failed buckets so they flush on the next attempt
-      targets.forEach((b) => dirtyBundleBuckets.add(b));
-      if (isQuotaExhaustedError(err)) {
-        markQuotaExhausted(err, 'saveDirtyBundles');
-      } else {
-        lastFirestoreError = `saveDirtyBundles: ${err?.message || err}`;
-        console.warn('[Bundle Save Warn]', err?.message || err);
-      }
-      return { ok: false, error: err?.message || String(err) };
-    } finally {
-      bundleFlushPromise = null;
-      if (dirtyBundleBuckets.size > 0 && bundleModeActive && !bundleFlushTimer && !shouldSkipFirestoreWrite()) {
-        const hasCriticalDirty = dirtyBundleBuckets.has('core') || dirtyBundleBuckets.has('users');
-        bundleFlushTimer = setTimeout(() => {
-          bundleFlushTimer = null;
-          if (dirtyBundleBuckets.size > 0 && bundleModeActive && !shouldSkipFirestoreWrite()) {
-            saveDirtyBundlesToFirestore().catch(() => {});
-          }
-        }, hasCriticalDirty ? CRITICAL_BUNDLE_FLUSH_DEBOUNCE_MS : BUNDLE_FLUSH_DEBOUNCE_MS);
-        if (typeof bundleFlushTimer.unref === 'function') bundleFlushTimer.unref();
-      }
-    }
-  })();
-
-  return bundleFlushPromise;
-}
-
-function scheduleBundleFlush(colName) {
-  const bucket = mapCollectionToBundleBucket(colName);
-  if (!bucket) return;
-  dirtyBundleBuckets.add(bucket);
-  if (!bundleModeActive || shouldSkipFirestoreWrite()) return;
-  const isCritical = bucket === 'core' || bucket === 'users';
-  const delayMs = isCritical ? CRITICAL_BUNDLE_FLUSH_DEBOUNCE_MS : BUNDLE_FLUSH_DEBOUNCE_MS;
-  if (bundleFlushTimer) {
-    if (!isCritical) return;
-    clearTimeout(bundleFlushTimer);
-    bundleFlushTimer = null;
-  }
-  bundleFlushTimer = setTimeout(() => {
-    bundleFlushTimer = null;
-    if (dirtyBundleBuckets.size > 0 && bundleModeActive && !shouldSkipFirestoreWrite()) {
-      saveDirtyBundlesToFirestore().catch(() => {});
-    }
-  }, delayMs);
-  if (typeof bundleFlushTimer.unref === 'function') bundleFlushTimer.unref();
-}
-
-async function tryLoadFromBundledStorage() {
-  const meta = await withTimeout(
-    fsGetDoc(BUNDLE_COL, BUNDLE_META_DOC_ID, { fromServer: true, bypassQuotaCooldown: true }),
-    8000,
-    'Firestore bundle_meta probe'
-  );
-  if (!meta || Number(meta.schemaVersion) !== BUNDLE_SCHEMA_VERSION || !meta.buckets || typeof meta.buckets !== 'object') {
-    return { loaded: false, reason: meta ? 'schema-mismatch' : 'missing-meta' };
-  }
-
-  const chunkRequests = [];
-  const chunkMetaList = [];
-  for (const bucketName of ALL_BUNDLE_BUCKETS) {
-    const docIds = Array.isArray(meta.buckets[bucketName]) ? meta.buckets[bucketName] : [];
-    for (const docId of docIds) {
-      const safeId = String(docId || '').trim();
-      if (!safeId.startsWith(BUNDLE_DOC_PREFIX)) {
-        return { loaded: false, reason: `invalid-chunk-id:${safeId}` };
-      }
-      chunkMetaList.push({ bucketName, docId: safeId });
-      chunkRequests.push(fsGetDoc(BUNDLE_COL, safeId, { fromServer: true }));
+      allWritesOk = false;
+      console.error('[LegacyBundleMigration] Failed saving settings/site:', err?.message || err);
     }
   }
-  if (chunkRequests.length === 0) {
-    return { loaded: false, reason: 'empty-meta' };
-  }
 
-  const botsPromise = fsGetDoc('admin_secrets', 'bots', { fromServer: true }).catch(() => null);
-  const [chunkDocs, botsDoc] = await withTimeout(
-    Promise.all([Promise.all(chunkRequests), botsPromise]),
-    20000,
-    'Firestore bundle chunks fetch'
-  );
-
-  const grouped = new Map();
-  for (const b of ALL_BUNDLE_BUCKETS) grouped.set(b, []);
-  const chunkCounts = {};
-  for (let i = 0; i < chunkMetaList.length; i += 1) {
-    const { bucketName, docId } = chunkMetaList[i];
-    const chDoc = chunkDocs[i];
-    if (!chDoc || typeof chDoc.payloadJson !== 'string') {
-      return { loaded: false, reason: `missing-chunk:${docId}` };
-    }
-    let parsed;
+  if (countersDirty) {
     try {
-      parsed = JSON.parse(chDoc.payloadJson);
-    } catch {
-      return { loaded: false, reason: `corrupt-chunk:${docId}` };
+      await fsSetDoc('counters', 'sequences', store.counters, true);
+      migratedDocs += 1;
+    } catch (err) {
+      allWritesOk = false;
+      console.error('[LegacyBundleMigration] Failed saving counters/sequences:', err?.message || err);
     }
-    if (!Array.isArray(parsed)) {
-      return { loaded: false, reason: `non-array-chunk:${docId}` };
+  }
+
+  let cleanedDocs = 0;
+  if (allWritesOk && docIdsToClean.length > 0) {
+    try {
+      await fsBatchDelete('settings', docIdsToClean);
+      cleanedDocs = docIdsToClean.length;
+    } catch (err) {
+      console.warn('[LegacyBundleMigration] Migration succeeded but cleanup of old bundle docs failed:', err?.message || err);
     }
-    grouped.get(bucketName).push(...parsed);
-    chunkCounts[bucketName] = (chunkCounts[bucketName] || 0) + 1;
+  } else if (!allWritesOk) {
+    console.warn('[LegacyBundleMigration] Kept legacy bundle docs intact because some writes failed; will retry on next boot.');
   }
 
-  if (degradedDefaultsActive) {
-    store.roomsById.clear();
-    store.ranksByKey.clear();
-  }
-
-  // Hydrate core first, then users, social, sessions, messages
-  for (const b of ALL_BUNDLE_BUCKETS) {
-    const ok = hydrateFromBundlePayload(b, grouped.get(b));
-    if (!ok) return { loaded: false, reason: `invalid-bucket:${b}` };
-  }
-
-  if (botsDoc && String(botsDoc.welcome_bot_gemini_key || '').trim()) {
-    store.siteSettings.welcome_bot_gemini_key = String(botsDoc.welcome_bot_gemini_key).replace(
-      /[\s\u200B-\u200D\uFEFF"'`]+/g,
-      ''
-    );
-  }
-
-  lastBundleChunkCounts = chunkCounts;
-  lastBundleWrittenCounts = { ...chunkCounts };
-  lastBundleSavedAt = String(meta.updatedAt || nowIso());
-  bundleModeActive = true;
-  return { loaded: true, reads: chunkRequests.length + 2, chunkCounts, updatedAt: lastBundleSavedAt };
+  return {
+    migrated: migratedDocs > 0 || cleanedDocs > 0,
+    migratedDocs,
+    cleanedDocs,
+    hasSiteSettingsDoc: sawSiteInBundle,
+    allWritesOk
+  };
 }
 
 function shouldSkipFirestoreWrite() {
@@ -2669,11 +2558,7 @@ function shouldSkipFirestoreWrite() {
 
 function enqueueSet(colName, docId, data, merge = false) {
   scheduleJsonSnapshot();
-  scheduleBundleFlush(colName);
   if (shouldSkipFirestoreWrite()) return Promise.resolve();
-  if (bundleModeActive && BUNDLE_HIGH_FREQ_COLS.has(String(colName || ''))) {
-    return Promise.resolve();
-  }
   return trackWrite(
     fsSetDoc(colName, docId, data, merge).catch((err) => {
       if (!isQuotaExhaustedError(err)) {
@@ -2686,11 +2571,7 @@ function enqueueSet(colName, docId, data, merge = false) {
 
 function enqueueDelete(colName, docId) {
   scheduleJsonSnapshot();
-  scheduleBundleFlush(colName);
   if (shouldSkipFirestoreWrite()) return Promise.resolve();
-  if (bundleModeActive && BUNDLE_HIGH_FREQ_COLS.has(String(colName || ''))) {
-    return Promise.resolve();
-  }
   return trackWrite(
     fsDeleteDoc(colName, docId).catch((err) => {
       if (!isQuotaExhaustedError(err)) {
@@ -2703,11 +2584,7 @@ function enqueueDelete(colName, docId) {
 
 function enqueueBatchDelete(colName, docIds) {
   scheduleJsonSnapshot();
-  scheduleBundleFlush(colName);
   if (shouldSkipFirestoreWrite()) return Promise.resolve();
-  if (bundleModeActive && BUNDLE_HIGH_FREQ_COLS.has(String(colName || ''))) {
-    return Promise.resolve();
-  }
   return trackWrite(
     fsBatchDelete(colName, docIds).catch((err) => {
       if (!isQuotaExhaustedError(err)) {
@@ -3737,226 +3614,6 @@ async function init(eventHooks = {}) {
     let loadedCollections;
     createFirestoreDriver();
 
-    // Fast-path: 1-read bundle_meta probe + ~7 chunk reads (Zero-Read Runtime afterwards!)
-    let bundleLoadResult = { loaded: false, reason: 'skipped' };
-    try {
-      bundleLoadResult = await tryLoadFromBundledStorage();
-    } catch (probeErr) {
-      lastInitError = probeErr?.message || 'Firestore bundle pre-flight probe failed';
-      if (isQuotaExhaustedError(probeErr)) {
-        markQuotaExhausted(probeErr, 'init bundle probe');
-        activateLocalFallback(lastInitError);
-        throw probeErr;
-      }
-      if (isNonRetryableFirestoreError(probeErr)) {
-        lastFirestoreError = lastInitError;
-        activateLocalFallback(lastInitError);
-        throw probeErr;
-      }
-      console.warn('Firestore bundle load warning (falling back to one-shot legacy load):', probeErr?.message || probeErr);
-    }
-
-    if (bundleLoadResult && bundleLoadResult.loaded) {
-      // One-shot cold-boot lossless merge: combine legacy/individual Firestore docs with chunked bundles
-      // so accounts, ranks, ruby balances, rooms, logos, and scheduled messages written outside/after the last bundle are never lost
-      const mergedBucketsDirty = new Set();
-      try {
-        const [
-          legUsers,
-          legRooms,
-          legRanks,
-          legSiteDoc,
-          legFrames,
-          legGifts,
-          legScheduled,
-          legCounters
-        ] = await withTimeout(
-          Promise.all([
-            fsGetAll('users', { fromServer: true }).catch(() => null),
-            fsGetAll('rooms', { fromServer: true }).catch(() => null),
-            fsGetAll('ranks', { fromServer: true }).catch(() => null),
-            fsGetDoc('settings', 'site', { fromServer: true }).catch(() => null),
-            fsGetAll('custom_frames', { fromServer: true }).catch(() => null),
-            fsGetAll('gifts_catalog', { fromServer: true }).catch(() => null),
-            fsGetAll('scheduled_messages', { fromServer: true }).catch(() => null),
-            fsGetDoc('counters', 'sequences', { fromServer: true }).catch(() => null)
-          ]),
-          15000,
-          'Firestore boot-time legacy merge'
-        );
-
-        if (legCounters && typeof legCounters === 'object') {
-          for (const [k, v] of Object.entries(legCounters)) {
-            const num = Number(v) || 0;
-            if (num > (Number(store.counters[k]) || 0)) {
-              store.counters[k] = num;
-              mergedBucketsDirty.add('core');
-            }
-          }
-        }
-
-        if (Array.isArray(legRanks)) {
-          for (const d of legRanks) {
-            const rk = normalizeRankDoc(d.id, d.data || {});
-            if (!rk?.key || Object.prototype.hasOwnProperty.call(LEGACY_ROLE_MIGRATION_MAP, rk.key)) continue;
-            const cur = store.ranksByKey.get(rk.key);
-            if (!cur || toMs(rk.updated_at) > toMs(cur.updated_at)) {
-              store.ranksByKey.set(rk.key, rk);
-              mergedBucketsDirty.add('core');
-            }
-          }
-        }
-
-        if (legSiteDoc && typeof legSiteDoc === 'object') {
-          const legSiteTs = Math.max(toMs(legSiteDoc.updated_at), Number(legSiteDoc.iconUpdatedAt) || 0);
-          const curSiteTs = Math.max(toMs(store.siteSettings?.updated_at), Number(store.siteSettings?.iconUpdatedAt) || 0);
-          if (legSiteTs > curSiteTs) {
-            const preservedKey = store.siteSettings?.welcome_bot_gemini_key || '';
-            const preservedLogo = store.siteSettings?.site_logo || '';
-            store.siteSettings = { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings, ...legSiteDoc, id: 1 };
-            if (preservedLogo && !String(legSiteDoc.site_logo || '').trim()) {
-              store.siteSettings.site_logo = preservedLogo;
-            }
-            if (preservedKey && !store.siteSettings.welcome_bot_gemini_key) {
-              store.siteSettings.welcome_bot_gemini_key = preservedKey;
-            }
-            mergedBucketsDirty.add('core');
-          } else if (!String(store.siteSettings?.site_logo || '').trim() && String(legSiteDoc.site_logo || '').trim()) {
-            store.siteSettings.site_logo = String(legSiteDoc.site_logo).trim();
-            mergedBucketsDirty.add('core');
-          }
-        }
-
-        if (Array.isArray(legRooms)) {
-          for (const d of legRooms) {
-            const rm = normalizeRoomDoc(d.id, d.data || {});
-            if (!rm?.id) continue;
-            const cur = store.roomsById.get(rm.id);
-            if (!cur) {
-              store.roomsById.set(rm.id, rm);
-              mergedBucketsDirty.add('core');
-            } else {
-              const legTs = toMs(rm.updated_at || d.data?.updated_at);
-              const curTs = toMs(cur.updated_at);
-              if (legTs > curTs) {
-                store.roomsById.set(rm.id, { ...cur, ...rm });
-                mergedBucketsDirty.add('core');
-              } else if (legTs === curTs) {
-                const legWp = String(rm.wallpaper_url || rm.bg_image_url || rm.background || '').trim();
-                const curWp = String(cur.wallpaper_url || cur.bg_image_url || cur.background || '').trim();
-                const legIcon = String(rm.image_url || '').trim();
-                const curIcon = String(cur.image_url || '').trim();
-                let patched = false;
-                const nextRm = { ...cur };
-                if (!curWp && legWp) {
-                  nextRm.wallpaper_url = legWp;
-                  nextRm.bg_image_url = legWp;
-                  nextRm.background = legWp;
-                  patched = true;
-                }
-                if ((!curIcon || curIcon === '/assets/rooms/default.svg') && legIcon && legIcon !== '/assets/rooms/default.svg') {
-                  nextRm.image_url = legIcon;
-                  nextRm.iconUrl = legIcon;
-                  patched = true;
-                }
-                if (patched) {
-                  store.roomsById.set(rm.id, nextRm);
-                  mergedBucketsDirty.add('core');
-                }
-              }
-            }
-          }
-        }
-
-        if (Array.isArray(legFrames)) {
-          for (const d of legFrames) {
-            const cf = normalizeCustomFrameDoc(d.id, d.data || {});
-            if (!cf) continue;
-            const cur = store.customFramesById.get(cf.id);
-            if (!cur || toMs(cf.updatedAt || cf.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
-              store.customFramesById.set(cf.id, cf);
-              mergedBucketsDirty.add('core');
-            }
-          }
-        }
-
-        if (Array.isArray(legGifts)) {
-          legGifts.forEach((d, idx) => {
-            const gf = normalizeGiftCatalogDoc(d.id, d.data || {}, idx);
-            if (!gf) return;
-            const cur = store.giftsCatalogById.get(gf.id);
-            if (!cur || toMs(gf.updatedAt || gf.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
-              store.giftsCatalogById.set(gf.id, gf);
-              mergedBucketsDirty.add('core');
-            }
-          });
-        }
-
-        if (Array.isArray(legScheduled)) {
-          for (const d of legScheduled) {
-            const sm = normalizeScheduledMessageDoc(d.id, d.data || {});
-            if (!sm?.id) continue;
-            const cur = store.scheduledMessagesById.get(sm.id);
-            if (!cur || toMs(sm.updatedAt || sm.updated_at) > toMs(cur.updatedAt || cur.updated_at)) {
-              store.scheduledMessagesById.set(sm.id, sm);
-              mergedBucketsDirty.add('core');
-            }
-          }
-        }
-
-        if (Array.isArray(legUsers)) {
-          for (const d of legUsers) {
-            const u = normalizeUserDoc(d.id, d.data || {});
-            if (!u?.id) continue;
-            const cur = store.usersById.get(u.id);
-            if (!cur) {
-              store.usersById.set(u.id, u);
-              store.counters.users = Math.max(store.counters.users, u.id);
-              mergedBucketsDirty.add('users');
-            } else {
-              const legUpd = Math.max(toMs(u.updated_at), Number(u.last_seen_ms) || 0, toMs(u.last_seen_at));
-              const curUpd = Math.max(toMs(cur.updated_at), Number(cur.last_seen_ms) || 0, toMs(cur.last_seen_at));
-              if (legUpd > curUpd) {
-                store.usersById.set(u.id, u);
-                mergedBucketsDirty.add('users');
-              }
-            }
-            store.counters.users = Math.max(store.counters.users, u.id);
-          }
-        }
-      } catch (mergeErr) {
-        console.warn('[Boot Merge Warn] Kept bundle data cleanly:', mergeErr?.message || mergeErr);
-      }
-
-      ensureSupremeOwnersInStore();
-      firestoreHydrated = true;
-      localFallbackActive = false;
-      degradedDefaultsActive = false;
-      initialized = true;
-      lastInitError = null;
-      quotaExhaustedUntil = 0;
-      quotaExhaustedMessage = null;
-      lastFirestoreError = null;
-      lastFirestoreSyncAt = nowIso();
-      if (mergedBucketsDirty.size > 0) {
-        mergedBucketsDirty.forEach((b) => dirtyBundleBuckets.add(b));
-        saveDirtyBundlesToFirestore().catch(() => {});
-      }
-      await writeAllOrganizedJsonFiles({ force: true });
-      if (!periodicJsonTimer) {
-        periodicJsonTimer = setInterval(() => {
-          if ((firestoreHydrated || hasVerifiedLocalBackup) && jsonSnapshotDirty) {
-            writeAllOrganizedJsonFiles().catch(() => {});
-          }
-        }, 15000);
-        if (typeof periodicJsonTimer.unref === 'function') periodicJsonTimer.unref();
-      }
-      console.log(
-        `Cloud Firestore connected via CHUNKED BUNDLES (~${bundleLoadResult.reads} bundle reads + boot merge, Zero-Read Runtime) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | chunks=${JSON.stringify(bundleLoadResult.chunkCounts)} | merged=${JSON.stringify([...mergedBucketsDirty])} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}, sessions=${store.sessionsById.size}`
-      );
-      return;
-    }
-
     let lastInitErr = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
@@ -4045,6 +3702,8 @@ async function init(eventHooks = {}) {
     let shouldStripKeyFromPublicSiteDoc = false;
     let legacyFramesDocData = null;
     let legacyGiftsDocData = null;
+    const legacyBundleDocIds = [];
+    const legacyBundleChunkDocs = [];
     for (const d of settingsDocs) {
       if (d.id === 'site') {
         hasSiteSettingsDoc = true;
@@ -4074,9 +3733,11 @@ async function init(eventHooks = {}) {
         legacyGiftsDocData = d.data;
       } else if (d.id === 'connectivity_probe' || d.id === 'probe_1') {
         enqueueDelete('settings', d.id);
-      } else if (String(d.id || '').startsWith(BUNDLE_DOC_PREFIX)) {
-        // Chunked bundle docs are managed separately by bundle loader/saver
-        continue;
+      } else if (d.id === LEGACY_BUNDLE_META_DOC_ID) {
+        legacyBundleDocIds.push(d.id);
+      } else if (String(d.id || '').startsWith(LEGACY_BUNDLE_DOC_PREFIX)) {
+        legacyBundleDocIds.push(d.id);
+        legacyBundleChunkDocs.push(d);
       }
     }
 
@@ -4331,6 +3992,32 @@ async function init(eventHooks = {}) {
 
     ensureSupremeOwnersInStore();
 
+    // One-time lossless migration from legacy chunked bundles back to direct Firestore collections
+    let legacyMigrationRes = { migrated: false, migratedDocs: 0, cleanedDocs: 0, hasSiteSettingsDoc };
+    if (legacyBundleChunkDocs.length > 0 || legacyBundleDocIds.length > 0) {
+      legacyMigrationRes = await migrateLegacyBundleDocsToCollections(
+        legacyBundleChunkDocs,
+        legacyBundleDocIds,
+        { hasSiteSettingsDoc }
+      );
+      if (legacyMigrationRes.hasSiteSettingsDoc) {
+        hasSiteSettingsDoc = true;
+      }
+      // Trim messages in RAM only after persisting any missing migrated messages
+      if (store.messagesById.size > MAX_CACHED_MESSAGES) {
+        const sortedMsgs = Array.from(store.messagesById.entries()).sort(
+          (a, b) =>
+            (Number(a[1]?.created_at_ms) || 0) - (Number(b[1]?.created_at_ms) || 0) ||
+            (Number(a[1]?.id) || 0) - (Number(b[1]?.id) || 0)
+        );
+        const dropCount = sortedMsgs.length - MAX_CACHED_MESSAGES;
+        for (let i = 0; i < dropCount; i += 1) {
+          store.messagesById.delete(sortedMsgs[i][0]);
+        }
+      }
+      ensureSupremeOwnersInStore();
+    }
+
     // Zero-Reset Policy for 15-rank hierarchy + one-time canonical restoration:
     // Restore canonical 15 rank names, order, colors, and permissions once while
     // strictly preserving any uploaded rank icons (`image_url` / custom `icon`) and member roles.
@@ -4443,14 +4130,7 @@ async function init(eventHooks = {}) {
     lastFirestoreSyncAt = nowIso();
     await writeAllOrganizedJsonFiles({ force: true });
 
-    // One-time migration: persist chunked bundles so all future cold boots take ~8 reads total
-    bundleModeActive = true;
-    const migrateRes = await saveDirtyBundlesToFirestore({ all: true }).catch((err) => ({
-      ok: false,
-      error: err?.message || String(err)
-    }));
-
-    // No persistent onSnapshot listeners attached — Zero-Read Runtime for 24/7 operation
+    // Direct per-collection Firestore mode: every write goes straight to its collection & RAM is updated immediately
     if (!periodicJsonTimer) {
       periodicJsonTimer = setInterval(() => {
         if ((firestoreHydrated || hasVerifiedLocalBackup) && jsonSnapshotDirty) {
@@ -4460,7 +4140,7 @@ async function init(eventHooks = {}) {
       if (typeof periodicJsonTimer.unref === 'function') periodicJsonTimer.unref();
     }
     console.log(
-      `Cloud Firestore connected ONE-SHOT (${fsMode} mode, bundled=${Boolean(migrateRes?.ok)}, no persistent listeners) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}, sessions=${store.sessionsById.size}`
+      `Cloud Firestore connected DIRECT ONE-SHOT (${fsMode} mode, direct collections, no bundling, migratedDocs=${legacyMigrationRes.migratedDocs}, cleanedBundleDocs=${legacyMigrationRes.cleanedDocs}) -> project=${FIREBASE_PROJECT_ID}, database=${FIRESTORE_DATABASE_ID} | JSON dir=${JSON_DATA_DIR} | users=${store.usersById.size}, rooms=${store.roomsById.size}, messages=${store.messagesById.size}, ranks=${store.ranksByKey.size}, sessions=${store.sessionsById.size}`
     );
   })().catch((err) => {
     cleanupPendingListeners();
@@ -4496,9 +4176,9 @@ function getStorageStatus() {
     hasVerifiedLocalBackup,
     degradedDefaultsActive,
     persistentListeners: false,
-    bundleModeActive,
-    lastBundleSavedAt,
-    bundleChunkCounts: { ...lastBundleChunkCounts },
+    bundleModeActive: false,
+    lastBundleSavedAt: null,
+    bundleChunkCounts: {},
     quotaExhausted,
     quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
     initError: lastInitError,
@@ -6009,8 +5689,10 @@ async function refreshUserFromDb(id, { force = false } = {}) {
   const now = Date.now();
   const prevStamp = userRefreshStampById.get(num) || 0;
   const existing = findUserById(num);
-  // Zero-Read Runtime: once initialized, serve 100% from RAM with zero Firestore reads (even if force=true)
-  if (initialized || isQuotaCooldownActive()) {
+  if (isQuotaCooldownActive()) {
+    return existing || null;
+  }
+  if (!force && initialized) {
     return existing || null;
   }
   if (!force && existing && now - prevStamp < USER_REFRESH_TTL_MS) {
@@ -6045,7 +5727,7 @@ async function ensureSessionLoadedById(sessionId) {
   if (!sid) return null;
   const cached = getUserSession(sid);
   if (cached) return cached;
-  if (initialized || isQuotaCooldownActive()) return null;
+  if (isQuotaCooldownActive()) return null;
   const missKey = `sess:${sid}`;
   const lastMiss = userMissCooldownByKey.get(missKey) || 0;
   if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
@@ -6522,12 +6204,6 @@ function deleteUserAccountPermanently(targetInput, options = {}) {
   }
   revokeAllSessionsForUser(targetKey);
 
-  // Force bundle sync across affected buckets & local JSON snapshot so deleted orphan/duplicate never returns
-  dirtyBundleBuckets.add('users');
-  dirtyBundleBuckets.add('core');
-  dirtyBundleBuckets.add('social');
-  dirtyBundleBuckets.add('sessions');
-  scheduleBundleFlush('users');
   scheduleJsonSnapshot();
 
   return {
@@ -8911,7 +8587,11 @@ function getAdminLogs(limit = 100) {
 
 function deleteAdminLogsFromStore(logIds = [], { clearAll = false } = {}) {
   let deleted = 0;
+  const deletedDocIds = [];
   if (clearAll) {
+    for (const lid of store.adminLogsById.keys()) {
+      deletedDocIds.push(`log_${lid}`);
+    }
     deleted = store.adminLogsById.size;
     store.adminLogsById.clear();
   } else {
@@ -8919,12 +8599,15 @@ function deleteAdminLogsFromStore(logIds = [], { clearAll = false } = {}) {
       const lid = Number(rawId);
       if (Number.isFinite(lid) && lid > 0 && store.adminLogsById.delete(lid)) {
         deleted += 1;
+        deletedDocIds.push(`log_${lid}`);
       }
     }
   }
   if (deleted > 0) {
     scheduleJsonSnapshot();
-    scheduleBundleFlush('reports');
+    if (deletedDocIds.length > 0) {
+      enqueueBatchDelete('reports', deletedDocIds);
+    }
   }
   return deleted;
 }
@@ -9811,9 +9494,9 @@ module.exports = {
       localFallbackActive,
       hasVerifiedLocalBackup,
       degradedDefaultsActive,
-      bundleModeActive,
-      lastBundleSavedAt,
-      bundleChunkCounts: { ...lastBundleChunkCounts },
+      bundleModeActive: false,
+      lastBundleSavedAt: null,
+      bundleChunkCounts: {},
       quotaExhausted,
       quotaCooldownUntil: quotaExhausted ? new Date(quotaExhaustedUntil).toISOString() : null,
       initError: lastInitError,

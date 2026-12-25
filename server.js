@@ -6523,19 +6523,6 @@ async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } 
     deletedCount = Math.max(deletedCount, db.deleteAdminLogsFromStore([...idSet], { clearAll }));
   }
 
-  // If bundle mode is active, the 3s debounced bundle flush persists the deletion with zero reads
-  if (health?.bundleModeActive) {
-    for (const id of idSet) deletedAdminLogIds.add(id);
-    if (clearAll) {
-      let maxId = deletedAdminLogsUpToId;
-      for (const id of idSet) {
-        if (id > maxId) maxId = id;
-      }
-      deletedAdminLogsUpToId = maxId;
-    }
-    return { deletedCount: Math.max(deletedCount, idSet.size), deletedIds: [...idSet] };
-  }
-
   if (mode === 'admin') {
     const adminApp = require('firebase-admin/app');
     const adminFs = require('firebase-admin/firestore');
@@ -14169,11 +14156,8 @@ const roomPruneInFlight = new Set();
 const roomLastPrunedAtMap = new Map();
 
 async function pruneRoomMessagesQuietly(roomId) {
-  // Zero-Read Runtime: db.js automatically caps messages in RAM and chunked bundles to the newest 500.
   const rid = String(roomId || '').trim();
-  if (rid) roomLastPrunedAtMap.set(rid, Date.now());
-  return;
-
+  if (!rid || roomPruneInFlight.has(rid)) return;
   roomPruneInFlight.add(rid);
   try {
     const mode = db.getStorageStatus?.()?.mode || 'client';
