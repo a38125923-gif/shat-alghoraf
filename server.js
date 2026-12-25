@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const express = require('express');
 const bcrypt = require('bcryptjs');
@@ -502,7 +503,7 @@ const SITEMAP_XML_FALLBACK = [
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   '  <url>',
   '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-24</lastmod>',
+  '    <lastmod>2026-12-25</lastmod>',
   '    <changefreq>daily</changefreq>',
   '    <priority>1.0</priority>',
   '  </url>',
@@ -526,10 +527,23 @@ app.get('/sitemap.xml', (_req, res) => {
 const ROBOTS_TXT_FALLBACK = [
   'User-agent: *',
   'Allow: /',
-  'Allow: /api/app-icon.png',
   'Disallow: /admin',
-  'Disallow: /admin-panel.js',
   'Disallow: /private_admin',
+  'Disallow: /api/admin/',
+  'Disallow: /api/owner/',
+  '',
+  'User-agent: Googlebot',
+  'Allow: /',
+  '',
+  'User-agent: Googlebot-Image',
+  'Allow: /',
+  '',
+  'User-agent: Google-Extended',
+  'Allow: /',
+  '',
+  'User-agent: Bingbot',
+  'Allow: /',
+  '',
   'Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml'
 ].join('\n') + '\n';
 
@@ -567,6 +581,7 @@ try {
 let cachedIconVersion = 5;
 let cachedManifestJsonStr = '';
 let cachedIndexHtmlBuf = null;
+let cachedIndexHtmlGzipBuf = null;
 let cachedIndexHtmlEtag = '';
 
 function buildDynamicManifestJsonString(iconVer) {
@@ -677,6 +692,11 @@ function rebuildCachedIconVersionOutputs(iconUpdatedAt) {
     `$1?v=${nextVer}$2`
   );
   cachedIndexHtmlBuf = Buffer.from(renderedHtml, 'utf8');
+  try {
+    cachedIndexHtmlGzipBuf = zlib.gzipSync(cachedIndexHtmlBuf, { level: 6 });
+  } catch {
+    cachedIndexHtmlGzipBuf = null;
+  }
   cachedIndexHtmlEtag = `"idx-${BUILD_ASSET_VERSION}-i${nextVer}"`;
   cachedManifestJsonStr = buildDynamicManifestJsonString(nextVer);
 }
@@ -718,10 +738,30 @@ app.get('/', (req, res) => {
     else res.removeHeader('Content-Security-Policy');
   }
   res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
-  res.setHeader('ETag', cachedIndexHtmlEtag);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('X-Robots-Tag', 'index, follow, max-image-preview:large, max-snippet:-1');
-  return res.status(200).send(cachedIndexHtmlBuf);
+  res.setHeader('X-Robots-Tag', 'index, follow, max-snippet:-1, max-image-preview:large');
+  res.setHeader('Vary', 'Accept-Encoding');
+  const wantsGzip =
+    Boolean(cachedIndexHtmlGzipBuf) &&
+    /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  const responseEtag = wantsGzip ? `W/${cachedIndexHtmlEtag}` : cachedIndexHtmlEtag;
+  res.setHeader('ETag', responseEtag);
+  const inm = String(req.headers['if-none-match'] || '').trim();
+  if (
+    inm &&
+    (inm === responseEtag || inm === cachedIndexHtmlEtag || inm === `W/${cachedIndexHtmlEtag}`)
+  ) {
+    return res.status(304).end();
+  }
+  if (wantsGzip) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', cachedIndexHtmlGzipBuf.length);
+    if (req.method === 'HEAD') return res.status(200).end();
+    return res.status(200).end(cachedIndexHtmlGzipBuf);
+  }
+  res.setHeader('Content-Length', cachedIndexHtmlBuf.length);
+  if (req.method === 'HEAD') return res.status(200).end();
+  return res.status(200).end(cachedIndexHtmlBuf);
 });
 
 app.use('/uploads', express.static(UPLOAD_ROOT, { maxAge: '7d' }));
