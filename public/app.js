@@ -4080,13 +4080,34 @@
     return up.url;
   }
 
-  function applyRoomIconsMapToState(iconsMap) {
+  const lastLocalRoomIconSetAt = new Map();
+
+  function applyRoomIconsMapToState(iconsMap, { fromRemote = false } = {}) {
     const src = iconsMap && typeof iconsMap === 'object' ? iconsMap : {};
     const clean = {};
+    const now = Date.now();
     Object.keys(src).forEach((rid) => {
       const k = String(rid || '').trim();
-      if (k) clean[k] = String(src[rid] || '').trim();
+      if (!k) return;
+      if (fromRemote) {
+        const localAt = lastLocalRoomIconSetAt.get(k) || 0;
+        if (localAt && now - localAt < 15000 && state.roomIconsById && Object.prototype.hasOwnProperty.call(state.roomIconsById, k)) {
+          clean[k] = state.roomIconsById[k];
+          return;
+        }
+      }
+      clean[k] = String(src[rid] || '').trim();
     });
+    if (fromRemote && state.roomIconsById) {
+      Object.keys(state.roomIconsById).forEach((k) => {
+        if (!Object.prototype.hasOwnProperty.call(clean, k)) {
+          const localAt = lastLocalRoomIconSetAt.get(k) || 0;
+          if (localAt && now - localAt < 15000) {
+            clean[k] = state.roomIconsById[k];
+          }
+        }
+      });
+    }
     state.roomIconsById = clean;
     if (Array.isArray(state.rooms)) {
       state.rooms = state.rooms.map((r) => (r && r.id && Object.prototype.hasOwnProperty.call(clean, r.id)
@@ -4121,7 +4142,7 @@
       try {
         const snap = await getDoc(ref);
         if (snap.exists()) {
-          applyRoomIconsMapToState(snap.data()?.icons || {});
+          applyRoomIconsMapToState(snap.data()?.icons || {}, { fromRemote: true });
         }
       } catch {
         // ignore initial read error
@@ -4129,39 +4150,64 @@
       if (!state.token || roomIconsUnsub) return;
       roomIconsUnsub = onSnapshot(ref, (snap) => {
         if (!state.token) return;
-        applyRoomIconsMapToState(snap.exists() ? (snap.data()?.icons || {}) : {});
+        applyRoomIconsMapToState(snap.exists() ? (snap.data()?.icons || {}) : {}, { fromRemote: true });
       }, () => {});
     } catch {
       // ignore listener setup error
     }
   }
 
+  function runPromiseWithSoftTimeout(promise, ms = 2500) {
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ __timedOut: true }), Math.max(200, Number(ms) || 2500));
+    });
+    return Promise.race([
+      Promise.resolve(promise).catch(() => ({ __failed: true })),
+      timeout
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
   async function saveRoomIconToFirebase(roomId, iconUrl) {
     const cleanId = String(roomId || '').trim();
     if (!cleanId) return '';
     const cleanUrl = String(iconUrl || '').trim();
-    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
-      throw new Error('إعدادات Firebase غير متاحة حالياً.');
-    }
-    const sdk = await window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig);
-    if (!sdk?.db || !sdk?.mods?.fsMod) {
-      throw new Error('تعذر الاتصال بقاعدة بيانات Firebase.');
-    }
-    const { doc, setDoc } = sdk.mods.fsMod;
     const nextIcons = { ...(state.roomIconsById || {}), [cleanId]: cleanUrl };
-    await Promise.all([
-      setDoc(doc(sdk.db, 'site_settings', 'room_icons'), {
-        icons: { [cleanId]: cleanUrl },
-        updatedAt: Date.now(),
-        updatedBy: String(state.user?.key || state.user?.name || 'owner')
-      }, { merge: true }),
-      setDoc(doc(sdk.db, 'rooms', cleanId), {
-        iconUrl: cleanUrl,
-        image_url: cleanUrl,
-        updatedAt: Date.now()
-      }, { merge: true })
-    ]);
+    lastLocalRoomIconSetAt.set(cleanId, Date.now());
     applyRoomIconsMapToState(nextIcons);
+
+    if (!state.firebaseWebConfig?.apiKey || !window.AsilRealtime?.ensureFirebaseWebSdk) {
+      return cleanUrl;
+    }
+    try {
+      const sdk = await runPromiseWithSoftTimeout(
+        window.AsilRealtime.ensureFirebaseWebSdk(state.firebaseWebConfig),
+        2500
+      );
+      if (!sdk || sdk.__timedOut || sdk.__failed || !sdk?.db || !sdk?.mods?.fsMod) {
+        return cleanUrl;
+      }
+      const { doc, setDoc } = sdk.mods.fsMod;
+      await runPromiseWithSoftTimeout(
+        Promise.all([
+          setDoc(doc(sdk.db, 'site_settings', 'room_icons'), {
+            icons: { [cleanId]: cleanUrl },
+            updatedAt: Date.now(),
+            updatedBy: String(state.user?.key || state.user?.name || 'owner')
+          }, { merge: true }),
+          setDoc(doc(sdk.db, 'rooms', cleanId), {
+            iconUrl: cleanUrl,
+            image_url: cleanUrl,
+            updatedAt: Date.now()
+          }, { merge: true })
+        ]),
+        2500
+      );
+    } catch (err) {
+      console.warn('[saveRoomIconToFirebase] background sync skipped:', err?.message || err);
+    }
     return cleanUrl;
   }
 
@@ -16758,12 +16804,13 @@
       const rawFile = e.target.files?.[0];
       const rm = state.editingTargetRoom || state.currentRoom;
       if (!rawFile || !rm) return;
-      const wpLbl = document.querySelector('label[for="rmSettingsWpFile"]');
-      const prevWpLblHtml = wpLbl ? wpLbl.innerHTML : '';
-      if (wpLbl) {
-        wpLbl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري رفع الخلفية...';
-        wpLbl.style.pointerEvents = 'none';
-        wpLbl.style.opacity = '0.7';
+      const wpBtn = $('rmSettingsWpUploadBtn') || document.querySelector('label[for="rmSettingsWpFile"]');
+      const prevWpBtnHtml = wpBtn ? wpBtn.innerHTML : '';
+      if (wpBtn) {
+        wpBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري رفع الخلفية...';
+        if ('disabled' in wpBtn) wpBtn.disabled = true;
+        wpBtn.style.pointerEvents = 'none';
+        wpBtn.style.opacity = '0.7';
       }
       try {
         const processed = await processAppImageFile(rawFile, 'wallpaper');
@@ -16772,15 +16819,19 @@
           timeoutMs: 0,
           body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
         });
-        syncRoomWpPreview(up?.url || '');
-        showToast('تم الحفظ ✓ — اضغط «حفظ إعدادات الغرفة» لتثبيت الخلفية.');
+        if (!up?.url) {
+          throw new Error('تعذر رفع خلفية الغرفة، لم يُرجع الخادم رابط الصورة.');
+        }
+        syncRoomWpPreview(up.url);
+        showToast('تم رفع الخلفية ✓ — اضغط «حفظ إعدادات الغرفة» لتثبيتها.');
       } catch (err) {
         showToast(err?.message || 'تعذر رفع خلفية الغرفة.', true);
       } finally {
-        if (wpLbl) {
-          wpLbl.innerHTML = prevWpLblHtml;
-          wpLbl.style.pointerEvents = '';
-          wpLbl.style.opacity = '';
+        if (wpBtn) {
+          wpBtn.innerHTML = prevWpBtnHtml || '<i class="fa-solid fa-cloud-arrow-up"></i> رفع خلفية (صورة أو GIF)';
+          if ('disabled' in wpBtn) wpBtn.disabled = false;
+          wpBtn.style.pointerEvents = '';
+          wpBtn.style.opacity = '';
         }
         e.target.value = '';
       }
@@ -16823,10 +16874,11 @@
           body
         });
         if (isOwner) {
-          await saveRoomIconToFirebase(rm.id, iconUrl);
+          // Non-blocking background sync: updates local state immediately and never hangs the save button
+          Promise.resolve(saveRoomIconToFirebase(rm.id, iconUrl)).catch(() => {});
         }
         if (res?.room) {
-          const mergedRoom = isOwner ? { ...res.room, iconUrl, image_url: iconUrl } : res.room;
+          const mergedRoom = isOwner ? { ...res.room, iconUrl, image_url: iconUrl || res.room.image_url } : res.room;
           const idx = (state.rooms || []).findIndex((x) => x.id === mergedRoom.id);
           if (idx >= 0) state.rooms[idx] = { ...state.rooms[idx], ...mergedRoom };
           if (state.currentRoom?.id === mergedRoom.id) {
@@ -16845,7 +16897,7 @@
       } finally {
         if (saveRoomBtn) {
           saveRoomBtn.disabled = false;
-          saveRoomBtn.innerHTML = prevRoomBtnHtml || 'حفظ إعدادات الغرفة';
+          saveRoomBtn.innerHTML = prevRoomBtnHtml || 'حفظ إعدادات الغرفة وتطبيقها';
         }
       }
     });

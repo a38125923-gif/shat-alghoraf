@@ -7027,6 +7027,7 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     description,
     icon,
     imageUrl,
+    iconUrl,
     bgTheme,
     wallpaperUrl,
     bgCustom,
@@ -7039,8 +7040,9 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     ownerPerms,
     ownerAllowedRoles
   } = req.body || {};
-  if (imageUrl) {
-    const chk = validateHttpsOrLocalUrl(imageUrl, { allowDataImage: true });
+  const resolvedImageUrl = imageUrl !== undefined ? imageUrl : iconUrl;
+  if (resolvedImageUrl) {
+    const chk = validateHttpsOrLocalUrl(resolvedImageUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `صورة الغرفة: ${chk.error}` });
   }
   if (wallpaperUrl) {
@@ -7055,7 +7057,7 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     name: cleanName,
     description,
     icon,
-    imageUrl,
+    imageUrl: resolvedImageUrl,
     bgTheme,
     wallpaperUrl,
     bgCustom,
@@ -7089,9 +7091,13 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه الغرفة.' });
   }
   const patch = { ...(req.body || {}) };
-  if (patch.imageUrl) {
-    const chk = validateHttpsOrLocalUrl(patch.imageUrl, { allowDataImage: true });
+  const resolvedPatchImageUrl = patch.imageUrl !== undefined ? patch.imageUrl : patch.iconUrl;
+  if (resolvedPatchImageUrl) {
+    const chk = validateHttpsOrLocalUrl(resolvedPatchImageUrl, { allowDataImage: true });
     if (!chk.ok) return res.status(400).json({ error: `صورة الغرفة: ${chk.error}` });
+    patch.imageUrl = resolvedPatchImageUrl;
+  } else if (patch.imageUrl === undefined && patch.iconUrl !== undefined) {
+    patch.imageUrl = '';
   }
   if (patch.wallpaperUrl) {
     const chk = validateHttpsOrLocalUrl(patch.wallpaperUrl, { allowDataImage: true });

@@ -2935,6 +2935,9 @@
               timeoutMs: 0,
               body: { imageData: processed.dataUrl, fileName: processed.fileName || 'wallpaper.jpg' }
             });
+            if (!up?.url) {
+              throw new Error('تعذر رفع صورة خلفية الغرفة، يرجى المحاولة مرة أخرى.');
+            }
             wallpaperUrl = up.url;
           }
           const iconUrl = isOwner ? ($('admRoomIconUrlVal')?.value?.trim() || '') : '';
@@ -2977,7 +2980,8 @@
             savedRoomId = postRes?.room?.id || '';
           }
           if (isOwner && savedRoomId && typeof rawCtx.saveRoomIconToFirebase === 'function') {
-            await rawCtx.saveRoomIconToFirebase(savedRoomId, iconUrl);
+            // Non-blocking background sync: local state updates instantly and save completes immediately
+            Promise.resolve(rawCtx.saveRoomIconToFirebase(savedRoomId, iconUrl)).catch(() => {});
           }
           showToast(isEditingRm ? 'تم الحفظ ✓ — تم حفظ تعديلات الغرفة!' : 'تم الحفظ ✓ — تمت إضافة الغرفة!');
           if ($('admRoomWallpaperFile')) $('admRoomWallpaperFile').value = '';
