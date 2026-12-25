@@ -3420,6 +3420,12 @@ app.post('/api/auth/firebase', async (req, res) => {
     }
 
     let row = (fuid && db.findUserByFirebaseUid(fuid)) || (cleanEmail ? db.findUserByIdentifier(cleanEmail) : null);
+    if (!row && cleanEmail && !db.isHydrated?.()) {
+      row = await db.ensureUserLoadedByEmail(cleanEmail);
+    }
+    if (!row && !db.isHydrated?.()) {
+      return res.status(503).json({ error: 'جارٍ مزامنة بيانات الخادم، يرجى المحاولة بعد لحظات.' });
+    }
 
     if (!isSup) {
       const settings = db.getSiteSettings();
@@ -3516,6 +3522,9 @@ app.post('/api/register', async (req, res) => {
 
     const { ip, deviceId, fingerprint, userAgent, country } = getClientTelemetry(req);
     const isSup = db.isSupremeOwnerEmail(cleanEmail);
+    if (!db.isHydrated?.()) {
+      return res.status(503).json({ error: 'جارٍ مزامنة بيانات الخادم، يرجى المحاولة بعد لحظات.' });
+    }
     const settings = db.getSiteSettings();
     if (!isSup && Number(settings.allow_register ?? 1) === 0) {
       return res.status(403).json({ error: 'التسجيل الجديد مقفل حالياً من قبل صاحب الموقع.', locked: true });
@@ -3623,8 +3632,10 @@ app.post('/api/login', async (req, res) => {
     }
 
     let row = db.findUserByIdentifier(cleanId);
-    if (!row && cleanId.includes('@')) {
-      row = await db.ensureUserLoadedByEmail(cleanId);
+    if (!row && !db.isHydrated?.()) {
+      row = cleanId.includes('@')
+        ? await db.ensureUserLoadedByEmail(cleanId)
+        : await db.ensureUserLoadedByUsername?.(cleanId);
     }
     if (!row) {
       if (!isSupAttempt) recordRateLimitHit(failIpKey, 180000);
@@ -14156,7 +14167,10 @@ const roomPruneInFlight = new Set();
 const roomLastPrunedAtMap = new Map();
 
 async function pruneRoomMessagesQuietly(roomId) {
+  // Zero extra runtime reads: db.js automatically caps messages in RAM to newest 500 without scanning Firestore.
   const rid = String(roomId || '').trim();
+  if (rid) roomLastPrunedAtMap.set(rid, Date.now());
+  return;
   if (!rid || roomPruneInFlight.has(rid)) return;
   roomPruneInFlight.add(rid);
   try {
@@ -14447,8 +14461,8 @@ async function gracefulShutdown(signal) {
   console.log(`Received ${signal}, flushing pending Firestore writes...`);
   try {
     server.close(() => {});
-    if (dbReady) {
-      await db.flushWrites({ waitJson: true, maxWaitMs: 6000 });
+    if (typeof db.flushWrites === 'function') {
+      await db.flushWrites({ waitJson: false, maxWaitMs: 3000 });
     }
   } catch {
     // ignore

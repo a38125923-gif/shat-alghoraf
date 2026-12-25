@@ -21687,9 +21687,24 @@
           cancelAnimationFrame(roomUsersRafId);
           roomUsersRafId = 0;
         }
+        if (state.muteTimer) {
+          clearInterval(state.muteTimer);
+          state.muteTimer = null;
+        }
+        if (state.diceCooldownTimer) {
+          clearInterval(state.diceCooldownTimer);
+          state.diceCooldownTimer = null;
+        }
         return;
       }
       syncMicWaveLoop();
+      if (state.activeMute && Number(state.activeMute.expiresAtMs || 0) > Date.now() && !state.muteTimer) {
+        updateMutedStateUI(state.activeMute);
+      }
+      if (state.lastDiceRollAt && Date.now() - state.lastDiceRollAt < DICE_COOLDOWN_MS && !state.diceCooldownTimer) {
+        syncDiceButtonCooldownUi();
+        state.diceCooldownTimer = setInterval(syncDiceButtonCooldownUi, 350);
+      }
       const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = Date.now();
       if (isOnline && (evt?.persisted || now - _lastVersionCheckAt > 30000 || state.pendingAppUpdateVersion)) {

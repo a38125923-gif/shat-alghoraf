@@ -1460,7 +1460,8 @@ function getDbStats() {
     bundleModeActive: false,
     lastBundleSavedAt: null,
     bundleChunkCounts: {},
-    zeroReadRuntime: false,
+    zeroReadRuntime: firestoreHydrated && !quotaExhausted,
+    isHydrated: firestoreHydrated,
     lastSyncAt: lastFirestoreSyncAt,
     lastError: lastFirestoreError,
     checkedAt: nowIso()
@@ -2552,8 +2553,21 @@ async function migrateLegacyBundleDocsToCollections(legacyChunkDocs, legacyBundl
   };
 }
 
+function getRecordTimestampMs(rec) {
+  if (!rec || typeof rec !== 'object') return 0;
+  const numMs = Number(rec.created_at_ms ?? rec.timestamp ?? rec.updated_at_ms);
+  if (Number.isFinite(numMs) && numMs > 0) return numMs;
+  return toMs(rec.created_at || rec.updated_at || rec.createdAt || rec.updatedAt || '');
+}
+
+function compareNewestFirst(a, b) {
+  const diff = getRecordTimestampMs(b) - getRecordTimestampMs(a);
+  if (diff !== 0) return diff;
+  return (Number(b?.id) || 0) - (Number(a?.id) || 0);
+}
+
 function shouldSkipFirestoreWrite() {
-  return isQuotaCooldownActive() || (localFallbackActive && degradedDefaultsActive && !firestoreHydrated);
+  return isQuotaCooldownActive() || !firestoreHydrated;
 }
 
 function enqueueSet(colName, docId, data, merge = false) {
@@ -3595,13 +3609,13 @@ async function init(eventHooks = {}) {
         fsGetLimited('muted_users', { maxDocs: 200 }),
         fsGetLimited('bans', { maxDocs: 100 }),
         fsGetLimited('mutes', { maxDocs: 100 }),
-        fsGetLimited('private_messages', { orderField: 'id', maxDocs: 250, direction: 'desc' }),
+        fsGetLimited('private_messages', { orderField: 'created_at', maxDocs: 250, direction: 'desc' }),
         fsGetLimited('friendships', { maxDocs: 500 }),
-        fsGetLimited('wall_posts', { maxDocs: 300 }),
-        fsGetLimited('reports', { maxDocs: 250 }),
-        fsGetLimited('notifications', { orderField: 'id', maxDocs: 150, direction: 'desc' }),
+        fsGetLimited('wall_posts', { orderField: 'created_at', maxDocs: 300, direction: 'desc' }),
+        fsGetLimited('reports', { orderField: 'created_at', maxDocs: 250, direction: 'desc' }),
+        fsGetLimited('notifications', { orderField: 'created_at', maxDocs: 150, direction: 'desc' }),
         fsGetAll('counters', { fromServer: true }),
-        fsGetLimited('user_sessions', { maxDocs: 500 }),
+        fsGetLimited('user_sessions', { orderField: 'last_seen_at', maxDocs: 500, direction: 'desc' }),
         fsGetAll('admin_secrets', { fromServer: true }),
         fsGetAll('scheduled_messages', { fromServer: true }),
         fsGetLimited('staff_activity', { maxDocs: 200 }),
@@ -4172,6 +4186,7 @@ function getStorageStatus() {
     mode: fsMode,
     firestoreHealthy: firestoreHydrated && !lastFirestoreError && !quotaExhausted,
     firestoreHydrated,
+    isHydrated: firestoreHydrated,
     localFallbackActive,
     hasVerifiedLocalBackup,
     degradedDefaultsActive,
@@ -5615,8 +5630,8 @@ async function ensureUserLoadedById(id) {
   if (!num || Number.isNaN(num)) return null;
   const cached = findUserById(num);
   if (cached) return cached;
-  // Once live onSnapshot('users') is active, avoid extra Firestore reads for non-existent users
-  if (initialized || isQuotaCooldownActive()) return null;
+  // Zero extra runtime reads once hydrated; only query Firebase directly during cold boot before hydration finishes
+  if (firestoreHydrated || isQuotaCooldownActive()) return null;
   const missKey = `id:${num}`;
   const lastMiss = userMissCooldownByKey.get(missKey) || 0;
   if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
@@ -5644,8 +5659,8 @@ async function ensureUserLoadedByEmail(email) {
   if (!cleanEmail) return null;
   const cached = findUserByIdentifier(cleanEmail);
   if (cached) return cached;
-  // Once live onSnapshot('users') is active, all users are in memory; never run full-collection scans on login
-  if (initialized || isQuotaCooldownActive()) return null;
+  // Zero extra runtime reads once hydrated; only query Firebase directly during cold boot before hydration finishes
+  if (firestoreHydrated || isQuotaCooldownActive()) return null;
   const missKey = `email:${cleanEmail}`;
   const lastMiss = userMissCooldownByKey.get(missKey) || 0;
   if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
@@ -5683,16 +5698,58 @@ async function ensureUserLoadedByEmail(email) {
   return findUserByIdentifier(cleanEmail);
 }
 
+async function ensureUserLoadedByUsername(username) {
+  const cleanName = String(username || '').trim();
+  if (!cleanName) return null;
+  const cached = findUserByIdentifier(cleanName);
+  if (cached) return cached;
+  // Zero extra runtime reads once hydrated; only query Firebase directly during cold boot before hydration finishes
+  if (firestoreHydrated || isQuotaCooldownActive()) return null;
+  const missKey = `uname:${cleanName.toLowerCase()}`;
+  const lastMiss = userMissCooldownByKey.get(missKey) || 0;
+  if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
+  try {
+    let matchedDocs = [];
+    if (fsMode === 'admin' && fsAdminDb) {
+      const snap = await withTimeout(
+        fsAdminDb.collection('users').where('username', '==', cleanName).limit(1).get(),
+        3000,
+        null
+      );
+      if (snap && Array.isArray(snap.docs)) {
+        matchedDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+      }
+    } else if (fsMode === 'client' && fsClientDb) {
+      const q = query(collection(fsClientDb, 'users'), where('username', '==', cleanName), limit(1));
+      const snap = await withTimeout(getDocsFromServer(q), 3000, null);
+      if (snap && Array.isArray(snap.docs)) {
+        matchedDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+      }
+    }
+    for (const d of matchedDocs) {
+      const norm = normalizeUserDoc(d.id, d.data || {});
+      if (norm.id && !store.usersById.has(norm.id)) {
+        store.usersById.set(norm.id, norm);
+        store.counters.users = Math.max(store.counters.users, norm.id);
+      }
+    }
+    if (matchedDocs.length === 0) userMissCooldownByKey.set(missKey, Date.now());
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markQuotaExhausted(err, 'ensureUserLoadedByUsername');
+    userMissCooldownByKey.set(missKey, Date.now());
+    console.warn(`[ensureUserLoadedByUsername] Firestore lookup error:`, err?.message || err);
+  }
+  return findUserByIdentifier(cleanName);
+}
+
 async function refreshUserFromDb(id, { force = false } = {}) {
   const num = Number(id);
   if (!num || Number.isNaN(num)) return null;
   const now = Date.now();
   const prevStamp = userRefreshStampById.get(num) || 0;
   const existing = findUserById(num);
-  if (isQuotaCooldownActive()) {
-    return existing || null;
-  }
-  if (!force && initialized) {
+  // Zero extra runtime reads once hydrated: serve strictly from RAM (< 30ms)
+  if (firestoreHydrated || isQuotaCooldownActive()) {
     return existing || null;
   }
   if (!force && existing && now - prevStamp < USER_REFRESH_TTL_MS) {
@@ -5727,7 +5784,8 @@ async function ensureSessionLoadedById(sessionId) {
   if (!sid) return null;
   const cached = getUserSession(sid);
   if (cached) return cached;
-  if (isQuotaCooldownActive()) return null;
+  // Zero extra runtime reads once hydrated; only query Firebase directly during cold boot before hydration finishes
+  if (firestoreHydrated || isQuotaCooldownActive()) return null;
   const missKey = `sess:${sid}`;
   const lastMiss = userMissCooldownByKey.get(missKey) || 0;
   if (Date.now() - lastMiss < USER_MISS_COOLDOWN_MS) return null;
@@ -8143,7 +8201,7 @@ function addNewsPost({ title, content, imageUrl, authorKey, authorName, authorRo
 
 function getAllNews() {
   return [...store.newsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, 60)
     .map((n) => ({
       ...n,
@@ -8302,8 +8360,8 @@ function getGiftsForUser(userKey) {
     if (g.to_key === userKey) received.push(g);
     if (g.from_key === userKey) sent.push(g);
   }
-  received.sort((a, b) => Number(b.id) - Number(a.id));
-  sent.sort((a, b) => Number(b.id) - Number(a.id));
+  received.sort(compareNewestFirst);
+  sent.sort(compareNewestFirst);
   return {
     received: received.slice(0, 50),
     sent: sent.slice(0, 50)
@@ -8357,7 +8415,7 @@ function addPrivateMessage({ fromKey, fromName, fromRole, fromAvatar, toKey, toN
 function getPrivateMessagesForUser(userKey) {
   return [...store.privateMessagesById.values()]
     .filter((m) => m.from_key === userKey || m.to_key === userKey)
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, 120);
 }
 
@@ -8429,7 +8487,7 @@ function respondFriendRequest(userKey, friendKey, accept) {
 function getFriendsForUser(userKey) {
   return [...store.friendshipsByKey.values()]
     .filter((f) => f.user_key === userKey)
-    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    .sort(compareNewestFirst);
 }
 
 function addWallPost({
@@ -8480,7 +8538,7 @@ function addWallPost({
 
 function getWallPosts() {
   return [...store.wallPostsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, 40)
     .map((p) => ({
       ...p,
@@ -8556,7 +8614,7 @@ function addReport({ reporterKey, reporterName, targetName, reason, roomId }) {
 
 function getReports() {
   return [...store.reportsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, 50);
 }
 
@@ -8581,7 +8639,7 @@ function addAdminLog({ actorKey, actorName, actorRole, action, targetKey = '', t
 
 function getAdminLogs(limit = 100) {
   return [...store.adminLogsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, limit);
 }
 
@@ -8631,7 +8689,7 @@ function addPmLinkAlert({ fromKey, fromName, toKey, toName, content }) {
 
 function getPmLinkAlerts(limit = 60) {
   return [...store.pmLinkAlertsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, limit);
 }
 
@@ -8669,7 +8727,7 @@ function addViolationLog({
 
 function getViolationLogs(limit = 120) {
   return [...store.violationLogsById.values()]
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, limit);
 }
 
@@ -8701,7 +8759,7 @@ function addNotification({ targetKey, title, body, category = 'system' }) {
 function getNotificationsForUser(userKey) {
   return [...store.notificationsById.values()]
     .filter((n) => n.category !== 'pm' && n.category !== 'news' && (n.target_key === userKey || n.target_key === '*'))
-    .sort((a, b) => Number(b.id) - Number(a.id))
+    .sort(compareNewestFirst)
     .slice(0, 35)
     .map((n) => ({
       ...n,
@@ -9491,6 +9549,7 @@ module.exports = {
       mode: fsMode,
       healthy: firestoreHydrated && !lastFirestoreError && !quotaExhausted,
       firestoreHydrated,
+      isHydrated: firestoreHydrated,
       localFallbackActive,
       hasVerifiedLocalBackup,
       degradedDefaultsActive,
@@ -9564,8 +9623,10 @@ module.exports = {
   registerUser,
   findUserByIdentifier,
   findUserById,
+  isHydrated: () => firestoreHydrated,
   ensureUserLoadedById,
   ensureUserLoadedByEmail,
+  ensureUserLoadedByUsername,
   refreshUserFromDb,
   findUserByFirebaseUid,
   linkUserFirebaseUid,
