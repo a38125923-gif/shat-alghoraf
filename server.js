@@ -661,6 +661,7 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
+const ADMIN_PANEL_CACHE_VERSION = '20261227';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -668,6 +669,7 @@ const BUILD_ASSET_VERSION = crypto
   .createHash('sha1')
   .update(
     [
+      ADMIN_PANEL_CACHE_VERSION,
       INDEX_HTML_HASH,
       ADMIN_HTML_HASH,
       ADMIN_PANEL_HASH,
@@ -695,7 +697,15 @@ function renderVersionedHtmlFile(absPath) {
 }
 
 const RAW_VERSIONED_INDEX_HTML_STR = renderVersionedHtmlFile(path.join(__dirname, 'public', 'index.html')).toString('utf8');
-const CACHED_ADMIN_HTML = renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'));
+const CACHED_ADMIN_HTML = Buffer.from(
+  renderVersionedHtmlFile(path.join(__dirname, 'private_admin', 'admin.html'))
+    .toString('utf8')
+    .replace(
+      "/admin-panel.js?token=' + encodeURIComponent(token) + '&v=' + encodeURIComponent(window.__APP_BUILD_VERSION__ || '')",
+      `/admin-panel.js?token=' + encodeURIComponent(token) + '&v=${ADMIN_PANEL_CACHE_VERSION}`
+    ),
+  'utf8'
+);
 
 function rebuildCachedIconVersionOutputs(iconUpdatedAt) {
   const nextVer = (Number.isFinite(Number(iconUpdatedAt)) && Number(iconUpdatedAt) > 0)
@@ -1776,7 +1786,8 @@ app.get('/admin', (_req, res) => {
 });
 
 app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, private');
+  setNoCacheHeaders(res);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, private');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return res.sendFile(path.join(__dirname, 'private_admin', 'admin-panel.js'));

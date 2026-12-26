@@ -503,6 +503,8 @@
     }
   }
 
+  const ADMIN_PANEL_UI_REV = '20261227';
+
   const ADMIN_ACCORDION_GROUPS = [
     {
       id: 'grp_ranks_mod',
@@ -549,8 +551,8 @@
       icon: 'fa-solid fa-robot',
       items: [
         { tab: 'quiz_bot', label: 'بوت المسابقات', icon: 'fa-solid fa-robot', keywords: 'مسابقات أسئلة بوت جوائز روبي' },
-        { tab: 'confession_chair', label: 'كرسي الاعتراف', icon: 'fa-solid fa-chair', keywords: 'كرسي الاعتراف ضيف اسئلة روبي مكافأة' },
-        { tab: 'welcome_bot', label: 'بوت النظام', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'النظام ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
+        { tab: 'welcome_bot', label: 'بوت النظام (البوت الذكي)', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'النظام ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
+        { tab: 'confession_chair', label: '🪑 كرسي الاعتراف', icon: 'fa-solid fa-chair', keywords: 'كرسي الاعتراف ضيف اسئلة روبي مكافأة' },
         { tab: 'owner_tools', label: 'النسخ والأدوات', icon: 'fa-solid fa-database', keywords: 'نسخ احتياطي استعادة قائمة جانبية بروفايل حقول' }
       ]
     }
@@ -559,7 +561,7 @@
   function buildAccordionNavHtml(activeTab = 'ranks_matrix') {
     const groupsHtml = ADMIN_ACCORDION_GROUPS.map((grp, idx) => {
       const hasActive = grp.items.some((it) => it.tab === activeTab);
-      const shouldOpen = hasActive || idx === 0;
+      const shouldOpen = hasActive || idx === 0 || grp.id === 'grp_bots_tools';
       return `
         <details class="adm-accordion-group ${hasActive ? 'has-active' : ''}" data-grp-id="${grp.id}" ${shouldOpen ? 'open' : ''}>
           <summary class="adm-accordion-summary">
@@ -568,7 +570,7 @@
           </summary>
           <div class="adm-accordion-body">
             ${grp.items.map((it) => `
-              <button type="button" class="adm-tab v-owner ${it.tab === activeTab ? 'active' : ''}" data-adm-tab="${it.tab}" data-keywords="${it.keywords}">
+              <button type="button" class="adm-tab v-owner ${it.tab === 'confession_chair' ? 'adm-tab-chair-highlight' : ''} ${it.tab === activeTab ? 'active' : ''}" data-adm-tab="${it.tab}" data-keywords="${it.keywords}">
                 <i class="${it.icon}"></i> ${it.label}
               </button>
             `).join('')}
@@ -578,9 +580,20 @@
     }).join('');
 
     return `
+      <div class="adm-quick-bots-bar" role="tablist" aria-label="وصول سريع للبوتات وكرسي الاعتراف">
+        <button type="button" class="adm-tab v-owner ${activeTab === 'quiz_bot' ? 'active' : ''}" data-adm-tab="quiz_bot" data-keywords="مسابقات أسئلة بوت جوائز روبي">
+          <i class="fa-solid fa-robot"></i> بوت المسابقات
+        </button>
+        <button type="button" class="adm-tab v-owner ${activeTab === 'welcome_bot' ? 'active' : ''}" data-adm-tab="welcome_bot" data-keywords="النظام ترحيب مساعد ذكي gemini">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> البوت الذكي
+        </button>
+        <button type="button" class="adm-tab v-owner adm-tab-chair-highlight ${activeTab === 'confession_chair' ? 'active' : ''}" data-adm-tab="confession_chair" data-keywords="كرسي الاعتراف ضيف اسئلة روبي مكافأة">
+          🪑 كرسي الاعتراف
+        </button>
+      </div>
       <div class="adm-quick-search-wrap">
         <i class="fa-solid fa-magnifying-glass"></i>
-        <input type="search" id="admQuickSearchInput" class="adm-quick-search-input" placeholder="بحث سريع في أقسام اللوحة (مثال: حظر، غرف، مجدولة، رادار، بوت)..." />
+        <input type="search" id="admQuickSearchInput" class="adm-quick-search-input" placeholder="بحث سريع في أقسام اللوحة (مثال: كرسي الاعتراف، حظر، غرف، بوت)..." />
         <button type="button" id="admQuickSearchClearBtn" class="adm-quick-search-clear hidden" title="مسح البحث"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <div class="adm-accordion-list">${groupsHtml}</div>
@@ -647,9 +660,15 @@
       .radar-meta-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(30,41,59,0.9);border:1px solid rgba(148,163,184,0.2);}
       .adm-violation-card{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(69,10,10,0.38);border:1px solid rgba(248,113,113,0.35);}
       .adm-violation-word{display:inline-block;padding:2px 8px;border-radius:8px;background:rgba(220,38,38,0.3);color:#fecaca;font-weight:800;font-size:11.5px;margin-top:4px;}
+      .adm-quick-bots-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;padding:6px;border-radius:12px;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.28);}
+      .adm-quick-bots-bar .adm-tab{flex:1 1 auto;min-height:40px;white-space:nowrap;justify-content:center;display:inline-flex;align-items:center;gap:6px;font-weight:800;}
+      .adm-tab.adm-tab-chair-highlight{border-color:rgba(251,191,36,0.58) !important;background:linear-gradient(135deg,rgba(76,29,149,0.55),rgba(120,53,15,0.48)) !important;color:#fef08a !important;}
+      .adm-tab.adm-tab-chair-highlight.active{background:linear-gradient(135deg,#f59e0b,#d97706) !important;color:#111827 !important;}
       @media (max-width:640px){
         .adm-standalone-tabs{flex-wrap:nowrap;overflow-x:auto;padding:10px 10px;}
         .adm-standalone-tabs .adm-tab{flex-shrink:0;white-space:nowrap;}
+        .adm-quick-bots-bar{flex-wrap:nowrap;overflow-x:auto;}
+        .adm-quick-bots-bar .adm-tab{flex:0 0 auto;padding:6px 12px;}
         .adm-standalone-body{padding:10px;}
         .owner-emergency-bar{padding:8px 10px;}
         .owner-em-btn{flex:1 1 calc(50% - 6px);justify-content:center;}
@@ -911,9 +930,24 @@
 
   function ensureModalElement(ctx) {
     let modal = document.getElementById('adminModal');
-    if (modal) return modal;
+    if (modal) {
+      const tabsBar = document.getElementById('adminModalTabsBar');
+      if (
+        tabsBar &&
+        (modal.dataset.uiRev !== ADMIN_PANEL_UI_REV || !tabsBar.querySelector('.adm-tab[data-adm-tab="confession_chair"]'))
+      ) {
+        tabsBar.innerHTML = buildAccordionNavHtml(ctx.state?.activeAdminTab || 'ranks_matrix');
+        wireAccordionNav(tabsBar, (tabName) => {
+          if (typeof ctx.selectTab === 'function') ctx.selectTab(tabName);
+          else ctx.renderTab(tabName);
+        });
+        modal.dataset.uiRev = ADMIN_PANEL_UI_REV;
+      }
+      return modal;
+    }
     modal = document.createElement('div');
     modal.id = 'adminModal';
+    modal.dataset.uiRev = ADMIN_PANEL_UI_REV;
     modal.className = 'modal hidden';
     modal.innerHTML = `
       <div class="modal-card wide-modal dark-admin-modal">
