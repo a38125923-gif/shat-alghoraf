@@ -3572,6 +3572,9 @@ function removeOnlinePresence(targetKey) {
   if (typeof releaseAllUserMicsAndYoutube === 'function') {
     releaseAllUserMicsAndYoutube(key);
   }
+  if (typeof endConfessionChairIfGuestLeft === 'function') {
+    endConfessionChairIfGuestLeft(key, null, 'disconnected');
+  }
   if (existing?.roomId) {
     pauseQuizBotIfRoomEmpty(existing.roomId);
     broadcastRoomUsers(existing.roomId);
@@ -3580,6 +3583,514 @@ function removeOnlinePresence(targetKey) {
   broadcastRoomsList();
   scheduleBroadcastPersistentMembers();
 }
+
+// ==========================================
+// CONFESSION CHAIR (كرسي الاعتراف) — RAM-ONLY ENGINE
+// ==========================================
+const CONFESSION_SETTINGS_FILE = path.join(__dirname, 'data', 'confession_chair_settings.json');
+const CONFESSION_MAX_QUEUE = 20;
+const CONFESSION_QA_MARKER = '[[CONFESSION_QA]]';
+const confessionChairsByRoom = new Map(); // roomId -> session object
+
+let confessionChairConfig = {
+  rewardRuby: 50,
+  targetQuestions: 5
+};
+
+try {
+  if (fs.existsSync(CONFESSION_SETTINGS_FILE)) {
+    const parsedCfg = JSON.parse(fs.readFileSync(CONFESSION_SETTINGS_FILE, 'utf8'));
+    if (parsedCfg && typeof parsedCfg === 'object') {
+      confessionChairConfig = {
+        rewardRuby: Math.max(0, Math.min(100000, Math.floor(Number.isFinite(Number(parsedCfg.rewardRuby)) ? Number(parsedCfg.rewardRuby) : 50))),
+        targetQuestions: Math.max(1, Math.min(50, Math.floor(Number(parsedCfg.targetQuestions) || 5)))
+      };
+    }
+  }
+} catch {
+  // fallback to defaults
+}
+
+function saveConfessionChairConfigLocal() {
+  try {
+    fs.mkdirSync(path.dirname(CONFESSION_SETTINGS_FILE), { recursive: true });
+    fs.writeFileSync(CONFESSION_SETTINGS_FILE, JSON.stringify(confessionChairConfig, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[ConfessionChair] Failed to save config file:', err?.message || err);
+  }
+}
+
+function toLightConfessionChairState(session) {
+  if (!session || !session.active) return null;
+  const liveGuest = onlinePresenceMap.get(session.guestKey);
+  const rankObj = db.getRankByKey(liveGuest?.role || session.guestRole || 'member');
+  const rawAvatar = liveGuest?.avatarUrl || session.guestAvatar || '';
+  const userBase = resolveUserMediaRouteBase({ key: session.guestKey, avatarUrl: rawAvatar });
+  let lightAvatar = rawAvatar;
+  if (isDataImageUrl(rawAvatar)) {
+    lightAvatar = userBase
+      ? toLightMediaUrl(rawAvatar, `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`, `${userBase.type}:${userBase.id}:avatar`)
+      : '';
+  }
+  return {
+    active: true,
+    sessionId: session.sessionId,
+    roomId: session.roomId,
+    guestKey: session.guestKey,
+    guestUserId: session.guestUserId || null,
+    guestIsGuest: Boolean(session.guestIsGuest),
+    guestName: liveGuest?.name || session.guestName || 'ضيف',
+    guestRole: liveGuest?.role || session.guestRole || 'member',
+    guestRankLabel: rankObj?.label || '',
+    guestRankColor: rankObj?.color || '#fbbf24',
+    guestAvatar: lightAvatar || '',
+    guestFrame: (liveGuest?.avatarFrame && !isDataImageUrl(liveGuest.avatarFrame)) ? liveGuest.avatarFrame : (session.guestFrame || 'none'),
+    answeredCount: Number(session.answeredCount) || 0,
+    targetQuestions: Number(session.targetQuestions) || 5,
+    rewardRuby: Number(session.rewardRuby) || 0,
+    rewardClaimed: Boolean(session.rewardClaimed),
+    queueCount: Array.isArray(session.questions) ? session.questions.length : 0,
+    maxQueue: CONFESSION_MAX_QUEUE,
+    startedAt: session.startedAt || Date.now()
+  };
+}
+
+function getPublicConfessionChairState(roomId) {
+  const rid = String(roomId || '').trim();
+  if (!rid) return null;
+  const sess = confessionChairsByRoom.get(rid);
+  if (!sess || !sess.active) return null;
+  return toLightConfessionChairState(sess);
+}
+
+function getConfessionChairQuestionsSnapshot(session) {
+  if (!session || !Array.isArray(session.questions)) return [];
+  return session.questions.map((q) => ({
+    id: q.id,
+    askerKey: q.askerKey,
+    askerName: q.askerName,
+    askerRole: q.askerRole || 'member',
+    text: q.text,
+    createdAt: q.createdAt
+  }));
+}
+
+function broadcastConfessionChairToRoom(roomId) {
+  if (!io || !roomId) return;
+  const chair = getPublicConfessionChairState(roomId);
+  io.to(roomId).emit('admin_sync', {
+    kind: 'confession_chair',
+    roomId,
+    chair
+  });
+}
+
+function broadcastConfessionChairQuestions(session) {
+  if (!session || !session.roomId) return;
+  const questions = getConfessionChairQuestionsSnapshot(session);
+  if (session.guestKey) {
+    emitToUserKey(session.guestKey, 'admin_sync', {
+      kind: 'confession_questions',
+      roomId: session.roomId,
+      sessionId: session.sessionId,
+      questions
+    });
+  }
+  emitAdminSyncEvent('confession_chair_admin', {
+    roomId: session.roomId,
+    sessionId: session.sessionId,
+    queueCount: questions.length,
+    answeredCount: Number(session.answeredCount) || 0
+  });
+}
+
+function endConfessionChairSession(roomId, reason = 'admin') {
+  const rid = String(roomId || '').trim();
+  if (!rid) return null;
+  const sess = confessionChairsByRoom.get(rid);
+  if (!sess) return null;
+  sess.active = false;
+  confessionChairsByRoom.delete(rid);
+  if (sess.guestKey) {
+    emitToUserKey(sess.guestKey, 'admin_sync', {
+      kind: 'confession_questions',
+      roomId: rid,
+      sessionId: sess.sessionId,
+      questions: []
+    });
+  }
+  broadcastConfessionChairToRoom(rid);
+  emitAdminSyncEvent('confession_chair_admin', { roomId: rid, ended: true, reason });
+
+  let noticeText = `🪑 انتهت جلسة كرسي الاعتراف للضيف "${sess.guestName}".`;
+  if (reason === 'left_room') {
+    noticeText = `🪑 انتهت جلسة كرسي الاعتراف تلقائياً لمغادرة الضيف "${sess.guestName}" الغرفة.`;
+  } else if (reason === 'disconnected') {
+    noticeText = `🪑 انتهت جلسة كرسي الاعتراف تلقائياً لانقطاع اتصال الضيف "${sess.guestName}".`;
+  }
+  emitRoomNoticeMessage(rid, noticeText, {
+    senderKey: 'system:notice',
+    senderName: 'كرسي الاعتراف',
+    clientMsgId: `conf_end:${sess.sessionId}:${Date.now()}`
+  });
+  return sess;
+}
+
+function endConfessionChairIfGuestLeft(guestKey, leavingRoomId = null, reason = 'left_room') {
+  const key = String(guestKey || '').trim();
+  if (!key || confessionChairsByRoom.size === 0) return;
+  for (const [rid, sess] of [...confessionChairsByRoom.entries()]) {
+    if (!sess || !sess.active || sess.guestKey !== key) continue;
+    if (leavingRoomId && rid !== leavingRoomId) continue;
+    endConfessionChairSession(rid, reason);
+  }
+}
+
+function getAllActiveConfessionChairsForAdmin() {
+  const list = [];
+  for (const [rid, sess] of confessionChairsByRoom.entries()) {
+    if (!sess || !sess.active) continue;
+    const rm = db.getRoomById(rid);
+    list.push({
+      ...toLightConfessionChairState(sess),
+      roomName: rm?.name || rid,
+      questions: getConfessionChairQuestionsSnapshot(sess)
+    });
+  }
+  return list;
+}
+
+function canManageConfessionChair(user) {
+  if (!user) return false;
+  if (user.role === 'site_owner' || db.isSupremeOwnerEmail(user.email)) return true;
+  return Boolean(canDo(user.role, 'manage_rooms'));
+}
+
+app.get('/api/confession-chair/state', requireAuth, (req, res) => {
+  const roomId = String(req.query?.roomId || req.authUser?.roomId || '').trim();
+  if (!roomId) return res.json({ config: confessionChairConfig, chair: null, myQuestions: [] });
+  const chair = getPublicConfessionChairState(roomId);
+  const sess = confessionChairsByRoom.get(roomId);
+  const canViewQueue = Boolean(
+    sess &&
+    sess.active &&
+    (sess.guestKey === req.authUser.key || canManageConfessionChair(req.authUser))
+  );
+  return res.json({
+    config: confessionChairConfig,
+    chair,
+    myQuestions: canViewQueue ? getConfessionChairQuestionsSnapshot(sess) : []
+  });
+});
+
+app.post('/api/confession-chair/ask', requireAuth, async (req, res) => {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const roomId = String(req.body?.roomId || entry.roomId || '').trim();
+  const sess = confessionChairsByRoom.get(roomId);
+  if (!sess || !sess.active) {
+    return res.status(404).json({ error: 'لا توجد جلسة كرسي اعتراف نشطة حالياً في هذه الغرفة.' });
+  }
+  if (entry.roomId !== roomId) {
+    return res.status(403).json({ error: 'يجب أن تكون متواجداً داخل نفس الغرفة لطرح سؤال.' });
+  }
+  if (entry.key === sess.guestKey) {
+    return res.status(400).json({ error: 'لا يمكنك توجيه سؤال لنفسك أثناء جلوسك على الكرسي.' });
+  }
+  const activeMute = db.getActiveMute(entry.key, roomId);
+  if (activeMute) {
+    return res.status(403).json({ error: 'لا يمكنك إرسال أسئلة أثناء الكتم.' });
+  }
+  if (sess.questions.length >= CONFESSION_MAX_QUEUE) {
+    return res.status(429).json({ error: `قائمة الأسئلة ممتلئة حالياً (الحد الأقصى ${CONFESSION_MAX_QUEUE} سؤالاً)، يرجى الانتظار حتى يجيب الضيف.` });
+  }
+  const rl = checkRateLimit(`conf_ask:${entry.key}`, 4, 15000);
+  if (!rl.allowed) {
+    return res.status(429).json({ error: `انتظر ${rl.retryAfterSec} ثانية قبل إرسال سؤال جديد.` });
+  }
+  const questionText = db.sanitizePlainText(String(req.body?.question || ''), 280);
+  if (questionText.length < 2) {
+    return res.status(400).json({ error: 'يرجى كتابة سؤال واضح (حرفين على الأقل).' });
+  }
+  const qItem = {
+    id: `cq_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    askerKey: entry.key,
+    askerName: db.sanitizePlainText(entry.name || entry.displayName || 'عضو', 32) || 'عضو',
+    askerRole: entry.role || 'member',
+    text: questionText,
+    createdAt: Date.now()
+  };
+  sess.questions.push(qItem);
+  broadcastConfessionChairToRoom(roomId);
+  broadcastConfessionChairQuestions(sess);
+  return res.json({
+    ok: true,
+    queueCount: sess.questions.length,
+    maxQueue: CONFESSION_MAX_QUEUE
+  });
+});
+
+app.post('/api/confession-chair/answer', requireAuth, async (req, res) => {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const roomId = String(req.body?.roomId || entry.roomId || '').trim();
+  const questionId = String(req.body?.questionId || '').trim();
+  const sess = confessionChairsByRoom.get(roomId);
+  if (!sess || !sess.active) {
+    return res.status(404).json({ error: 'لا توجد جلسة كرسي اعتراف نشطة حالياً.' });
+  }
+  if (entry.key !== sess.guestKey) {
+    return res.status(403).json({ error: 'الإجابة متاحة للضيف الجالس على الكرسي فقط.' });
+  }
+  const qIdx = sess.questions.findIndex((q) => q.id === questionId);
+  if (qIdx === -1) {
+    return res.status(404).json({ error: 'هذا السؤال لم يعد موجوداً أو تم تخطيه.' });
+  }
+  const answerText = db.sanitizePlainText(String(req.body?.answer || ''), 500);
+  if (!answerText) {
+    return res.status(400).json({ error: 'يرجى كتابة إجابتك قبل الإرسال.' });
+  }
+  const [questionObj] = sess.questions.splice(qIdx, 1);
+  sess.answeredCount = (Number(sess.answeredCount) || 0) + 1;
+
+  const qaPayload = {
+    askerName: questionObj.askerName,
+    askerRole: questionObj.askerRole || 'member',
+    question: questionObj.text,
+    answer: answerText,
+    guestName: entry.name || sess.guestName,
+    answeredCount: sess.answeredCount,
+    targetQuestions: sess.targetQuestions
+  };
+  const encodedContent = `${CONFESSION_QA_MARKER}${JSON.stringify(qaPayload)}`;
+  db.addMessage({
+    roomId,
+    senderKey: entry.key,
+    senderName: entry.name || sess.guestName,
+    senderRole: entry.role || sess.guestRole || 'member',
+    nameColor: entry.nameColor || '#fbbf24',
+    textColor: '#f8fafc',
+    avatarUrl: entry.avatarUrl || '',
+    avatarFrame: (entry.avatarFrame && !isDataImageUrl(entry.avatarFrame)) ? entry.avatarFrame : 'none',
+    nameplateStyle: entry.nameplateStyle || 'default',
+    nameShine: entry.nameShine || 'none',
+    msgType: 'text',
+    clientMsgId: `conf_qa:${questionObj.id}`,
+    content: encodedContent
+  });
+
+  let rewardGranted = false;
+  let grantedAmount = 0;
+  if (
+    !sess.rewardClaimed &&
+    sess.answeredCount >= sess.targetQuestions &&
+    !sess.guestIsGuest &&
+    Number(sess.guestUserId) > 0 &&
+    Number(sess.rewardRuby) > 0
+  ) {
+    sess.rewardClaimed = true;
+    grantedAmount = Number(sess.rewardRuby);
+    const updatedUser = db.adjustUserCoins(sess.guestUserId, grantedAmount);
+    if (updatedUser) {
+      rewardGranted = true;
+      syncUserPresence(sess.guestUserId);
+      flushWritesNonBlocking(600);
+      emitRoomNoticeMessage(
+        roomId,
+        `🎉 مبروك! أتمّ الضيف "${sess.guestName}" الإجابة على (${sess.targetQuestions}) أسئلة على كرسي الاعتراف وحصل على مكافأة (+${grantedAmount} روبي) 💎`,
+        {
+          senderKey: 'system:notice',
+          senderName: 'كرسي الاعتراف',
+          clientMsgId: `conf_reward:${sess.sessionId}`
+        }
+      );
+      emitAdminSyncEvent('coins_updated', { userId: sess.guestUserId, coins: Number(updatedUser.coins) || 0 });
+    }
+  }
+
+  broadcastConfessionChairToRoom(roomId);
+  broadcastConfessionChairQuestions(sess);
+
+  return res.json({
+    ok: true,
+    chair: toLightConfessionChairState(sess),
+    questions: getConfessionChairQuestionsSnapshot(sess),
+    rewardGranted,
+    grantedAmount
+  });
+});
+
+app.post('/api/confession-chair/skip', requireAuth, async (req, res) => {
+  const entry = await getPresenceOrAuthEntry(req);
+  if (!entry) return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  const roomId = String(req.body?.roomId || entry.roomId || '').trim();
+  const questionId = String(req.body?.questionId || '').trim();
+  const sess = confessionChairsByRoom.get(roomId);
+  if (!sess || !sess.active) {
+    return res.status(404).json({ error: 'لا توجد جلسة كرسي اعتراف نشطة حالياً.' });
+  }
+  const isAllowed = entry.key === sess.guestKey || canManageConfessionChair(entry);
+  if (!isAllowed) {
+    return res.status(403).json({ error: 'تخطي أو حذف السؤال متاح للضيف أو الإدارة فقط.' });
+  }
+  const qIdx = sess.questions.findIndex((q) => q.id === questionId);
+  if (qIdx === -1) {
+    return res.status(404).json({ error: 'السؤال غير موجود.' });
+  }
+  sess.questions.splice(qIdx, 1);
+  broadcastConfessionChairToRoom(roomId);
+  broadcastConfessionChairQuestions(sess);
+  return res.json({
+    ok: true,
+    queueCount: sess.questions.length,
+    questions: getConfessionChairQuestionsSnapshot(sess)
+  });
+});
+
+app.get('/api/admin/confession-chair', requirePanelAccess, (req, res) => {
+  if (!canManageConfessionChair(req.authUser)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية إدارة كرسي الاعتراف.' });
+  }
+  const rooms = db.getAllRooms().map((r) => ({ id: r.id, name: r.name }));
+  const onlineByRoom = {};
+  for (const e of onlinePresenceMap.values()) {
+    if (!e || !e.roomId || e.isVirtual) continue;
+    const keyStr = String(e.key || '');
+    if (!keyStr || keyStr.startsWith('virtual:') || keyStr.startsWith('system:')) continue;
+    if (!onlineByRoom[e.roomId]) onlineByRoom[e.roomId] = [];
+    onlineByRoom[e.roomId].push({
+      key: keyStr,
+      userId: e.userId || null,
+      isGuest: Boolean(e.isGuest),
+      name: e.name || e.displayName || 'عضو',
+      role: e.role || 'member',
+      rankLabel: db.getRankByKey(e.role || 'member')?.label || ''
+    });
+  }
+  return res.json({
+    config: confessionChairConfig,
+    rooms,
+    activeChairs: getAllActiveConfessionChairsForAdmin(),
+    onlineByRoom
+  });
+});
+
+app.post('/api/admin/confession-chair/settings', requirePanelAccess, (req, res) => {
+  if (!canManageConfessionChair(req.authUser)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية تعديل إعدادات كرسي الاعتراف.' });
+  }
+  const rewardRuby = Math.max(0, Math.min(100000, Math.floor(Number(req.body?.rewardRuby) || 0)));
+  const targetQuestions = Math.max(1, Math.min(50, Math.floor(Number(req.body?.targetQuestions) || 5)));
+  confessionChairConfig = { rewardRuby, targetQuestions };
+  saveConfessionChairConfigLocal();
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تحديث إعدادات كرسي الاعتراف',
+    targetKey: 'confession_chair',
+    details: `المكافأة: ${rewardRuby} روبي • الأسئلة المطلوبة: ${targetQuestions}`
+  });
+  emitAdminSyncEvent('confession_chair_admin', { settingsUpdated: true });
+  return res.json({ ok: true, config: confessionChairConfig });
+});
+
+app.post('/api/admin/confession-chair/seat', requirePanelAccess, (req, res) => {
+  if (!canManageConfessionChair(req.authUser)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية تعيين ضيف على كرسي الاعتراف.' });
+  }
+  const roomId = String(req.body?.roomId || '').trim();
+  const targetKey = String(req.body?.targetKey || '').trim();
+  const rm = db.getRoomById(roomId);
+  if (!rm) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
+  const targetEntry = onlinePresenceMap.get(targetKey);
+  if (!targetEntry || targetEntry.isVirtual) {
+    return res.status(404).json({ error: 'هذا العضو غير متصل حالياً.' });
+  }
+  if (targetEntry.roomId !== roomId) {
+    return res.status(400).json({ error: 'العضو المحدد ليس متواجداً حالياً في هذه الغرفة.' });
+  }
+
+  // End any previous session for this room or this user
+  if (confessionChairsByRoom.has(roomId)) {
+    endConfessionChairSession(roomId, 'admin');
+  }
+  endConfessionChairIfGuestLeft(targetEntry.key, null, 'admin');
+
+  const rawAv = targetEntry.avatarUrl || '';
+  const userBase = resolveUserMediaRouteBase(targetEntry);
+  const lightAv = isDataImageUrl(rawAv) && userBase
+    ? toLightMediaUrl(rawAv, `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`, `${userBase.type}:${userBase.id}:avatar`)
+    : (isDataImageUrl(rawAv) ? '' : rawAv);
+
+  const session = {
+    sessionId: `cc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    roomId,
+    active: true,
+    guestKey: targetEntry.key,
+    guestUserId: targetEntry.userId || null,
+    guestIsGuest: Boolean(targetEntry.isGuest),
+    guestName: targetEntry.name || targetEntry.displayName || 'ضيف',
+    guestRole: targetEntry.role || 'member',
+    guestAvatar: lightAv || '',
+    guestFrame: (targetEntry.avatarFrame && !isDataImageUrl(targetEntry.avatarFrame)) ? targetEntry.avatarFrame : 'none',
+    targetQuestions: confessionChairConfig.targetQuestions,
+    rewardRuby: confessionChairConfig.rewardRuby,
+    answeredCount: 0,
+    rewardClaimed: false,
+    questions: [],
+    startedAt: Date.now(),
+    startedBy: req.authUser.name
+  };
+  confessionChairsByRoom.set(roomId, session);
+
+  broadcastConfessionChairToRoom(roomId);
+  broadcastConfessionChairQuestions(session);
+  emitRoomNoticeMessage(
+    roomId,
+    `🪑 بدأت جلسة كرسي الاعتراف! الضيف هو "${session.guestName}" — اسألوه الآن! (مكافأة إتمام ${session.targetQuestions} إجابات: ${session.rewardRuby} روبي)`,
+    {
+      senderKey: 'system:notice',
+      senderName: 'كرسي الاعتراف',
+      clientMsgId: `conf_start:${session.sessionId}`
+    }
+  );
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تعيين ضيف كرسي الاعتراف',
+    targetKey: session.guestKey,
+    targetName: session.guestName,
+    details: `غرفة: ${rm.name} • مكافأة: ${session.rewardRuby} روبي • أسئلة: ${session.targetQuestions}`
+  });
+  return res.json({
+    ok: true,
+    chair: toLightConfessionChairState(session),
+    activeChairs: getAllActiveConfessionChairsForAdmin()
+  });
+});
+
+app.post('/api/admin/confession-chair/end', requirePanelAccess, (req, res) => {
+  if (!canManageConfessionChair(req.authUser)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية إنهاء جلسة كرسي الاعتراف.' });
+  }
+  const roomId = String(req.body?.roomId || '').trim();
+  const ended = endConfessionChairSession(roomId, 'admin');
+  if (!ended) {
+    return res.status(404).json({ error: 'لا توجد جلسة نشطة في هذه الغرفة.' });
+  }
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'إنهاء جلسة كرسي الاعتراف',
+    targetKey: ended.guestKey,
+    targetName: ended.guestName,
+    details: `غرفة: ${roomId}`
+  });
+  return res.json({ ok: true, activeChairs: getAllActiveConfessionChairsForAdmin() });
+});
 
 const roomUsersBroadcastTimers = new Map();
 function flushBroadcastRoomUsers(roomId) {
@@ -12520,6 +13031,9 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
   releaseAllUserMicsAndYoutube(entry.key, targetRoomId);
   if (oldRoomId && oldRoomId !== targetRoomId) {
     entry.roomId = null;
+    if (typeof endConfessionChairIfGuestLeft === 'function') {
+      endConfessionChairIfGuestLeft(entry.key, oldRoomId, 'left_room');
+    }
     pauseQuizBotIfRoomEmpty(oldRoomId);
     welcomeBotLastRoomWelcome.delete(`${entry.key}:${targetRoomId}`);
   }
@@ -12661,7 +13175,8 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
       active: Boolean(qBot && qBot.active),
       hintSent: Boolean(qBot && qBot.hintSent),
       enabledSetting: Number(db.getSiteSettings().quiz_bot_enabled) !== 0
-    }
+    },
+    confessionChair: typeof getPublicConfessionChairState === 'function' ? getPublicConfessionChairState(targetRoomId) : null
   };
 }
 
@@ -12887,7 +13402,8 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
       active: Boolean(qBot && qBot.active),
       hintSent: Boolean(qBot && qBot.hintSent),
       enabledSetting: Number(db.getSiteSettings().quiz_bot_enabled) !== 0
-    }
+    },
+    confessionChair: getPublicConfessionChairState(roomId)
   });
 });
 
@@ -14905,6 +15421,9 @@ io.on('connection', (socket) => {
     }
     if (!userSocketsMap.has(userKey)) {
       releaseAllUserMicsAndYoutube(userKey);
+      if (typeof endConfessionChairIfGuestLeft === 'function') {
+        endConfessionChairIfGuestLeft(userKey, null, 'disconnected');
+      }
       const disconnectingEntry = onlinePresenceMap.get(userKey);
       if (disconnectingEntry?.roomId) {
         pauseQuizBotIfRoomEmpty(disconnectingEntry.roomId);

@@ -549,6 +549,7 @@
       icon: 'fa-solid fa-robot',
       items: [
         { tab: 'quiz_bot', label: 'بوت المسابقات', icon: 'fa-solid fa-robot', keywords: 'مسابقات أسئلة بوت جوائز روبي' },
+        { tab: 'confession_chair', label: 'كرسي الاعتراف', icon: 'fa-solid fa-chair', keywords: 'كرسي الاعتراف ضيف اسئلة روبي مكافأة' },
         { tab: 'welcome_bot', label: 'بوت النظام', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'النظام ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
         { tab: 'owner_tools', label: 'النسخ والأدوات', icon: 'fa-solid fa-database', keywords: 'نسخ احتياطي استعادة قائمة جانبية بروفايل حقول' }
       ]
@@ -891,7 +892,7 @@
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography', 'sounds_manager'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'confession_chair', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography', 'sounds_manager'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'sounds') return { tab: 'sounds_manager', sub: subOverride || null };
@@ -1429,7 +1430,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'sounds_manager'].includes(tab);
+      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'confession_chair', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'sounds_manager'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -1942,6 +1943,7 @@
       if (tab === 'protection') return renderProtectionTab(body, ov, suite, isOwner);
       if (tab === 'store_gifts') return renderStoreGiftsTab(body, ov, suite, isOwner);
       if (tab === 'quiz_bot') return renderQuizBotTab(body, ov, suite, isOwner);
+      if (tab === 'confession_chair') return renderConfessionChairTab(body, ov, suite, isOwner);
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
       if (tab === 'ads_manager') return renderAdsManagerTab(body, ov, suite, isOwner);
       if (tab === 'members_control') return renderMembersControlTab(body, ov, suite, isOwner);
@@ -3881,6 +3883,219 @@
           runBotCmdAction({ action: 'quiz_delete_question', questionId: b.dataset.qid }, 'تم حذف السؤال.', targetRefreshTab, targetRefreshSub);
         });
       });
+    }
+
+    function renderConfessionChairTab(body, ov, suite, isOwner) {
+      if (!isOwner && !hasPerm('manage_rooms')) {
+        body.innerHTML = '<div class="form-error">إدارة كرسي الاعتراف متاحة للمالك والإدارة المخوّلة فقط.</div>';
+        return;
+      }
+
+      body.innerHTML = `
+        <div class="adm-section-card" style="padding:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;color:#FCD34D;"><i class="fa-solid fa-chair"></i> إدارة كرسي الاعتراف</h3>
+            <button type="button" class="btn-secondary btn-xs" id="ccAdmRefreshBtn"><i class="fa-solid fa-rotate"></i> تحديث البيانات</button>
+          </div>
+          <div id="ccAdmContentHost" style="font-size:13px;color:#CBD5E1;">جاري تحميل بيانات كرسي الاعتراف...</div>
+        </div>
+      `;
+
+      const host = body.querySelector('#ccAdmContentHost');
+      const loadAndPaint = async (preferredRoomId = '') => {
+        if (!host) return;
+        try {
+          const data = await api('/api/admin/confession-chair');
+          const cfg = data?.config || { rewardRuby: 50, targetQuestions: 5 };
+          const rooms = Array.isArray(data?.rooms) ? data.rooms : [];
+          const onlineByRoom = (data?.onlineByRoom && typeof data.onlineByRoom === 'object') ? data.onlineByRoom : {};
+          const activeChairs = Array.isArray(data?.activeChairs) ? data.activeChairs : [];
+
+          const selRoomId = (preferredRoomId && rooms.some((r) => r.id === preferredRoomId))
+            ? preferredRoomId
+            : (rooms[0]?.id || '');
+
+          const buildMemberOptions = (rid) => {
+            const members = Array.isArray(onlineByRoom[rid]) ? onlineByRoom[rid] : [];
+            if (!members.length) return '<option value="">— لا يوجد أعضاء متصلون في هذه الغرفة —</option>';
+            return members.map((m) => (
+              `<option value="${escapeHtml(m.key)}">${escapeHtml(m.name)}${m.rankLabel ? ` (${escapeHtml(m.rankLabel)})` : ''}</option>`
+            )).join('');
+          };
+
+          const activeHtml = activeChairs.length
+            ? activeChairs.map((ch) => {
+                const qs = Array.isArray(ch.questions) ? ch.questions : [];
+                const qListHtml = qs.length
+                  ? qs.map((q) => `
+                      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.22);margin-top:6px;">
+                        <div style="min-width:0;flex:1 1 auto;">
+                          <div style="font-size:11.5px;color:#FCD34D;font-weight:800;">${escapeHtml(q.askerName || 'عضو')}</div>
+                          <div style="font-size:12.5px;color:#F8FAFC;word-break:break-word;margin-top:2px;">${escapeHtml(q.text || '')}</div>
+                        </div>
+                        <button type="button" class="btn-danger btn-xs cc-adm-del-q" data-room="${escapeHtml(ch.roomId)}" data-qid="${escapeHtml(q.id)}" style="flex:0 0 auto;min-height:36px;">
+                          <i class="fa-solid fa-trash"></i> حذف
+                        </button>
+                      </div>
+                    `).join('')
+                  : '<div style="font-size:12px;color:#94A3B8;margin-top:6px;">لا توجد أسئلة معلّقة في هذه الجلسة حالياً.</div>';
+
+                return `
+                  <div style="padding:12px;border-radius:12px;background:rgba(30,27,75,0.55);border:1px solid rgba(251,191,36,0.45);margin-bottom:10px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <div>
+                        <div style="font-weight:900;color:#FEF08A;font-size:13.5px;">
+                          <i class="fa-solid fa-chair"></i> ${escapeHtml(ch.guestName || 'ضيف')}
+                          <span style="color:#E9D5FF;font-weight:700;font-size:11.5px;">— ${escapeHtml(ch.roomName || ch.roomId)}</span>
+                        </div>
+                        <div style="font-size:11.5px;color:#E2E8F0;margin-top:3px;">
+                          التقدم: <strong>${Number(ch.answeredCount) || 0}/${Number(ch.targetQuestions) || 5}</strong>
+                          • المكافأة: <strong>${Number(ch.rewardRuby) || 0} روبي</strong>${ch.rewardClaimed ? ' (تم الصرف)' : ''}
+                          • الأسئلة المعلّقة: <strong>${qs.length}</strong>
+                        </div>
+                      </div>
+                      <button type="button" class="btn-danger btn-sm cc-adm-end-btn" data-room="${escapeHtml(ch.roomId)}" style="min-height:40px;">
+                        <i class="fa-solid fa-stop"></i> إنهاء الجلسة فوراً
+                      </button>
+                    </div>
+                    <div style="margin-top:10px;border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;">
+                      <div style="font-size:12px;font-weight:800;color:#DDD6FE;">الأسئلة الواردة:</div>
+                      ${qListHtml}
+                    </div>
+                  </div>
+                `;
+              }).join('')
+            : '<div style="padding:14px;border-radius:10px;background:rgba(15,23,42,0.45);border:1px dashed rgba(148,163,184,0.35);color:#94A3B8;text-align:center;">لا توجد جلسات كرسي اعتراف نشطة حالياً.</div>';
+
+          host.innerHTML = `
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:14px;">
+              <div style="padding:12px;border-radius:12px;background:rgba(15,23,42,0.5);border:1px solid rgba(251,191,36,0.3);">
+                <h4 style="margin:0 0 10px;color:#FDE68A;"><i class="fa-solid fa-sliders"></i> إعدادات المكافأة والأسئلة</h4>
+                <div class="adm-field" style="margin-bottom:8px;">
+                  <label style="display:block;font-size:12px;margin-bottom:4px;">مكافأة الروبي عند الإتمام</label>
+                  <input type="number" id="ccAdmRewardInput" min="0" max="100000" value="${Number(cfg.rewardRuby) || 0}" class="adm-input" style="width:100%;" />
+                </div>
+                <div class="adm-field" style="margin-bottom:10px;">
+                  <label style="display:block;font-size:12px;margin-bottom:4px;">عدد الأسئلة المطلوب للإجابة</label>
+                  <input type="number" id="ccAdmTargetInput" min="1" max="50" value="${Number(cfg.targetQuestions) || 5}" class="adm-input" style="width:100%;" />
+                </div>
+                <button type="button" id="ccAdmSaveCfgBtn" class="btn-primary btn-sm" style="width:100%;min-height:40px;">
+                  <i class="fa-solid fa-floppy-disk"></i> حفظ الإعدادات
+                </button>
+              </div>
+
+              <div style="padding:12px;border-radius:12px;background:rgba(15,23,42,0.5);border:1px solid rgba(168,85,247,0.35);">
+                <h4 style="margin:0 0 10px;color:#E9D5FF;"><i class="fa-solid fa-user-plus"></i> إجلاس عضو على كرسي الاعتراف</h4>
+                <div class="adm-field" style="margin-bottom:8px;">
+                  <label style="display:block;font-size:12px;margin-bottom:4px;">اختر الغرفة</label>
+                  <select id="ccAdmRoomSelect" class="adm-input" style="width:100%;">
+                    ${rooms.map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === selRoomId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="adm-field" style="margin-bottom:10px;">
+                  <label style="display:block;font-size:12px;margin-bottom:4px;">اختر عضواً متصلاً داخل الغرفة</label>
+                  <select id="ccAdmMemberSelect" class="adm-input" style="width:100%;">
+                    ${buildMemberOptions(selRoomId)}
+                  </select>
+                </div>
+                <button type="button" id="ccAdmSeatBtn" class="btn-primary btn-sm" style="width:100%;min-height:40px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#111827;font-weight:900;">
+                  <i class="fa-solid fa-chair"></i> إجلاس على كرسي الاعتراف
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <h4 style="margin:0 0 8px;color:#FDE68A;"><i class="fa-solid fa-bolt"></i> الجلسات النشطة والأسئلة الواردة (${activeChairs.length})</h4>
+              ${activeHtml}
+            </div>
+          `;
+
+          const roomSel = host.querySelector('#ccAdmRoomSelect');
+          const memSel = host.querySelector('#ccAdmMemberSelect');
+          roomSel?.addEventListener('change', () => {
+            if (memSel) memSel.innerHTML = buildMemberOptions(roomSel.value);
+          });
+
+          host.querySelector('#ccAdmSaveCfgBtn')?.addEventListener('click', async () => {
+            const rewardRuby = Math.max(0, Math.min(100000, Math.floor(Number(host.querySelector('#ccAdmRewardInput')?.value) || 0)));
+            const targetQuestions = Math.max(1, Math.min(50, Math.floor(Number(host.querySelector('#ccAdmTargetInput')?.value) || 5)));
+            try {
+              await api('/api/admin/confession-chair/settings', {
+                method: 'POST',
+                body: { rewardRuby, targetQuestions }
+              });
+              showToast('تم حفظ إعدادات كرسي الاعتراف بنجاح!');
+              await loadAndPaint(roomSel?.value || selRoomId);
+            } catch (err) {
+              showToast(err.message || 'تعذر حفظ الإعدادات.', true);
+            }
+          });
+
+          host.querySelector('#ccAdmSeatBtn')?.addEventListener('click', async () => {
+            const roomId = roomSel?.value || '';
+            const targetKey = memSel?.value || '';
+            if (!roomId || !targetKey) {
+              showToast('يرجى اختيار غرفة وعضو متصل داخلها أولاً.', true);
+              return;
+            }
+            try {
+              await api('/api/admin/confession-chair/seat', {
+                method: 'POST',
+                body: { roomId, targetKey }
+              });
+              showToast('تم إجلاس العضو على كرسي الاعتراف!');
+              await loadAndPaint(roomId);
+            } catch (err) {
+              showToast(err.message || 'تعذر إجلاس العضو.', true);
+            }
+          });
+
+          host.querySelectorAll('.cc-adm-end-btn').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const roomId = btn.dataset.room;
+              btn.disabled = true;
+              try {
+                await api('/api/admin/confession-chair/end', {
+                  method: 'POST',
+                  body: { roomId }
+                });
+                showToast('تم إنهاء جلسة كرسي الاعتراف.');
+                await loadAndPaint(roomSel?.value || selRoomId);
+              } catch (err) {
+                showToast(err.message || 'تعذر إنهاء الجلسة.', true);
+                if (document.body.contains(btn)) btn.disabled = false;
+              }
+            });
+          });
+
+          host.querySelectorAll('.cc-adm-del-q').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const roomId = btn.dataset.room;
+              const questionId = btn.dataset.qid;
+              btn.disabled = true;
+              try {
+                await api('/api/confession-chair/skip', {
+                  method: 'POST',
+                  body: { roomId, questionId }
+                });
+                showToast('تم حذف السؤال.');
+                await loadAndPaint(roomSel?.value || selRoomId);
+              } catch (err) {
+                showToast(err.message || 'تعذر حذف السؤال.', true);
+                if (document.body.contains(btn)) btn.disabled = false;
+              }
+            });
+          });
+        } catch (err) {
+          host.innerHTML = `<div class="form-error">${escapeHtml(err.message || 'تعذر تحميل بيانات كرسي الاعتراف.')}</div>`;
+        }
+      };
+
+      body.querySelector('#ccAdmRefreshBtn')?.addEventListener('click', () => {
+        const curSel = body.querySelector('#ccAdmRoomSelect')?.value || '';
+        loadAndPaint(curSel);
+      });
+      loadAndPaint();
     }
 
     function renderWelcomeBotTab(body, ov, suite, isOwner, refreshTabOverride = null) {

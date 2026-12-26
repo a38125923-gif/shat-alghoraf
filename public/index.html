@@ -234,6 +234,350 @@
         transition-duration: 0s !important;
       }
     </style>
+    <style id="confessionChairCss">
+      /* Confession Chair (كرسي الاعتراف) — lightweight scoped styles, zero will-change / content-visibility */
+      .confession-chair-bar {
+        display: none;
+        margin: 6px 8px 4px;
+        padding: 8px 10px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, rgba(24, 16, 48, 0.96), rgba(46, 22, 74, 0.94));
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
+        color: #f8fafc;
+        position: relative;
+        z-index: 12;
+      }
+      .confession-chair-bar.is-visible {
+        display: block;
+      }
+      .cc-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .cc-guest-info {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .cc-avatar-wrap {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        flex: 0 0 40px;
+        overflow: hidden;
+        border: 2px solid #fbbf24;
+        background: linear-gradient(135deg, #4c1d95, #1e1b4b);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 900;
+        font-size: 15px;
+        color: #fde68a;
+      }
+      .cc-avatar {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .cc-meta {
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .cc-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 12.5px;
+        line-height: 1.3;
+      }
+      .cc-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgba(251, 191, 36, 0.18);
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        color: #fde68a;
+        font-weight: 800;
+        font-size: 10.5px;
+      }
+      .cc-guest-name {
+        font-weight: 900;
+        color: #ffffff;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 170px;
+      }
+      .cc-rank-pill {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #e9d5ff;
+        background: rgba(168, 85, 247, 0.25);
+        border: 1px solid rgba(192, 132, 252, 0.4);
+        border-radius: 999px;
+        padding: 1px 6px;
+      }
+      .cc-sub-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 3px;
+        flex-wrap: wrap;
+        font-size: 11px;
+        color: #e2e8f0;
+      }
+      .cc-progress {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: #fcd34d;
+        font-weight: 800;
+      }
+      .cc-reward {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: #6ee7b7;
+        font-weight: 800;
+      }
+      .cc-reward.is-done {
+        color: #a7f3d0;
+      }
+      .cc-collapse-btn {
+        min-width: 40px;
+        min-height: 40px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.08);
+        color: #fde68a;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+      }
+      .cc-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+        padding-top: 7px;
+        border-top: 1px solid rgba(251, 191, 36, 0.2);
+        flex-wrap: wrap;
+      }
+      .confession-chair-bar.is-collapsed .cc-actions {
+        display: none;
+      }
+      .cc-btn {
+        min-height: 40px;
+        padding: 6px 12px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .cc-btn-primary {
+        background: linear-gradient(135deg, #f59e0b, #d97706);
+        color: #111827;
+        flex: 1 1 auto;
+      }
+      .cc-btn-secondary {
+        background: rgba(139, 92, 246, 0.26);
+        border-color: rgba(196, 181, 253, 0.5);
+        color: #f5f3ff;
+        flex: 1 1 auto;
+      }
+      .cc-btn-danger {
+        background: rgba(239, 68, 68, 0.2);
+        border-color: rgba(248, 113, 113, 0.5);
+        color: #fecaca;
+      }
+      .cc-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 9500;
+        background: rgba(9, 6, 20, 0.72);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 14px;
+      }
+      .cc-modal-card {
+        width: 100%;
+        max-width: 460px;
+        max-height: 86vh;
+        overflow-y: auto;
+        background: #141026;
+        border: 1px solid rgba(251, 191, 36, 0.5);
+        border-radius: 16px;
+        padding: 16px;
+        color: #f8fafc;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+        direction: rtl;
+      }
+      .cc-modal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .cc-modal-title {
+        font-size: 15px;
+        font-weight: 900;
+        color: #fde68a;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .cc-modal-close {
+        min-width: 40px;
+        min-height: 40px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f8fafc;
+        cursor: pointer;
+        font-size: 16px;
+      }
+      .cc-textarea {
+        width: 100%;
+        min-height: 92px;
+        border-radius: 12px;
+        border: 1px solid rgba(196, 181, 253, 0.45);
+        background: rgba(255, 255, 255, 0.06);
+        color: #ffffff;
+        padding: 10px 12px;
+        font-family: inherit;
+        font-size: 13.5px;
+        resize: vertical;
+        box-sizing: border-box;
+      }
+      .cc-q-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cc-q-item {
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(251, 191, 36, 0.28);
+        border-radius: 12px;
+        padding: 10px;
+      }
+      .cc-q-asker {
+        font-size: 12px;
+        font-weight: 800;
+        color: #fcd34d;
+        margin-bottom: 4px;
+      }
+      .cc-q-text {
+        font-size: 13px;
+        line-height: 1.5;
+        color: #f8fafc;
+        margin-bottom: 8px;
+        word-break: break-word;
+      }
+      .cc-q-btns {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .cc-empty {
+        text-align: center;
+        padding: 20px 10px;
+        color: #cbd5e1;
+        font-size: 13px;
+      }
+      .cody-msg-row.confession-qa-card {
+        display: block;
+        margin: 8px 6px;
+        padding: 11px 13px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, rgba(28, 17, 54, 0.96), rgba(49, 21, 78, 0.92));
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.24);
+        color: #f8fafc;
+      }
+      .cc-qa-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+        font-size: 11.5px;
+      }
+      .cc-qa-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(251, 191, 36, 0.2);
+        border: 1px solid rgba(251, 191, 36, 0.5);
+        color: #fde68a;
+        font-weight: 900;
+      }
+      .cc-qa-meta {
+        color: #cbd5e1;
+        font-size: 10.5px;
+        font-weight: 700;
+      }
+      .cc-qa-q {
+        background: rgba(255, 255, 255, 0.06);
+        border-right: 3px solid #a855f7;
+        border-radius: 8px;
+        padding: 7px 9px;
+        margin-bottom: 7px;
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: #f1f5f9;
+        word-break: break-word;
+      }
+      .cc-qa-q strong {
+        color: #d8b4fe;
+      }
+      .cc-qa-a {
+        background: rgba(251, 191, 36, 0.1);
+        border-right: 3px solid #fbbf24;
+        border-radius: 8px;
+        padding: 7px 9px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: #fef9c3;
+        font-weight: 700;
+        word-break: break-word;
+      }
+      .cc-qa-a strong {
+        color: #fcd34d;
+      }
+      @media (max-width: 640px) {
+        .confession-chair-bar {
+          margin: 4px 6px 2px;
+          padding: 7px 8px;
+        }
+        .cc-guest-name {
+          max-width: 125px;
+        }
+      }
+    </style>
     <style id="plusToolsBarCss">
       /* Compact expanded message composer: only Send + wide Input (with Emoji) + single (+) visible inline */
       #appView .cody-input-bar {

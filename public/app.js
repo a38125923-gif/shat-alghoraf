@@ -727,6 +727,9 @@
     _diceCoinsFloor: null,
     _suppressDiceAnimForBatch: false,
     quizBotState: { active: false, hintSent: false, enabledSetting: true },
+    confessionChair: null,
+    confessionQuestions: [],
+    confessionCollapsed: false,
     activeCustomizeTab: 'info',
     pendingAvatarDataUrl: undefined,
     pendingCoverDataUrl: undefined,
@@ -7994,6 +7997,357 @@
     }
   }
 
+  const CONFESSION_QA_MARKER = '[[CONFESSION_QA]]';
+  const confessionDraftAnswers = new Map();
+  let _confessionStateFetchSeq = 0;
+
+  function isCurrentUserConfessionGuest(chair = state.confessionChair) {
+    if (!chair || !chair.active || !state.user) return false;
+    return Boolean(chair.guestKey && state.user.key && String(chair.guestKey) === String(state.user.key));
+  }
+
+  function canManageConfessionChairUi() {
+    if (!state.user) return false;
+    if (isExclusiveOwnerObj(state.user) || state.user.role === 'site_owner') return true;
+    return typeof hasPerm === 'function' ? Boolean(hasPerm('manage_rooms')) : false;
+  }
+
+  function renderConfessionChairBar() {
+    const bar = $('confessionChairBar');
+    if (!bar) return;
+    const chair = state.confessionChair;
+    const curRoomId = state.currentRoom?.id || '';
+    if (!chair || !chair.active || !curRoomId || chair.roomId !== curRoomId) {
+      bar.style.display = 'none';
+      bar.classList.remove('is-visible', 'is-collapsed');
+      bar.innerHTML = '';
+      return;
+    }
+
+    bar.style.display = 'block';
+    bar.classList.add('is-visible');
+    bar.classList.toggle('is-collapsed', Boolean(state.confessionCollapsed));
+
+    const isGuest = isCurrentUserConfessionGuest(chair);
+    const isAdmin = canManageConfessionChairUi();
+    const answered = Math.max(0, Number(chair.answeredCount) || 0);
+    const target = Math.max(1, Number(chair.targetQuestions) || 5);
+    const reward = Math.max(0, Number(chair.rewardRuby) || 0);
+    const rewardClaimed = Boolean(chair.rewardClaimed);
+    const qCount = isGuest
+      ? (Array.isArray(state.confessionQuestions) ? state.confessionQuestions.length : Math.max(0, Number(chair.queueCount) || 0))
+      : Math.max(0, Number(chair.queueCount) || 0);
+
+    const safeName = escapeHtml(chair.guestName || 'ضيف');
+    const safeRank = escapeHtml(chair.guestRankLabel || '');
+    const initialChar = escapeHtml((String(chair.guestName || 'ض').trim().charAt(0) || 'ض'));
+    const safeAvatar = chair.guestAvatar && !String(chair.guestAvatar).startsWith('data:')
+      ? escapeHtml(chair.guestAvatar)
+      : '';
+    const avatarHtml = safeAvatar
+      ? `<img src="${safeAvatar}" alt="${safeName}" class="cc-avatar" decoding="async" loading="lazy" onerror="this.remove();this.parentNode.textContent='${initialChar}'" />`
+      : initialChar;
+
+    const rewardBadge = reward > 0
+      ? `<span class="cc-reward${rewardClaimed ? ' is-done' : ''}"><i class="fa-solid fa-gem"></i> ${rewardClaimed ? 'تم صرف المكافأة' : `مكافأة ${reward} روبي`}</span>`
+      : '';
+
+    const actionsHtml = [];
+    if (isGuest) {
+      actionsHtml.push(
+        `<button type="button" class="cc-btn cc-btn-primary" id="ccOpenQuestionsBtn"><i class="fa-solid fa-inbox"></i> أسئلتي الواردة (${qCount})</button>`
+      );
+    } else {
+      actionsHtml.push(
+        `<button type="button" class="cc-btn cc-btn-primary" id="ccAskGuestBtn"><i class="fa-solid fa-circle-question"></i> اسأل الضيف</button>`
+      );
+      if (isAdmin) {
+        actionsHtml.push(
+          `<button type="button" class="cc-btn cc-btn-secondary" id="ccAdminQuestionsBtn"><i class="fa-solid fa-list-check"></i> الأسئلة (${qCount})</button>`
+        );
+      }
+    }
+    if (isAdmin) {
+      actionsHtml.push(
+        `<button type="button" class="cc-btn cc-btn-danger" id="ccEndSessionBtn" title="إنهاء الجلسة"><i class="fa-solid fa-stop"></i> إنهاء</button>`
+      );
+    }
+
+    bar.innerHTML = `
+      <div class="cc-head">
+        <div class="cc-guest-info">
+          <div class="cc-avatar-wrap">${avatarHtml}</div>
+          <div class="cc-meta">
+            <div class="cc-title-row">
+              <span class="cc-tag"><i class="fa-solid fa-chair"></i> كرسي الاعتراف</span>
+              <span class="cc-guest-name">${safeName}</span>
+              ${safeRank ? `<span class="cc-rank-pill">${safeRank}</span>` : ''}
+            </div>
+            <div class="cc-sub-row">
+              <span class="cc-progress"><i class="fa-solid fa-check-double"></i> ${answered}/${target}</span>
+              ${rewardBadge}
+            </div>
+          </div>
+        </div>
+        <button type="button" class="cc-collapse-btn" id="ccCollapseToggleBtn" aria-label="${state.confessionCollapsed ? 'توسيع' : 'طي'}" title="${state.confessionCollapsed ? 'توسيع' : 'طي'}">
+          <i class="fa-solid ${state.confessionCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i>
+        </button>
+      </div>
+      <div class="cc-actions">${actionsHtml.join('')}</div>
+    `;
+
+    $('ccCollapseToggleBtn')?.addEventListener('click', () => {
+      state.confessionCollapsed = !state.confessionCollapsed;
+      renderConfessionChairBar();
+    });
+    $('ccAskGuestBtn')?.addEventListener('click', () => openConfessionAskModal());
+    $('ccOpenQuestionsBtn')?.addEventListener('click', () => openConfessionQuestionsModal());
+    $('ccAdminQuestionsBtn')?.addEventListener('click', () => openConfessionQuestionsModal());
+    $('ccEndSessionBtn')?.addEventListener('click', async () => {
+      const btn = $('ccEndSessionBtn');
+      if (btn?.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        await api('/api/admin/confession-chair/end', {
+          method: 'POST',
+          body: { roomId: chair.roomId }
+        });
+        showToast('تم إنهاء جلسة كرسي الاعتراف.');
+      } catch (err) {
+        showToast(err.message || 'تعذر إنهاء الجلسة.', true);
+      } finally {
+        if (btn && document.body.contains(btn)) btn.disabled = false;
+      }
+    });
+  }
+
+  async function refreshConfessionChairState(roomId = state.currentRoom?.id) {
+    if (!roomId) return;
+    const seq = ++_confessionStateFetchSeq;
+    try {
+      const res = await api(`/api/confession-chair/state?roomId=${encodeURIComponent(roomId)}`);
+      if (seq !== _confessionStateFetchSeq || state.currentRoom?.id !== roomId) return;
+      state.confessionChair = res?.chair || null;
+      state.confessionQuestions = Array.isArray(res?.myQuestions) ? res.myQuestions : [];
+      renderConfessionChairBar();
+      if ($('ccQuestionsModal')) {
+        renderConfessionQuestionsModalBody({ preserveFocusedInput: true });
+      }
+    } catch {
+      // keep existing UI state silently
+    }
+  }
+
+  function closeConfessionModalById(id) {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  }
+
+  function openConfessionAskModal() {
+    const chair = state.confessionChair;
+    if (!chair || !chair.active || chair.roomId !== state.currentRoom?.id) return;
+    if (isCurrentUserConfessionGuest(chair)) {
+      showToast('لا يمكنك توجيه سؤال لنفسك أثناء جلوسك على الكرسي.', true);
+      return;
+    }
+    closeConfessionModalById('ccAskModal');
+    const backdrop = document.createElement('div');
+    backdrop.id = 'ccAskModal';
+    backdrop.className = 'cc-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="cc-modal-card" role="dialog" aria-modal="true" aria-label="اسأل الضيف">
+        <div class="cc-modal-head">
+          <div class="cc-modal-title"><i class="fa-solid fa-chair"></i> اسأل الضيف: ${escapeHtml(chair.guestName || 'ضيف')}</div>
+          <button type="button" class="cc-modal-close" id="ccAskCloseBtn" aria-label="إغلاق">×</button>
+        </div>
+        <div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+          سيظهر اسمك (${escapeHtml(state.user?.name || 'عضو')}) مع السؤال أمام الضيف وفي الغرفة عند الإجابة.
+        </div>
+        <textarea id="ccAskTextarea" class="cc-textarea" maxlength="280" placeholder="اكتب سؤالك هنا بأسلوب راقٍ ومحترم..."></textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;">
+          <span id="ccAskCharCount" style="font-size:11.5px;color:#94a3b8;">0/280</span>
+          <button type="button" id="ccAskSubmitBtn" class="cc-btn cc-btn-primary" style="flex:0 0 auto;min-width:130px;">
+            <i class="fa-solid fa-paper-plane"></i> إرسال السؤال
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const ta = $('ccAskTextarea');
+    const cnt = $('ccAskCharCount');
+    const submitBtn = $('ccAskSubmitBtn');
+    const close = () => closeConfessionModalById('ccAskModal');
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+    $('ccAskCloseBtn')?.addEventListener('click', close);
+    ta?.addEventListener('input', () => {
+      if (cnt) cnt.textContent = `${String(ta.value || '').length}/280`;
+    });
+    submitBtn?.addEventListener('click', async () => {
+      const text = String(ta?.value || '').trim();
+      if (text.length < 2) {
+        showToast('يرجى كتابة سؤال واضح (حرفين على الأقل).', true);
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        await api('/api/confession-chair/ask', {
+          method: 'POST',
+          body: { roomId: chair.roomId, question: text }
+        });
+        showToast('تم إرسال سؤالك إلى الضيف بنجاح!');
+        close();
+      } catch (err) {
+        showToast(err.message || 'تعذر إرسال السؤال.', true);
+        if (document.body.contains(submitBtn)) submitBtn.disabled = false;
+      }
+    });
+    setTimeout(() => ta?.focus(), 40);
+  }
+
+  function renderConfessionQuestionsModalBody(opts = {}) {
+    const bodyEl = $('ccQuestionsListHost');
+    const countEl = $('ccQuestionsCountLabel');
+    if (!bodyEl) return;
+    const chair = state.confessionChair;
+    const isGuest = isCurrentUserConfessionGuest(chair);
+    const list = Array.isArray(state.confessionQuestions) ? state.confessionQuestions : [];
+    if (countEl) countEl.textContent = `(${list.length})`;
+
+    if (opts.preserveFocusedInput) {
+      const active = document.activeElement;
+      if (active && active.tagName === 'TEXTAREA' && bodyEl.contains(active)) {
+        const notice = $('ccNewQNotice');
+        if (notice) notice.style.display = 'block';
+        return;
+      }
+    }
+
+    const notice = $('ccNewQNotice');
+    if (notice) notice.style.display = 'none';
+
+    if (!chair || !chair.active) {
+      bodyEl.innerHTML = '<div class="cc-empty">انتهت جلسة كرسي الاعتراف الحالية.</div>';
+      return;
+    }
+    if (!list.length) {
+      bodyEl.innerHTML = '<div class="cc-empty"><i class="fa-solid fa-hourglass-half"></i> لا توجد أسئلة واردة حالياً.</div>';
+      return;
+    }
+
+    bodyEl.innerHTML = list.map((q) => {
+      const qid = escapeHtml(q.id);
+      const savedDraft = escapeHtml(confessionDraftAnswers.get(q.id) || '');
+      return `
+        <div class="cc-q-item" data-cc-qid="${qid}">
+          <div class="cc-q-asker"><i class="fa-solid fa-user"></i> ${escapeHtml(q.askerName || 'عضو')}</div>
+          <div class="cc-q-text">${escapeHtml(q.text || '')}</div>
+          ${isGuest ? `<textarea class="cc-textarea cc-ans-input" data-cc-qid="${qid}" maxlength="500" placeholder="اكتب إجابتك هنا..." style="min-height:68px;">${savedDraft}</textarea>` : ''}
+          <div class="cc-q-btns">
+            ${isGuest ? `<button type="button" class="cc-btn cc-btn-primary cc-ans-submit" data-cc-qid="${qid}"><i class="fa-solid fa-reply"></i> إجابة</button>` : ''}
+            <button type="button" class="cc-btn cc-btn-danger cc-ans-skip" data-cc-qid="${qid}"><i class="fa-solid fa-trash-can"></i> تخطي / حذف</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    bodyEl.querySelectorAll('.cc-ans-input').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        confessionDraftAnswers.set(ta.dataset.ccQid, ta.value);
+      });
+    });
+
+    bodyEl.querySelectorAll('.cc-ans-submit').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const qid = btn.dataset.ccQid;
+        const ta = bodyEl.querySelector(`.cc-ans-input[data-cc-qid="${CSS.escape(qid)}"]`);
+        const answer = String(ta?.value || '').trim();
+        if (!answer) {
+          showToast('يرجى كتابة إجابتك أولاً.', true);
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const res = await api('/api/confession-chair/answer', {
+            method: 'POST',
+            body: { roomId: chair.roomId, questionId: qid, answer }
+          });
+          confessionDraftAnswers.delete(qid);
+          if (res?.chair) state.confessionChair = res.chair;
+          if (Array.isArray(res?.questions)) state.confessionQuestions = res.questions;
+          renderConfessionChairBar();
+          renderConfessionQuestionsModalBody();
+          if (res?.rewardGranted) {
+            showToast(`مبروك! حصلت على مكافأة (+${Number(res.grantedAmount) || 0} روبي) 💎`);
+          } else {
+            showToast('تم نشر إجابتك في الغرفة بنجاح!');
+          }
+        } catch (err) {
+          showToast(err.message || 'تعذر إرسال الإجابة.', true);
+          if (document.body.contains(btn)) btn.disabled = false;
+        }
+      });
+    });
+
+    bodyEl.querySelectorAll('.cc-ans-skip').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const qid = btn.dataset.ccQid;
+        btn.disabled = true;
+        try {
+          const res = await api('/api/confession-chair/skip', {
+            method: 'POST',
+            body: { roomId: chair.roomId, questionId: qid }
+          });
+          confessionDraftAnswers.delete(qid);
+          if (Array.isArray(res?.questions)) state.confessionQuestions = res.questions;
+          renderConfessionChairBar();
+          renderConfessionQuestionsModalBody();
+          showToast('تم تخطي / حذف السؤال.');
+        } catch (err) {
+          showToast(err.message || 'تعذر حذف السؤال.', true);
+          if (document.body.contains(btn)) btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function openConfessionQuestionsModal() {
+    const chair = state.confessionChair;
+    if (!chair || !chair.active || chair.roomId !== state.currentRoom?.id) return;
+    closeConfessionModalById('ccQuestionsModal');
+    const isGuest = isCurrentUserConfessionGuest(chair);
+    const backdrop = document.createElement('div');
+    backdrop.id = 'ccQuestionsModal';
+    backdrop.className = 'cc-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="cc-modal-card" role="dialog" aria-modal="true" aria-label="أسئلة كرسي الاعتراف">
+        <div class="cc-modal-head">
+          <div class="cc-modal-title">
+            <i class="fa-solid fa-inbox"></i> ${isGuest ? 'أسئلتي الواردة' : 'الأسئلة الواردة للضيف'} <span id="ccQuestionsCountLabel">(0)</span>
+          </div>
+          <button type="button" class="cc-modal-close" id="ccQuestionsCloseBtn" aria-label="إغلاق">×</button>
+        </div>
+        <button type="button" id="ccNewQNotice" class="cc-btn cc-btn-secondary" style="display:none;width:100%;margin-bottom:10px;">
+          <i class="fa-solid fa-rotate"></i> تم تحديث القائمة — اضغط للتحديث دون فقدان نصك
+        </button>
+        <div id="ccQuestionsListHost" class="cc-q-list"></div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => closeConfessionModalById('ccQuestionsModal');
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+    $('ccQuestionsCloseBtn')?.addEventListener('click', close);
+    $('ccNewQNotice')?.addEventListener('click', () => renderConfessionQuestionsModalBody());
+    renderConfessionQuestionsModalBody();
+    refreshConfessionChairState(chair.roomId);
+  }
+
   function renderQuizBotRoomBar() {
     const bar = $('quizBotRoomBar');
     if (!bar) return;
@@ -9825,6 +10179,30 @@
     if (isGlobalBroadcastFeedMessage(msg)) {
       row.className = 'hidden';
       return row;
+    }
+    const rawCheckContent = String(msg.content || '');
+    if (rawCheckContent.startsWith(CONFESSION_QA_MARKER)) {
+      let qa = null;
+      try {
+        qa = JSON.parse(rawCheckContent.slice(CONFESSION_QA_MARKER.length));
+      } catch {
+        qa = null;
+      }
+      if (qa && typeof qa === 'object') {
+        const qaTime = formatTimeAgo(msg.created_at_ms || msg.created_at);
+        const answeredNum = Math.max(1, Number(qa.answeredCount) || 1);
+        const targetNum = Math.max(answeredNum, Number(qa.targetQuestions) || 5);
+        row.className = 'cody-msg-row confession-qa-card';
+        row.innerHTML = `
+          <div class="cc-qa-head">
+            <span class="cc-qa-badge"><i class="fa-solid fa-chair"></i> كرسي الاعتراف • ${answeredNum}/${targetNum}</span>
+            <span class="cc-qa-meta">${escapeHtml(qaTime)}</span>
+          </div>
+          <div class="cc-qa-q"><strong>سؤال من ${escapeHtml(qa.askerName || 'عضو')}:</strong> ${escapeHtml(qa.question || '')}</div>
+          <div class="cc-qa-a"><strong>إجابة ${escapeHtml(qa.guestName || msg.sender_name || 'الضيف')}:</strong> ${escapeHtml(qa.answer || '')}</div>
+        `;
+        return row;
+      }
     }
     const isQuizBotMsg = msg.sender_key === 'system:quizbot';
     const isVirtualSender = String(msg.sender_key || '').startsWith('virtual:');
@@ -17496,12 +17874,18 @@
     state.ytForceVideo = false;
     state.ytLocalClosedVideoId = '';
     state.quizBotState = data.quizBot || { active: Boolean(data.room.quiz_bot_active) };
+    state.confessionChair = data.confessionChair || null;
+    if (!isSameRoomResume || !isCurrentUserConfessionGuest(state.confessionChair)) {
+      state.confessionQuestions = [];
+      if (!isSameRoomResume) state.confessionCollapsed = false;
+    }
     state.typingUsers.clear();
     if (data.activeMute !== undefined) updateMutedStateUI(data.activeMute || null);
     localStorage.setItem(ROOM_KEY, data.room.id);
 
     // Paint chat banner and room messages immediately without blocking on secondary panels/listeners
     renderRoomBanner({ force: !isSameRoomResume });
+    renderConfessionChairBar();
     state._suppressDiceAnimForBatch = !isSameRoomResume;
     try {
       renderAllMessages({ preserveScrollIfReadingUp: isSameRoomResume });
@@ -17526,6 +17910,9 @@
       syncMicsCollapsedUi();
       syncMicWaveLoop();
       renderRoomUsers();
+      if (state.confessionChair?.active && (isCurrentUserConfessionGuest(state.confessionChair) || canManageConfessionChairUi())) {
+        refreshConfessionChairState(joinedRoomId);
+      }
       if (royalEntranceData) {
         triggerOwnerFireEdgeGlow(royalEntranceData);
         if (Date.now() - (state.lastRoyalEntranceShownAt || 0) > 10000) {
@@ -18076,6 +18463,30 @@
         onAdminSync(payload) {
           if (payload?.kind === 'gemini_error' && payload?.error && state.user?.role === 'site_owner') {
             showToast(`⚠️ خطأ Google Gemini: ${payload.error}`, true);
+          }
+          if (payload?.kind === 'confession_chair') {
+            if (!payload.roomId || payload.roomId === state.currentRoom?.id) {
+              state.confessionChair = payload.chair || null;
+              if (!state.confessionChair?.active) {
+                state.confessionQuestions = [];
+                closeConfessionModalById('ccAskModal');
+                closeConfessionModalById('ccQuestionsModal');
+              }
+              renderConfessionChairBar();
+            }
+            window.__asilAdminPanelSync?.(payload);
+            return;
+          }
+          if (payload?.kind === 'confession_questions') {
+            if (!payload.roomId || payload.roomId === state.currentRoom?.id) {
+              state.confessionQuestions = Array.isArray(payload.questions) ? payload.questions : [];
+              renderConfessionChairBar();
+              if ($('ccQuestionsModal')) {
+                renderConfessionQuestionsModalBody({ preserveFocusedInput: true });
+              }
+            }
+            window.__asilAdminPanelSync?.(payload);
+            return;
           }
           window.__asilAdminPanelSync?.(payload);
         },
@@ -19569,6 +19980,7 @@
                 <span id="quizBotStatusText">بوت المسابقات جاهز</span>
               </div>
             </div>
+            <div id="confessionChairBar" class="confession-chair-bar" style="display:none"></div>
             <div id="chatFeed" class="chat-feed"></div>
             <div id="typingIndicator" class="typing-indicator hidden"></div>
           </section>
