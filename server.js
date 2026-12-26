@@ -661,7 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const ADMIN_PANEL_CACHE_VERSION = '20261227';
+const APP_SCRIPT_CACHE_VERSION = '2026122702';
+const ADMIN_PANEL_CACHE_VERSION = '2026122702';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -669,6 +670,7 @@ const BUILD_ASSET_VERSION = crypto
   .createHash('sha1')
   .update(
     [
+      APP_SCRIPT_CACHE_VERSION,
       ADMIN_PANEL_CACHE_VERSION,
       INDEX_HTML_HASH,
       ADMIN_HTML_HASH,
@@ -685,7 +687,8 @@ function renderVersionedHtmlFile(absPath) {
   for (const item of ASSET_HASH_TARGETS) {
     const escapedUrl = item.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(["'])${escapedUrl}(?:\\?v=[^"']*)?\\1`, 'g');
-    html = html.replace(re, `$1${item.url}?v=${ASSET_HASHES[item.url]}$1`);
+    const ver = item.url === '/app.js' ? APP_SCRIPT_CACHE_VERSION : ASSET_HASHES[item.url];
+    html = html.replace(re, `$1${item.url}?v=${ver}$1`);
   }
   const versionScript = `<script>window.__APP_BUILD_VERSION__=${JSON.stringify(BUILD_ASSET_VERSION)};</script>`;
   if (html.includes('</head>')) {
@@ -763,7 +766,7 @@ app.get('/', (req, res) => {
     if (cleanedCsp) res.setHeader('Content-Security-Policy', cleanedCsp);
     else res.removeHeader('Content-Security-Policy');
   }
-  res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('X-Robots-Tag', 'index, follow, max-snippet:-1, max-image-preview:large');
   res.setHeader('Vary', 'Accept-Encoding');
@@ -799,6 +802,10 @@ app.use(
     setHeaders(res, filePath) {
       const normalized = String(filePath || '').replace(/\\/g, '/');
       const base = path.basename(normalized);
+      if (base === 'index.html' || base === 'app.js' || base === 'admin-panel.js') {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        return;
+      }
       const assetUrl = `/${base}`;
       const expectedHash = ASSET_HASHES[assetUrl];
       const reqVer = String(res.req?.query?.v || '').trim();
@@ -1786,8 +1793,9 @@ app.get('/admin', (_req, res) => {
 });
 
 app.get('/admin-panel.js', requirePanelAccessForScript, (_req, res) => {
-  setNoCacheHeaders(res);
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, private');
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   return res.sendFile(path.join(__dirname, 'private_admin', 'admin-panel.js'));

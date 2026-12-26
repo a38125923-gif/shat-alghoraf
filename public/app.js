@@ -17628,7 +17628,7 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=${encodeURIComponent(CLIENT_BUILD_VERSION || String(Date.now()))}&t=${Date.now()}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122702&t=${Date.now()}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;

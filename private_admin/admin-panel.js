@@ -503,7 +503,7 @@
     }
   }
 
-  const ADMIN_PANEL_UI_REV = '20261227';
+  const ADMIN_PANEL_UI_REV = '2026122702';
 
   const ADMIN_ACCORDION_GROUPS = [
     {
