@@ -7447,18 +7447,32 @@ app.post('/api/admin/reports/:id/resolve', requirePanelAccess, async (req, res) 
 
 app.get('/api/owner/bank/search', requireBankAccess, (req, res) => {
   const q = String(req.query?.q || '').trim().toLowerCase();
+  const qNorm = normalizeNameForUniqueness(q);
+  const isInflated = (u) =>
+    typeof db.isInflatedDuplicateOwnerDoc === 'function'
+      ? db.isInflatedDuplicateOwnerDoc(u)
+      : Number(u?.activity_points) > 1000000000 || Number(u?.coins) > 1000000000000;
+
   const list = db
     .getAllRegisteredUsers()
     .filter((u) => {
       if (!q) return true;
+      const uNorm = normalizeNameForUniqueness(u.username || '');
+      const dNorm = normalizeNameForUniqueness(u.display_name || '');
       return (
         String(u.username || '').toLowerCase().includes(q) ||
         String(u.display_name || '').toLowerCase().includes(q) ||
         String(u.email || '').toLowerCase().includes(q) ||
-        String(u.id) === q
+        String(u.id) === q ||
+        (qNorm && (uNorm.includes(qNorm) || dNorm.includes(qNorm)))
       );
     })
-    .sort((a, b) => (Number(b.coins) || 0) - (Number(a.coins) || 0) || (Number(b.activity_points) || 0) - (Number(a.activity_points) || 0))
+    .sort((a, b) => {
+      const aHealthy = isInflated(a) ? 0 : 1;
+      const bHealthy = isInflated(b) ? 0 : 1;
+      if (bHealthy !== aHealthy) return bHealthy - aHealthy;
+      return (Number(b.coins) || 0) - (Number(a.coins) || 0) || (Number(b.activity_points) || 0) - (Number(a.activity_points) || 0);
+    })
     .slice(0, 60)
     .map((u) => ({
       id: u.id,
@@ -7477,9 +7491,13 @@ app.get('/api/owner/bank/search', requireBankAccess, (req, res) => {
 });
 
 app.post('/api/owner/bank/adjust', requireBankAccess, async (req, res) => {
-  const { userId, targetKey, rubyDelta = 0, activityDelta = 0, reason = '' } = req.body || {};
+  const { userId, targetKey, username, targetName, displayName, rubyDelta = 0, activityDelta = 0, reason = '' } = req.body || {};
   const rawId = userId || (String(targetKey || '').startsWith('user:') ? String(targetKey).replace('user:', '') : '');
-  const uid = Number(rawId);
+  let uid = Number(rawId);
+  if ((!uid || Number.isNaN(uid)) && typeof db.findActiveUserByNameOrId === 'function') {
+    const resolved = db.findActiveUserByNameOrId(rawId || targetName || username || displayName || '');
+    if (resolved?.id) uid = Number(resolved.id);
+  }
   if (!uid || Number.isNaN(uid)) {
     return res.status(400).json({ error: 'يرجى تحديد عضو مسجل صحيح.' });
   }
@@ -7521,6 +7539,7 @@ app.post('/api/owner/bank/adjust', requireBankAccess, async (req, res) => {
   }
 
   await db.flushWrites();
+  emitAdminSyncEvent('coins_updated', { userId: uid, coins: Number(finalUser.coins) || 0, activityPoints: Number(finalUser.activity_points) || 0 });
   return res.json({
     ok: true,
     user: {
@@ -11620,7 +11639,11 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
 
   if (action === 'manage_ruby') {
     const rawId = targetUserId || (String(targetKey || '').startsWith('user:') ? String(targetKey).replace('user:', '') : '');
-    const uid = Number(rawId);
+    let uid = Number(rawId);
+    if ((!uid || Number.isNaN(uid)) && typeof db.findActiveUserByNameOrId === 'function') {
+      const resolved = db.findActiveUserByNameOrId(rawId || req.body?.targetName || req.body?.username || '');
+      if (resolved?.id) uid = Number(resolved.id);
+    }
     if (!uid) return res.status(400).json({ error: 'يرجى تحديد عضو مسجل.' });
     const rDelta = Number(rubyDelta) || 0;
     const aDelta = Number(activityDelta) || 0;
@@ -11642,6 +11665,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       details: `روبي: ${rDelta >= 0 ? `+${rDelta}` : rDelta} • تفاعل: ${aDelta >= 0 ? `+${aDelta}` : aDelta}`
     });
     await db.flushWrites();
+    emitAdminSyncEvent('coins_updated', { userId: uid, coins: Number(finalUser.coins) || 0, activityPoints: Number(finalUser.activity_points) || 0 });
     return res.json({ ok: true, user: mapUserRow(finalUser) });
   }
 
@@ -15132,12 +15156,17 @@ function runDbInitAttempt() {
       // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
       restoreQuizBotOnStartup();
 
-      // Safely remove ONLY extra duplicate Owner account (1000000002714) after full Firestore hydration
+      // Safely remove ONLY old offline inflated duplicate Owner account (activity_points > 1B or coins > 1T) after full Firestore hydration
       if (dbFirestoreHydrated && typeof db.cleanupDuplicateOwnerAccount === 'function') {
         db.cleanupDuplicateOwnerAccount({ activeUserKeys: Array.from(onlinePresenceMap.keys()) })
           .then((res) => {
             if (res && Array.isArray(res.deleted) && res.deleted.length > 0 && io) {
               scheduleBroadcastPersistentMembers();
+              broadcastGlobalOnlineUsers();
+              emitAdminSyncEvent('users_updated', {
+                reason: 'owner_dedup',
+                deletedIds: res.deleted.map((d) => d.id)
+              });
             }
           })
           .catch((err) => {
