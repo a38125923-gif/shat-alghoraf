@@ -49,6 +49,28 @@ function isSupremeOwnerEmail(email) {
   return String(email || '').trim().toLowerCase() === SUPREME_OWNER_EMAIL;
 }
 
+function normalizeNameForUniqueness(raw) {
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const userFirestoreDocIdById = new Map();
+const pendingDuplicateOwnerDocs = [];
+const DUPLICATE_OWNER_TARGET_COINS = 1000000002714;
+const PROTECTED_OWNER_ORIGINAL_COINS = 48;
+
 const USER_REFRESH_TTL_MS = 120000;
 const userRefreshStampById = new Map();
 const userMissCooldownByKey = new Map();
@@ -3714,9 +3736,38 @@ async function init(eventHooks = {}) {
       }
     }
 
+    userFirestoreDocIdById.clear();
+    pendingDuplicateOwnerDocs.length = 0;
     for (const d of usersDocs) {
       const u = normalizeUserDoc(d.id, d.data);
+      const docIdStr = String(d.id || '').trim();
+      const existingSameId = store.usersById.get(u.id);
+      if (existingSameId) {
+        const existingDocId = userFirestoreDocIdById.get(u.id) || String(existingSameId.id);
+        const existingCoins = Number(existingSameId.coins);
+        const incomingCoins = Number(u.coins);
+        const existingIsOwnerLike = isSupremeOwnerEmail(existingSameId.email) || existingSameId.role === 'site_owner';
+        const incomingIsOwnerLike = isSupremeOwnerEmail(u.email) || u.role === 'site_owner';
+        if (
+          (existingIsOwnerLike || incomingIsOwnerLike) &&
+          existingDocId !== docIdStr
+        ) {
+          if (existingCoins === DUPLICATE_OWNER_TARGET_COINS && incomingCoins !== DUPLICATE_OWNER_TARGET_COINS) {
+            pendingDuplicateOwnerDocs.push({ docId: existingDocId, id: u.id, user: { ...existingSameId } });
+            store.usersById.set(u.id, u);
+            if (docIdStr) userFirestoreDocIdById.set(u.id, docIdStr);
+            store.counters.users = Math.max(store.counters.users, u.id);
+            continue;
+          }
+          if (incomingCoins === DUPLICATE_OWNER_TARGET_COINS && existingCoins !== DUPLICATE_OWNER_TARGET_COINS) {
+            pendingDuplicateOwnerDocs.push({ docId: docIdStr, id: u.id, user: { ...u } });
+            store.counters.users = Math.max(store.counters.users, u.id);
+            continue;
+          }
+        }
+      }
       store.usersById.set(u.id, u);
+      if (docIdStr) userFirestoreDocIdById.set(u.id, docIdStr);
       store.counters.users = Math.max(store.counters.users, u.id);
     }
 
@@ -6301,6 +6352,271 @@ function deleteUserAccountPermanently(targetInput, options = {}) {
     deletedUsername: targetUsername,
     deletedEmail: targetEmail
   };
+}
+
+async function cleanupDuplicateOwnerAccount({ activeUserKeys = [] } = {}) {
+  // Hard safety lock 1: NEVER inspect or delete before full Firebase hydration succeeds
+  if (!firestoreHydrated) {
+    return { ok: false, skipped: true, reason: 'not_hydrated', deleted: [] };
+  }
+
+  const nowTs = Date.now();
+  const activeKeySet = new Set(
+    (Array.isArray(activeUserKeys) ? activeUserKeys : [])
+      .map((k) => String(k || '').trim())
+      .filter(Boolean)
+  );
+  for (const sess of store.sessionsById.values()) {
+    if (!sess || sess.revoked) continue;
+    const exp = Number(sess.expires_at || 0);
+    if (exp > 0 && exp <= nowTs) continue;
+    const uk = String(sess.user_key || '').trim();
+    if (uk) activeKeySet.add(uk);
+  }
+
+  const allUsers = [...store.usersById.values()];
+  const ownerNormNames = new Set();
+  for (const u of allUsers) {
+    if (!u) continue;
+    if (isSupremeOwnerEmail(u.email) || u.role === 'site_owner') {
+      const n1 = normalizeNameForUniqueness(u.display_name || '');
+      const n2 = normalizeNameForUniqueness(u.username || '');
+      if (n1) ownerNormNames.add(n1);
+      if (n2) ownerNormNames.add(n2);
+    }
+  }
+
+  const ownerCandidates = allUsers.filter((u) => {
+    if (!u) return false;
+    if (isSupremeOwnerEmail(u.email) || u.role === 'site_owner') return true;
+    const n1 = normalizeNameForUniqueness(u.display_name || '');
+    const n2 = normalizeNameForUniqueness(u.username || '');
+    return (
+      Number(u.coins) === DUPLICATE_OWNER_TARGET_COINS &&
+      ((n1 && ownerNormNames.has(n1)) || (n2 && ownerNormNames.has(n2)))
+    );
+  });
+
+  const isProtectedOwner = (u) => {
+    if (!u) return true;
+    const coins = Number(u.coins);
+    if (coins === PROTECTED_OWNER_ORIGINAL_COINS) return true;
+    if (activeKeySet.has(`user:${u.id}`)) return true;
+    return false;
+  };
+
+  const getCreatedMs = (u) => {
+    const t = Date.parse(String(u?.created_at || ''));
+    return Number.isFinite(t) && t > 0 ? t : Number.MAX_SAFE_INTEGER;
+  };
+
+  const sortOriginalFirst = (a, b) => {
+    const aOrigCoins = Number(a.coins) === PROTECTED_OWNER_ORIGINAL_COINS ? 1 : 0;
+    const bOrigCoins = Number(b.coins) === PROTECTED_OWNER_ORIGINAL_COINS ? 1 : 0;
+    if (bOrigCoins !== aOrigCoins) return bOrigCoins - aOrigCoins;
+
+    const aActive = activeKeySet.has(`user:${a.id}`) ? 1 : 0;
+    const bActive = activeKeySet.has(`user:${b.id}`) ? 1 : 0;
+    if (bActive !== aActive) return bActive - aActive;
+
+    const aNotDupCoins = Number(a.coins) !== DUPLICATE_OWNER_TARGET_COINS ? 1 : 0;
+    const bNotDupCoins = Number(b.coins) !== DUPLICATE_OWNER_TARGET_COINS ? 1 : 0;
+    if (bNotDupCoins !== aNotDupCoins) return bNotDupCoins - aNotDupCoins;
+
+    const cDiff = getCreatedMs(a) - getCreatedMs(b);
+    if (cDiff !== 0) return cDiff;
+    return (Number(a.id) || 0) - (Number(b.id) || 0);
+  };
+
+  // Build union groups by shared supreme owner email OR shared normalized owner name
+  const groupKeyForUser = (u) => {
+    const keys = [];
+    if (isSupremeOwnerEmail(u.email)) keys.push(`email:${SUPREME_OWNER_EMAIL}`);
+    const n1 = normalizeNameForUniqueness(u.display_name || '');
+    const n2 = normalizeNameForUniqueness(u.username || '');
+    if (n1 && ownerNormNames.has(n1)) keys.push(`name:${n1}`);
+    if (n2 && ownerNormNames.has(n2)) keys.push(`name:${n2}`);
+    return keys;
+  };
+
+  const groups = [];
+  const keyToGroupIdx = new Map();
+  for (const u of ownerCandidates) {
+    const keys = groupKeyForUser(u);
+    if (!keys.length) continue;
+    let targetIdx = -1;
+    for (const k of keys) {
+      if (keyToGroupIdx.has(k)) {
+        targetIdx = keyToGroupIdx.get(k);
+        break;
+      }
+    }
+    if (targetIdx === -1) {
+      targetIdx = groups.length;
+      groups.push([]);
+    }
+    groups[targetIdx].push(u);
+    for (const k of keys) {
+      keyToGroupIdx.set(k, targetIdx);
+    }
+  }
+
+  const deleted = [];
+  const deletedUserIds = new Set();
+
+  for (const rawGroup of groups) {
+    const uniqueById = new Map();
+    for (const u of rawGroup) {
+      if (!deletedUserIds.has(u.id)) uniqueById.set(u.id, u);
+    }
+    const group = [...uniqueById.values()];
+    // Hard safety lock 2: ONLY act when strictly more than 1 matching owner account exists
+    if (group.length <= 1) continue;
+
+    group.sort(sortOriginalFirst);
+    const keepCountStart = group.length;
+    let deletedInGroup = 0;
+
+    // Hard safety lock 3: ALWAYS preserve index 0 (original/first account)
+    for (let i = 1; i < group.length; i += 1) {
+      if (keepCountStart - deletedInGroup <= 1) break;
+      const cand = group[i];
+      if (!cand) continue;
+      if (isProtectedOwner(cand)) continue;
+      if (Number(cand.coins) !== DUPLICATE_OWNER_TARGET_COINS) continue;
+
+      const targetNumericId = Number(cand.id);
+      const targetKey = `user:${targetNumericId}`;
+      const docIdToDelete = String(userFirestoreDocIdById.get(targetNumericId) || targetNumericId).trim();
+      const keeper = group[0];
+      const keeperDocId = String(userFirestoreDocIdById.get(Number(keeper.id)) || keeper.id).trim();
+      if (!docIdToDelete || docIdToDelete === keeperDocId) continue;
+
+      // Remove from RAM store
+      store.usersById.delete(targetNumericId);
+      userFirestoreDocIdById.delete(targetNumericId);
+      deletedUserIds.add(targetNumericId);
+      deletedInGroup += 1;
+
+      for (const [k, rs] of [...store.roomStaffByKey.entries()]) {
+        if (Number(rs.user_id) === targetNumericId) {
+          store.roomStaffByKey.delete(k);
+          enqueueDelete('room_staff', safeDocId(k));
+        }
+      }
+      for (const [k, m] of [...store.mutesByKey.entries()]) {
+        if (m.target_key === targetKey) {
+          store.mutesByKey.delete(k);
+          enqueueDelete('muted_users', safeDocId(k));
+          enqueueDelete('mutes', safeDocId(k));
+        }
+      }
+      if (store.bansByKey.has(targetKey)) {
+        store.bansByKey.delete(targetKey);
+        enqueueDelete('banned_users', safeDocId(targetKey));
+        enqueueDelete('bans', safeDocId(targetKey));
+      }
+      for (const [k, f] of [...store.friendshipsByKey.entries()]) {
+        if (f.user_key === targetKey || f.friend_key === targetKey) {
+          store.friendshipsByKey.delete(k);
+          enqueueDelete('friendships', safeDocId(k));
+        }
+      }
+      const revokedAt = nowIso();
+      for (const sess of store.sessionsById.values()) {
+        if (sess && sess.user_key === targetKey && !sess.revoked) {
+          sess.revoked = true;
+          sess.revoked_at = revokedAt;
+          enqueueSet('user_sessions', sess.id, { revoked: true, revoked_at: revokedAt }, true);
+        }
+      }
+
+      // Delete permanently from Firebase Cloud
+      let cloudDeleted = false;
+      if (fsMode === 'admin' || fsMode === 'client') {
+        try {
+          await fsDeleteDoc('users', docIdToDelete);
+          cloudDeleted = true;
+        } catch (err) {
+          enqueueDelete('users', docIdToDelete);
+          console.error('[OwnerDedup] Direct fsDeleteDoc failed, queued retry:', docIdToDelete, err?.message || err);
+        }
+        try {
+          await fsDeleteDoc('online_presence', safeDocId(targetKey));
+        } catch (_) {
+          // best-effort presence cleanup
+        }
+      } else {
+        enqueueDelete('users', docIdToDelete);
+      }
+
+      deleted.push({
+        id: targetNumericId,
+        docId: docIdToDelete,
+        username: cand.username,
+        email: cand.email,
+        coins: Number(cand.coins),
+        keptId: keeper.id,
+        keptCoins: Number(keeper.coins),
+        cloudDeleted
+      });
+    }
+  }
+
+  // Handle rare case where duplicate owner doc in Firestore shared the exact same numeric `id` field
+  if (pendingDuplicateOwnerDocs.length > 0) {
+    const remainingPending = [];
+    for (const dup of pendingDuplicateOwnerDocs) {
+      const survivor = store.usersById.get(dup.id);
+      const survivorDocId = survivor ? String(userFirestoreDocIdById.get(dup.id) || survivor.id).trim() : '';
+      if (
+        survivor &&
+        dup.docId &&
+        dup.docId !== survivorDocId &&
+        Number(dup.user?.coins) === DUPLICATE_OWNER_TARGET_COINS &&
+        Number(survivor.coins) !== DUPLICATE_OWNER_TARGET_COINS
+      ) {
+        let cloudDeleted = false;
+        if (fsMode === 'admin' || fsMode === 'client') {
+          try {
+            await fsDeleteDoc('users', dup.docId);
+            cloudDeleted = true;
+          } catch (err) {
+            enqueueDelete('users', dup.docId);
+            console.error('[OwnerDedup] Pending same-id doc delete failed, queued retry:', dup.docId, err?.message || err);
+          }
+        } else {
+          enqueueDelete('users', dup.docId);
+        }
+        deleted.push({
+          id: dup.id,
+          docId: dup.docId,
+          username: dup.user?.username || '',
+          email: dup.user?.email || '',
+          coins: Number(dup.user?.coins),
+          keptId: survivor.id,
+          keptCoins: Number(survivor.coins),
+          cloudDeleted,
+          sameIdCollision: true
+        });
+      } else {
+        remainingPending.push(dup);
+      }
+    }
+    pendingDuplicateOwnerDocs.length = 0;
+    pendingDuplicateOwnerDocs.push(...remainingPending);
+  }
+
+  if (deleted.length > 0) {
+    try {
+      await writeAllOrganizedJsonFiles({ force: true });
+    } catch (err) {
+      console.error('[OwnerDedup] Snapshot update failed:', err?.message || err);
+    }
+    console.log(`[OwnerDedup] Permanently removed ${deleted.length} extra duplicate owner account(s):`, JSON.stringify(deleted));
+  }
+
+  return { ok: true, skipped: false, deleted };
 }
 
 function incrementActivityPoints({ userId, roomId, userDelta = 1, roomDelta = 1 }) {
@@ -9653,6 +9969,8 @@ module.exports = {
   findUserByIdentifier,
   findUserById,
   isHydrated: () => firestoreHydrated,
+  normalizeNameForUniqueness,
+  cleanupDuplicateOwnerAccount,
   ensureUserLoadedById,
   ensureUserLoadedByEmail,
   ensureUserLoadedByUsername,

@@ -10761,6 +10761,23 @@
   }
 
   let lastRoomUsersRenderSig = '';
+  function normalizeMemberNameForDedup(raw) {
+    return String(raw || '')
+      .normalize('NFKC')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+      .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+      .replace(/\u0640/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function buildMergedMembersListForUi() {
     const hasOnlineSnapshot = state.realtimeActive && (Array.isArray(state.onlineUsers) || Array.isArray(state.roomUsers));
     const onlineByKey = new Map();
@@ -10820,7 +10837,7 @@
       return fallbackMap[String(roleKey || '').toLowerCase()] || 1;
     };
 
-    return Array.from(mergedMap.values()).sort((a, b) => {
+    const sorted = Array.from(mergedMap.values()).sort((a, b) => {
       const aOn = a.online ? 1 : 0;
       const bOn = b.online ? 1 : 0;
       if (bOn !== aOn) return bOn - aOn;
@@ -10831,6 +10848,28 @@
       if (pDiff !== 0) return pDiff;
       return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
     });
+
+    const seenKeys = new Set();
+    const seenIds = new Set();
+    const seenNormNames = new Set();
+    const deduped = [];
+    for (const item of sorted) {
+      if (!item) continue;
+      const keyStr = String(item.key || '').trim();
+      const rawId = item.userId ?? item.id;
+      const idStr = rawId !== null && rawId !== undefined && String(rawId).trim() !== '' ? String(rawId).trim() : '';
+      const normName = normalizeMemberNameForDedup(item.name || item.displayName || item.username || '');
+
+      if (keyStr && seenKeys.has(keyStr)) continue;
+      if (idStr && seenIds.has(idStr)) continue;
+      if (normName && seenNormNames.has(normName)) continue;
+
+      if (keyStr) seenKeys.add(keyStr);
+      if (idStr) seenIds.add(idStr);
+      if (normName) seenNormNames.add(normName);
+      deduped.push(item);
+    }
+    return deduped;
   }
 
   const ROOM_USERS_PAGE_SIZE = 50;

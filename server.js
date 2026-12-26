@@ -2097,6 +2097,64 @@ function normalizeArabicText(s) {
     .replace(/[\u064B-\u065F]/g, '');
 }
 
+const DUPLICATE_NAME_ERROR = 'هذا الاسم مستخدم حالياً أو مسجل لعضو آخر، يرجى اختيار اسم مختلف';
+
+function normalizeNameForUniqueness(raw) {
+  if (typeof db.normalizeNameForUniqueness === 'function') {
+    return db.normalizeNameForUniqueness(raw);
+  }
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findConflictingNameOwner(rawName, { excludeUserId = null, excludeKey = '' } = {}) {
+  const targetNorm = normalizeNameForUniqueness(rawName);
+  if (!targetNorm) return null;
+
+  const hasExcludeUid = excludeUserId !== null && excludeUserId !== undefined && Number.isFinite(Number(excludeUserId));
+  const excludeUidNum = hasExcludeUid ? Number(excludeUserId) : NaN;
+  const excludeKeyStr = String(excludeKey || '').trim();
+
+  const users = db.getAllRegisteredUsers?.() || [];
+  for (const u of users) {
+    if (!u) continue;
+    if (hasExcludeUid && Number(u.id) === excludeUidNum) continue;
+    if (excludeKeyStr && `user:${u.id}` === excludeKeyStr) continue;
+    const uNorm = normalizeNameForUniqueness(u.username || '');
+    const dNorm = normalizeNameForUniqueness(u.display_name || u.displayName || '');
+    if ((uNorm && uNorm === targetNorm) || (dNorm && dNorm === targetNorm)) {
+      return { source: 'registered', id: u.id, key: `user:${u.id}` };
+    }
+  }
+
+  for (const entry of onlinePresenceMap.values()) {
+    if (!entry) continue;
+    if (excludeKeyStr && String(entry.key || '') === excludeKeyStr) continue;
+    if (hasExcludeUid && entry.userId !== null && entry.userId !== undefined && Number(entry.userId) === excludeUidNum) {
+      continue;
+    }
+    const eNameNorm = normalizeNameForUniqueness(entry.name || entry.displayName || '');
+    const eUserNorm = normalizeNameForUniqueness(entry.username || '');
+    if ((eNameNorm && eNameNorm === targetNorm) || (eUserNorm && eUserNorm === targetNorm)) {
+      return { source: 'online', key: String(entry.key || '') };
+    }
+  }
+
+  return null;
+}
+
 function escapeRegexChars(s) {
   return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -3966,7 +4024,8 @@ app.post('/api/auth/firebase', async (req, res) => {
       }
       const baseUsername = rawName.length >= 2 ? rawName : `عضو_${Math.floor(100 + Math.random() * 900)}`;
       let candidateName = baseUsername;
-      if (db.findUserByIdentifier(candidateName)) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        if (!db.findUserByIdentifier(candidateName) && !findConflictingNameOwner(candidateName)) break;
         candidateName = `${baseUsername.slice(0, 18)}_${Math.floor(100 + Math.random() * 900)}`;
       }
       const randomPassHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
@@ -4070,6 +4129,10 @@ app.post('/api/register', async (req, res) => {
           banned: true
         });
       }
+    }
+
+    if (findConflictingNameOwner(cleanUser)) {
+      return res.status(409).json({ error: DUPLICATE_NAME_ERROR });
     }
 
     const passwordHash = await bcrypt.hash(cleanPass, 10);
@@ -4228,7 +4291,6 @@ app.post('/api/guest', async (req, res) => {
       return res.status(429).json({ error: `تم تجاوز الحد المسموح لدخول الزوار. حاول بعد ${waitSec} ثانية.` });
     }
     const rawName = db.sanitizePlainText(String(req.body?.name || ''), 22);
-    const name = rawName.length >= 2 ? rawName : `زائر_${Math.floor(100 + Math.random() * 900)}`;
     const requestedGuestKey = String(req.body?.guestKey || '').trim();
     const cleanFuid = String(req.body?.firebaseUid || req.headers['x-firebase-uid'] || '').trim().slice(0, 128);
     const isValidExistingGuestKey = /^guest:[a-f0-9]{8,32}$/i.test(requestedGuestKey);
@@ -4239,6 +4301,20 @@ app.post('/api/guest', async (req, res) => {
         error: 'تم حظرك من الشات',
         banned: true
       });
+    }
+
+    let name = '';
+    if (rawName.length >= 2) {
+      if (findConflictingNameOwner(rawName, { excludeKey: key })) {
+        return res.status(409).json({ error: DUPLICATE_NAME_ERROR });
+      }
+      name = rawName;
+    } else {
+      name = `زائر_${Math.floor(100 + Math.random() * 900)}`;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        if (!findConflictingNameOwner(name, { excludeKey: key })) break;
+        name = `زائر_${Math.floor(100 + Math.random() * 8999)}`;
+      }
     }
 
     const guestRow = db.upsertGuest({ key, name, ipAddress: ip, deviceId, fingerprint, userAgent, country, firebaseUid: cleanFuid });
@@ -6092,6 +6168,17 @@ app.post('/api/profile/customize', requireRegistered, async (req, res) => {
     !canDo(req.authUser.role, 'change_name')
   ) {
     return res.status(403).json({ error: 'تغيير الاسم المستعار غير متاح لرتبتك الحالية.' });
+  }
+  if (
+    displayName !== undefined &&
+    nextCleanDisplayName !== currentEffectiveName &&
+    nextCleanDisplayName.length >= 2 &&
+    findConflictingNameOwner(nextCleanDisplayName, {
+      excludeUserId: req.authUser.userId,
+      excludeKey: req.authUser.key
+    })
+  ) {
+    return res.status(409).json({ error: DUPLICATE_NAME_ERROR });
   }
 
   const canUseAddons = req.authUser.role === 'site_owner' || canDo(req.authUser.role, 'use_addons');
@@ -15044,6 +15131,19 @@ function runDbInitAttempt() {
 
       // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart
       restoreQuizBotOnStartup();
+
+      // Safely remove ONLY extra duplicate Owner account (1000000002714) after full Firestore hydration
+      if (dbFirestoreHydrated && typeof db.cleanupDuplicateOwnerAccount === 'function') {
+        db.cleanupDuplicateOwnerAccount({ activeUserKeys: Array.from(onlinePresenceMap.keys()) })
+          .then((res) => {
+            if (res && Array.isArray(res.deleted) && res.deleted.length > 0 && io) {
+              scheduleBroadcastPersistentMembers();
+            }
+          })
+          .catch((err) => {
+            console.error('[OwnerDedup] Cleanup check failed:', err?.message || err);
+          });
+      }
 
       if (!backgroundLoopsStarted) {
         backgroundLoopsStarted = true;
