@@ -486,45 +486,11 @@ function textContainsMemberName(text, memberName) {
 
 const app = express();
 app.set('trust proxy', true);
-if (typeof compressFn === 'function') {
-  app.use(compressFn({
-    filter: (req, res) => {
-      if (req.path.startsWith('/api/app-icon.png') || req.path.startsWith('/api/owner-intro')) return false;
-      return typeof compressFn.filter === 'function' ? compressFn.filter(req, res) : true;
-    }
-  }));
-}
 
-// SEO Endpoints (/sitemap.xml & /robots.txt) placed before static/catch-all routes
+// Explicit SEO Endpoints (/robots.txt & /sitemap.xml) placed before ALL middlewares, static files, and catch-all routes
 const CANONICAL_SITE_URL = 'https://shat-alarab-alasil.onrender.com/';
 
-const SITEMAP_XML_FALLBACK = [
-  '<?xml version="1.0" encoding="UTF-8"?>',
-  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-  '  <url>',
-  '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-25</lastmod>',
-  '    <changefreq>daily</changefreq>',
-  '    <priority>1.0</priority>',
-  '  </url>',
-  '</urlset>'
-].join('\n') + '\n';
-
-let SITEMAP_XML_CONTENT = SITEMAP_XML_FALLBACK;
-try {
-  SITEMAP_XML_CONTENT = fs.readFileSync(path.join(__dirname, 'public', 'sitemap.xml'), 'utf8');
-} catch {
-  SITEMAP_XML_CONTENT = SITEMAP_XML_FALLBACK;
-}
-
-app.get('/sitemap.xml', (_req, res) => {
-  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.status(200).send(SITEMAP_XML_CONTENT);
-});
-
-const ROBOTS_TXT_FALLBACK = [
+const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
   'Allow: /',
   'Disallow: /admin',
@@ -547,19 +513,54 @@ const ROBOTS_TXT_FALLBACK = [
   'Sitemap: https://shat-alarab-alasil.onrender.com/sitemap.xml'
 ].join('\n') + '\n';
 
-let ROBOTS_TXT_CONTENT = ROBOTS_TXT_FALLBACK;
-try {
-  ROBOTS_TXT_CONTENT = fs.readFileSync(path.join(__dirname, 'public', 'robots.txt'), 'utf8');
-} catch {
-  ROBOTS_TXT_CONTENT = ROBOTS_TXT_FALLBACK;
-}
+const SITEMAP_XML_CONTENT = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  '  <url>',
+  '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
+  '    <lastmod>2026-12-26</lastmod>',
+  '    <changefreq>daily</changefreq>',
+  '    <priority>1.0</priority>',
+  '  </url>',
+  '</urlset>'
+].join('\n') + '\n';
 
-app.get('/robots.txt', (_req, res) => {
+const ROBOTS_TXT_BUF = Buffer.from(ROBOTS_TXT_CONTENT, 'utf8');
+const SITEMAP_XML_BUF = Buffer.from(SITEMAP_XML_CONTENT, 'utf8');
+
+app.get('/robots.txt', (req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Length', ROBOTS_TXT_BUF.length);
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.status(200).send(ROBOTS_TXT_CONTENT);
+  if (req.method === 'HEAD') return res.status(200).end();
+  return res.status(200).end(ROBOTS_TXT_BUF);
 });
+
+app.get('/sitemap.xml', (req, res) => {
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Content-Length', SITEMAP_XML_BUF.length);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.method === 'HEAD') return res.status(200).end();
+  return res.status(200).end(SITEMAP_XML_BUF);
+});
+
+if (typeof compressFn === 'function') {
+  app.use(compressFn({
+    filter: (req, res) => {
+      if (
+        req.path === '/robots.txt' ||
+        req.path === '/sitemap.xml' ||
+        req.path.startsWith('/api/app-icon.png') ||
+        req.path.startsWith('/api/owner-intro')
+      ) {
+        return false;
+      }
+      return typeof compressFn.filter === 'function' ? compressFn.filter(req, res) : true;
+    }
+  }));
+}
 
 function invalidateDynamicAppIconCache() {
   if (typeof dynamicAppIconCache === 'object' && dynamicAppIconCache) {
