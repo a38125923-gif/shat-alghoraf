@@ -5240,7 +5240,7 @@
     const frameObj = findFrameCatalogEntry(frame);
     if (frameObj && frameObj.imageUrl) {
       const safeFrameUrl = withSafeExternalCacheBust(frameObj.imageUrl, framesCatalogBustToken);
-      return `<img src="${escapeHtml(safeFrameUrl)}" class="avatar-frame-img-overlay" loading="lazy" decoding="async" alt="" />`;
+      return `<img src="${escapeHtml(safeFrameUrl)}" class="avatar-frame-img-overlay" decoding="async" alt="" />`;
     }
     const svg = FRAME_ORNAMENT_SVGS[frame] || '';
     const innerOrnament = svg ? `<span class="avatar-frame-svg-overlay">${svg}</span>` : '';
@@ -5260,7 +5260,6 @@
       const img = document.createElement('img');
       img.src = withSafeExternalCacheBust(frameObj.imageUrl, framesCatalogBustToken);
       img.className = 'avatar-frame-img-overlay';
-      img.loading = 'lazy';
       img.decoding = 'async';
       img.alt = '';
       wrapEl.appendChild(img);
@@ -5295,7 +5294,7 @@
     }
     const letter = escapeHtml(name.slice(0, 1) || 'ع');
     const inner = avatarUrl
-      ? `<img src="${escapeHtml(avatarUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(name)}" />`
+      ? `<img src="${escapeHtml(avatarUrl)}" decoding="async" alt="${escapeHtml(name)}" />`
       : `<span class="avatar-letter">${letter}</span>`;
     const borderInline = getColoredBorderInlineStyle({
       key: userObj.sender_key || userObj.key,
@@ -7732,6 +7731,22 @@
     return false;
   }
 
+  function getEffectiveRoomOnlineCount(roomObj = state.currentRoom) {
+    const r = roomObj || state.currentRoom;
+    const roomUsersLen = Array.isArray(state.roomUsers) ? state.roomUsers.length : 0;
+    const directCount = Number(r?.onlineCount);
+    const matchedRoom = r?.id && Array.isArray(state.rooms)
+      ? state.rooms.find((item) => item && item.id === r.id)
+      : null;
+    const listCount = Number(matchedRoom?.onlineCount);
+    const boost = Math.max(0, Number(state.settings?.online_boost) || 0);
+    const bestServerCount = Math.max(
+      Number.isFinite(directCount) && directCount > 0 ? directCount : 0,
+      Number.isFinite(listCount) && listCount > 0 ? listCount : 0
+    );
+    return Math.max(roomUsersLen, bestServerCount, roomUsersLen + boost);
+  }
+
   let _lastRoomBannerSig = '';
   function renderRoomBanner(opts = {}) {
     const r = state.currentRoom;
@@ -7740,7 +7755,7 @@
     const canManageCurRoom = canManageSpecificRoom(r);
     const effWallpaperUrl = getEffectiveRoomWallpaperUrl(r);
     const nightOn = isNightAtmosphereActive() && !effWallpaperUrl && !r.bg_custom;
-    const boosted = Math.max(state.roomUsers.length, Number(r.onlineCount || 0));
+    const boosted = getEffectiveRoomOnlineCount(r);
     if ($('roomOnlineCounter') && $('roomOnlineCounter').textContent !== String(boosted)) {
       $('roomOnlineCounter').textContent = String(boosted);
     }
@@ -10872,7 +10887,7 @@
       }
     }
 
-    const boosted = Math.max(roomUsersArr.length, Number(state.currentRoom?.onlineCount || 0));
+    const boosted = getEffectiveRoomOnlineCount(state.currentRoom);
     const roomCounterEl = $('roomOnlineCounter');
     if (roomCounterEl && roomCounterEl.textContent !== String(boosted)) {
       roomCounterEl.textContent = String(boosted);
@@ -10997,8 +11012,7 @@
 
     const mergedUsers = buildMergedMembersListForUi();
     const onlineCount = mergedUsers.filter((u) => u.online).length;
-    const roomOnlineCount = state.roomUsers.length;
-    const boosted = Math.max(roomOnlineCount, Number(state.currentRoom?.onlineCount || 0));
+    const boosted = getEffectiveRoomOnlineCount(state.currentRoom);
     if ($('roomOnlineCounter')) $('roomOnlineCounter').textContent = String(boosted);
     if ($('sideOnlineCount')) $('sideOnlineCount').textContent = String(onlineCount);
     if ($('sideTotalCount')) $('sideTotalCount').textContent = String(mergedUsers.length);
@@ -17391,11 +17405,25 @@
     if (!data || !data.room) return;
     const prevRoomId = state.currentRoom?.id || '';
     const isSameRoomResume = Boolean(prevRoomId && prevRoomId === data.room.id && (state.olderHistoryLoadedCount || 0) > 0 && Array.isArray(state.messages) && state.messages.length > 0);
-    state.currentRoom = data.room;
+    const incomingRooms = Array.isArray(raw?.rooms) ? raw.rooms : (Array.isArray(data.rooms) ? data.rooms : null);
+    if (incomingRooms) state.rooms = incomingRooms;
+    const matchedInRooms = Array.isArray(state.rooms) ? state.rooms.find((item) => item && item.id === data.room.id) : null;
+    const mergedOnlineCount = Math.max(
+      Number(data.room?.onlineCount) || 0,
+      Number(matchedInRooms?.onlineCount) || 0,
+      prevRoomId === data.room.id ? (Number(state.currentRoom?.onlineCount) || 0) : 0
+    );
+    state.currentRoom = mergedOnlineCount > 0 && !(Number(data.room?.onlineCount) > 0)
+      ? {
+          ...data.room,
+          onlineCount: mergedOnlineCount,
+          realOnlineCount: Number(data.room?.realOnlineCount ?? matchedInRooms?.realOnlineCount ?? 0)
+        }
+      : data.room;
     state.isRoomManager = Boolean(data.isRoomManager);
     state.canStyleRoom = Boolean(data.canStyleRoom || data.isRoomManager);
-    if (Array.isArray(data.rooms)) state.rooms = data.rooms;
-    if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
+    if (Array.isArray(raw?.onlineUsers)) state.onlineUsers = raw.onlineUsers;
+    else if (Array.isArray(data.onlineUsers)) state.onlineUsers = data.onlineUsers;
     const incomingMsgs = Array.isArray(data.messages) ? data.messages.slice().sort(compareMessagesAsc) : [];
     if (isSameRoomResume) {
       const existingIds = new Set(state.messages.map((m) => String(m?.id || '')));
@@ -17934,6 +17962,8 @@
                 renderRoomBanner({ force: true });
                 renderQuizBotRoomBar();
                 renderRoomYoutubeBar();
+              } else {
+                updateRoomOnlineCountersOnly();
               }
             }
           }
@@ -19251,7 +19281,7 @@
               <button type="button" id="profileMenuBtn" class="avatar-btn" title="ملفي وحسابي" aria-label="ملفي وحسابي">
                 <span id="topAvatarWrap" class="avatar-wrap frame-none">
                   <span class="avatar-core-circle">
-                    <img id="topAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                    <img id="topAvatarImg" class="hidden" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
                     <span id="topAvatarLetter">ع</span>
                   </span>
                 </span>
@@ -19263,7 +19293,7 @@
                     <div class="drop-header-avatar-box">
                       <span id="dropHeaderAvatarWrap" class="avatar-wrap frame-none">
                         <span class="avatar-core-circle">
-                          <img id="dropHeaderAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
+                          <img id="dropHeaderAvatarImg" class="hidden" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورتك" />
                           <span id="dropHeaderAvatarLetter">ع</span>
                         </span>
                       </span>
@@ -19453,7 +19483,7 @@
           </div>
 
           <div id="roomBannerCard" class="room-banner-card hidden">
-            <img id="roomBannerImg" class="room-banner-thumb" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة الغرفة" />
+            <img id="roomBannerImg" class="room-banner-thumb" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة الغرفة" />
             <div class="room-banner-info">
               <div class="room-banner-title-row">
                 <strong id="roomBannerName">الغرفة</strong>
@@ -21842,10 +21872,20 @@
       document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
     });
 
-    // Global broken-image SVG fallback protection
+    // Global broken-image SVG fallback protection (retry transient /api/media/ errors once first)
     document.addEventListener('error', (e) => {
       const img = e.target;
       if (!img || img.tagName !== 'IMG' || img.dataset.fallbackApplied === '1') return;
+      const curSrc = String(img.getAttribute('src') || '');
+      if (curSrc.includes('/api/media/') && img.dataset.mediaRetried !== '1') {
+        img.dataset.mediaRetried = '1';
+        setTimeout(() => {
+          if (!img.isConnected || img.dataset.fallbackApplied === '1') return;
+          const sep = curSrc.includes('?') ? '&' : '?';
+          img.src = `${curSrc}${sep}_r=${Date.now()}`;
+        }, 600);
+        return;
+      }
       img.dataset.fallbackApplied = '1';
       if (img.classList.contains('avatar-frame-img-overlay')) {
         img.classList.add('hidden');

@@ -2376,11 +2376,13 @@ function ensureRoomMicSlots(roomId) {
 // ==========================================
 // LIGHTWEIGHT MEDIA URL PROXIES (ZERO BASE64 OVER SOCKET.IO)
 // ==========================================
-const LIGHT_MEDIA_VERSION_CACHE_MAX = 2000;
-const LIGHT_MEDIA_BUFFER_CACHE_MAX = 500;
-const LIGHT_MEDIA_NEGATIVE_TTL_MS = 5 * 60 * 1000;
+const LIGHT_MEDIA_VERSION_CACHE_MAX = 3000;
+const LIGHT_MEDIA_BUFFER_CACHE_MAX = 1200;
+const LIGHT_MSG_RAW_REF_MAX = 1500;
+const LIGHT_MEDIA_NEGATIVE_TTL_MS = 2 * 60 * 1000;
 const lightMediaVersionCache = new Map();
 const lightMediaBufferCache = new Map();
+const lightMsgRawRefMap = new Map();
 const TRANSPARENT_1X1_GIF = Buffer.from(
   'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
   'base64'
@@ -2472,14 +2474,22 @@ function cacheInlineDataImage(cacheKey, dataUrl, version) {
   return entry;
 }
 
+function setLightMsgRawRef(key, dataUrl) {
+  if (!key || !isDataImageUrl(dataUrl)) return;
+  if (lightMsgRawRefMap.has(key)) lightMsgRawRefMap.delete(key);
+  if (lightMsgRawRefMap.size >= LIGHT_MSG_RAW_REF_MAX) {
+    const oldest = lightMsgRawRefMap.keys().next().value;
+    if (oldest) lightMsgRawRefMap.delete(oldest);
+  }
+  lightMsgRawRefMap.set(key, dataUrl);
+}
+
 function toLightMediaUrl(rawValue, routePath, cacheKey = '') {
   if (!isDataImageUrl(rawValue)) return rawValue;
   const ver = getShortMediaVersion(rawValue, cacheKey || routePath);
-  if (cacheKey) {
-    // Only cache small/moderate buffers eagerly when route is hit; store key only for msg snapshots
-    if (cacheKey.startsWith('msg:')) {
-      cacheInlineDataImage(cacheKey, rawValue, ver);
-    }
+  if (cacheKey && cacheKey.startsWith('msg:')) {
+    // Store lightweight string pointer for O(1) lazy decode on GET instead of decoding Buffers on bootstrap
+    setLightMsgRawRef(cacheKey, rawValue);
   }
   return `${routePath}?v=${ver}`;
 }
@@ -2488,6 +2498,7 @@ function resolveUserMediaRouteBase(u) {
   if (!u || typeof u !== 'object') return null;
   const uid = u.userId ?? (typeof u.id === 'number' || /^\d+$/.test(String(u.id || '')) ? u.id : null);
   const key = String(u.key || u.sender_key || u.holderKey || u.from_key || '').trim();
+  if (key.startsWith('system:')) return null;
   if (uid !== null && uid !== undefined && String(uid).trim() && !u.isGuest) {
     return { type: 'user', id: String(uid).trim() };
   }
@@ -2627,16 +2638,15 @@ function toLightMessageCopy(msg) {
   let out = null;
   if (isDataImageUrl(msg.avatar_url) || isDataImageUrl(msg.avatarUrl)) {
     const rawAv = isDataImageUrl(msg.avatar_url) ? msg.avatar_url : msg.avatarUrl;
-    const avRoute = userBase
+    const useUserRoute = Boolean(userBase && rawAvMatchesUser(userBase, rawAv));
+    const avRoute = useUserRoute
       ? `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`
       : (mid ? `/api/media/msg/${encodeURIComponent(mid)}/avatar` : null);
     if (avRoute) {
-      const avKey = userBase ? `${userBase.type}:${userBase.id}:avatar` : `msg:${mid}:avatar`;
+      const avKey = useUserRoute ? `${userBase.type}:${userBase.id}:avatar` : `msg:${mid}:avatar`;
       const avVer = getShortMediaVersion(rawAv, avKey);
-      if (mid) cacheInlineDataImage(`msg:${mid}:avatar`, rawAv, avVer);
-      const url = userBase && !rawAvMatchesUser(userBase, rawAv) && mid
-        ? `/api/media/msg/${encodeURIComponent(mid)}/avatar?v=${avVer}`
-        : `${avRoute}?v=${avVer}`;
+      if (!useUserRoute && mid) setLightMsgRawRef(`msg:${mid}:avatar`, rawAv);
+      const url = `${avRoute}?v=${avVer}`;
       if (!out) out = { ...msg };
       if (isDataImageUrl(msg.avatar_url)) out.avatar_url = url;
       if (isDataImageUrl(msg.avatarUrl)) out.avatarUrl = url;
@@ -2653,13 +2663,15 @@ function toLightMessageCopy(msg) {
   }
   if (isDataImageUrl(msg.avatar_frame) || isDataImageUrl(msg.avatarFrame)) {
     const rawFr = isDataImageUrl(msg.avatar_frame) ? msg.avatar_frame : msg.avatarFrame;
-    const frRoute = userBase
+    const useUserRoute = Boolean(userBase && rawFrMatchesUser(userBase, rawFr));
+    const frRoute = useUserRoute
       ? `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/frame`
       : (mid ? `/api/media/msg/${encodeURIComponent(mid)}/frame` : null);
     if (frRoute) {
-      const frKey = userBase ? `${userBase.type}:${userBase.id}:frame` : `msg:${mid}:frame`;
-      const fUrl = toLightMediaUrl(rawFr, frRoute, frKey);
-      if (mid) cacheInlineDataImage(`msg:${mid}:frame`, rawFr, getShortMediaVersion(rawFr, frKey));
+      const frKey = useUserRoute ? `${userBase.type}:${userBase.id}:frame` : `msg:${mid}:frame`;
+      const frVer = getShortMediaVersion(rawFr, frKey);
+      if (!useUserRoute && mid) setLightMsgRawRef(`msg:${mid}:frame`, rawFr);
+      const fUrl = `${frRoute}?v=${frVer}`;
       if (!out) out = { ...msg };
       if (isDataImageUrl(msg.avatar_frame)) out.avatar_frame = fUrl;
       if (isDataImageUrl(msg.avatarFrame)) out.avatarFrame = fUrl;
@@ -2670,14 +2682,44 @@ function toLightMessageCopy(msg) {
 
 function rawAvMatchesUser(userBase, rawAv) {
   if (!userBase) return false;
+  const cleanRaw = String(rawAv || '').trim();
+  if (!cleanRaw) return false;
   if (userBase.type === 'user') {
     const row = /^\d+$/.test(userBase.id) ? db.findUserById(Number(userBase.id)) : null;
-    if (!row) return false;
-    return String(row.avatar_url || '').trim() === String(rawAv || '').trim();
+    if (row && String(row.avatar_url || '').trim() === cleanRaw) return true;
+    const live = onlinePresenceMap.get(`user:${userBase.id}`) || onlinePresenceMap.get(userBase.id);
+    return Boolean(live && String(live.avatarUrl || '').trim() === cleanRaw);
   }
   if (userBase.type === 'guest') {
     const g = db.findGuestByKey(userBase.id);
-    return Boolean(g && String(g.avatar_url || '').trim() === String(rawAv || '').trim());
+    if (g && String(g.avatar_url || '').trim() === cleanRaw) return true;
+    const live = onlinePresenceMap.get(userBase.id);
+    return Boolean(live && String(live.avatarUrl || '').trim() === cleanRaw);
+  }
+  if (userBase.type === 'virtual') {
+    const vm = getActiveVirtualMembersForRooms().find(
+      (v) => String(v.virtualId || '') === userBase.id || String(v.key || '') === userBase.id
+    );
+    return Boolean(vm && String(vm.avatarUrl || '').trim() === cleanRaw);
+  }
+  return false;
+}
+
+function rawFrMatchesUser(userBase, rawFr) {
+  if (!userBase) return false;
+  const cleanRaw = String(rawFr || '').trim();
+  if (!cleanRaw) return false;
+  if (userBase.type === 'user') {
+    const row = /^\d+$/.test(userBase.id) ? db.findUserById(Number(userBase.id)) : null;
+    if (row && String(row.avatar_frame || '').trim() === cleanRaw) return true;
+    const live = onlinePresenceMap.get(`user:${userBase.id}`) || onlinePresenceMap.get(userBase.id);
+    return Boolean(live && String(live.avatarFrame || '').trim() === cleanRaw);
+  }
+  if (userBase.type === 'guest') {
+    const g = db.findGuestByKey(userBase.id);
+    if (g && String(g.avatar_frame || '').trim() === cleanRaw) return true;
+    const live = onlinePresenceMap.get(userBase.id);
+    return Boolean(live && String(live.avatarFrame || '').trim() === cleanRaw);
   }
   return false;
 }
@@ -2817,14 +2859,20 @@ function lookupRawMediaFromRam(type, id, field) {
     return g.image_url || g.imageUrl || '';
   }
   if (type === 'msg') {
+    const rawRef = lightMsgRawRefMap.get(`msg:${id}:${field}`);
+    if (rawRef) return rawRef;
     const rooms = db.getAllRooms();
     for (const r of rooms) {
-      const msgs = db.getRoomMessages(r.id, 500);
+      const msgs = db.getRoomMessages(r.id, 150);
       const found = msgs.find((m) => String(m.doc_id || '') === id || String(m.id || '') === id);
       if (found) {
-        if (field === 'media') return found.media_url || found.mediaUrl || '';
-        if (field === 'avatar') return found.avatar_url || found.avatarUrl || '';
-        if (field === 'frame') return found.avatar_frame || found.avatarFrame || '';
+        const hit = field === 'media'
+          ? (found.media_url || found.mediaUrl || '')
+          : field === 'avatar'
+            ? (found.avatar_url || found.avatarUrl || '')
+            : (found.avatar_frame || found.avatarFrame || '');
+        if (isDataImageUrl(hit)) setLightMsgRawRef(`msg:${id}:${field}`, hit);
+        return hit;
       }
     }
     return '';
@@ -3134,8 +3182,7 @@ function buildPersistentMembersList(viewerIsOwner = false) {
     );
 }
 
-function buildRoomsPayload(viewerIsOwner = false) {
-  const boost = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
+function computeRoomOnlineCountMap(viewerIsOwner = false) {
   const virtualUsers = getActiveVirtualMembersForRooms();
   const roomKeyMap = new Map();
   for (const e of onlinePresenceMap.values()) {
@@ -3157,6 +3204,12 @@ function buildRoomsPayload(viewerIsOwner = false) {
     }
     set.add(vu.key);
   }
+  return roomKeyMap;
+}
+
+function buildRoomsPayload(viewerIsOwner = false) {
+  const boost = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
+  const roomKeyMap = computeRoomOnlineCountMap(viewerIsOwner);
   return db.getAllRooms().map((r) => {
     const pub = toLightRoomCopy(db.sanitizeRoomForPublic(r));
     const activeCount = roomKeyMap.get(r.id)?.size || 0;
@@ -4380,12 +4433,12 @@ app.get('/api/profile-media/:id', async (req, res) => {
 async function serveLightMediaRequest(req, res, type, rawId, field) {
   const cleanType = String(type || '').trim().toLowerCase();
   const cleanField = String(field || '').trim().toLowerCase();
-  const cleanId = String(rawId || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').replace(/\.{2,}/g, '');
+  const cleanId = String(rawId || '').trim().replace(/[\x00-\x1f\x7f\\/]/g, '').replace(/\.{2,}/g, '');
   const sendFallback = () => {
     res.setHeader('Content-Type', 'image/gif');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Media-Fallback', '1');
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', 'public, max-age=15');
     res.setHeader('Content-Length', String(TRANSPARENT_1X1_GIF.length));
     return res.status(200).send(TRANSPARENT_1X1_GIF);
   };
@@ -4463,7 +4516,7 @@ async function serveLightMediaRequest(req, res, type, rawId, field) {
           return res.redirect(302, rawValue);
         }
       }
-    } else if (cleanId && typeof db.getProfileMedia === 'function' && (cleanId.startsWith('avatar_') || cleanId.startsWith('cover_') || cleanId.startsWith('frame_') || cleanId.startsWith('wallpaper_') || cleanId.startsWith('room_') || cleanId.startsWith('logo_') || cleanId.startsWith('emoji_'))) {
+    } else if (cleanId && /^[a-zA-Z0-9_.-]+$/.test(cleanId) && typeof db.getProfileMedia === 'function' && (cleanId.startsWith('avatar_') || cleanId.startsWith('cover_') || cleanId.startsWith('frame_') || cleanId.startsWith('wallpaper_') || cleanId.startsWith('room_') || cleanId.startsWith('logo_') || cleanId.startsWith('emoji_'))) {
       const media = await db.getProfileMedia(cleanId);
       if (media && media.dataBase64) {
         let rawB64 = String(media.dataBase64 || '').trim();
@@ -12379,7 +12432,14 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
 
   ensureCompetitionsQuizBotRunning(targetRoomId);
   const qBot = roomQuizBots.get(targetRoomId);
-  const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(room));
+  const viewerIsOwnerForRoom = isViewerSupremeOwner(entry);
+  const boostForRoom = Math.max(0, Number(db.getSiteSettings().online_boost) || 0);
+  const activeCountForRoom = computeRoomOnlineCountMap(viewerIsOwnerForRoom).get(targetRoomId)?.size || 0;
+  const pubRoom = {
+    ...toLightRoomCopy(db.sanitizeRoomForPublic(room)),
+    realOnlineCount: activeCountForRoom,
+    onlineCount: activeCountForRoom + boostForRoom
+  };
   const isManager = db.isRoomManager(targetRoomId, entry.userId, entry.role);
   const canStyleRoom = db.hasRoomOwnerPermission(targetRoomId, entry.userId, entry.role, 'style_bg');
   const activeMuteRow = db.getActiveMute(entry.key, targetRoomId);

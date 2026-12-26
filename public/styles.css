@@ -10191,10 +10191,6 @@ textarea:focus {
 }
 
 @media (max-width: 900px) {
-  .cody-msg-row {
-    contain: layout style;
-  }
-
   .cody-msg-row,
   .cody-msg-row.glass-bubble-msg,
   .msg-click-action-bar,
@@ -10228,22 +10224,9 @@ textarea:focus {
     -webkit-backdrop-filter: none !important;
   }
 
-  /* Stop heavy infinite decorative GPU animations inside chat feed rows on mobile while keeping colors/gradients/fonts intact */
-  .chat-feed .cody-msg-row,
-  .chat-feed .cody-msg-row::before,
-  .chat-feed .cody-msg-row::after,
-  .chat-feed .cody-msg-row .owner-portal-edge-dots,
-  .chat-feed .cody-msg-row .owner-portal-edge-dots::before,
-  .chat-feed .cody-msg-row .owner-portal-edge-dots::after,
-  .chat-feed .cody-msg-row .msg-name-trigger *,
-  .chat-feed .cody-msg-row .avatar-wrap::before,
-  .chat-feed .cody-msg-row .avatar-wrap::after,
-  .chat-feed .cody-msg-row .name-shine-effect,
-  .chat-feed .cody-msg-row .vip-wing-badge,
+  /* Keep name shine, avatar frame rings, and royal effects alive on mobile while reducing heavy row-level blur/float */
   .chat-feed .cody-msg-row .sticker-anim-float,
-  .chat-feed .cody-msg-row .admin-notice-prefix,
-  .chat-feed .cody-msg-row .join-royal-bar,
-  .chat-feed .cody-msg-row .join-royal-rank-badge {
+  .chat-feed .cody-msg-row .admin-notice-prefix {
     animation: none !important;
   }
 }
