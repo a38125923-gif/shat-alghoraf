@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
+Allow: /api/app-icon.png
 Disallow: /admin
 Disallow: /private_admin
 Disallow: /api/admin/
@@ -7,9 +8,11 @@ Disallow: /api/owner/
 
 User-agent: Googlebot
 Allow: /
+Allow: /api/app-icon.png
 
 User-agent: Googlebot-Image
 Allow: /
+Allow: /api/app-icon.png
 
 User-agent: Google-Extended
 Allow: /

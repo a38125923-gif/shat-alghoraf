@@ -487,12 +487,24 @@ function textContainsMemberName(text, memberName) {
 const app = express();
 app.set('trust proxy', true);
 
-// Explicit SEO Endpoints (/robots.txt & /sitemap.xml) placed before ALL middlewares, static files, and catch-all routes
+// Explicit UptimeRobot & SEO Endpoints (/health, /robots.txt, /sitemap.xml) placed before ALL middlewares, static files, and catch-all routes
 const CANONICAL_SITE_URL = 'https://shat-alarab-alasil.onrender.com/';
+
+const HEALTH_OK_BUF = Buffer.from('OK', 'utf8');
+app.get('/health', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Length', HEALTH_OK_BUF.length);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  if (req.method === 'HEAD') return res.status(200).end();
+  return res.status(200).end(HEALTH_OK_BUF);
+});
 
 const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
   'Allow: /',
+  'Allow: /api/app-icon.png',
   'Disallow: /admin',
   'Disallow: /private_admin',
   'Disallow: /api/admin/',
@@ -500,9 +512,11 @@ const ROBOTS_TXT_CONTENT = [
   '',
   'User-agent: Googlebot',
   'Allow: /',
+  'Allow: /api/app-icon.png',
   '',
   'User-agent: Googlebot-Image',
   'Allow: /',
+  'Allow: /api/app-icon.png',
   '',
   'User-agent: Google-Extended',
   'Allow: /',
@@ -518,7 +532,7 @@ const SITEMAP_XML_CONTENT = [
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   '  <url>',
   '    <loc>https://shat-alarab-alasil.onrender.com/</loc>',
-  '    <lastmod>2026-12-26</lastmod>',
+  '    <lastmod>2026-12-27</lastmod>',
   '    <changefreq>daily</changefreq>',
   '    <priority>1.0</priority>',
   '  </url>',
@@ -550,6 +564,7 @@ if (typeof compressFn === 'function') {
   app.use(compressFn({
     filter: (req, res) => {
       if (
+        req.path === '/health' ||
         req.path === '/robots.txt' ||
         req.path === '/sitemap.xml' ||
         req.path.startsWith('/api/app-icon.png') ||
@@ -595,8 +610,8 @@ function buildDynamicManifestJsonString(iconVer) {
           name: 'شات العرب الاصيل',
           short_name: 'شات العرب الاصيل',
           description: 'شات العرب الاصيل - دردشة عربية كتابية وصوتية مباشرة بجودة عالية.',
-          start_url: '/',
-          scope: '/',
+          start_url: CANONICAL_SITE_URL,
+          scope: CANONICAL_SITE_URL,
           display: 'standalone',
           orientation: 'portrait-primary',
           dir: 'rtl',
@@ -608,8 +623,8 @@ function buildDynamicManifestJsonString(iconVer) {
   base.id = '/';
   base.name = 'شات العرب الاصيل';
   base.short_name = 'شات العرب الاصيل';
-  base.start_url = '/';
-  base.scope = '/';
+  base.start_url = CANONICAL_SITE_URL;
+  base.scope = CANONICAL_SITE_URL;
   // Keep canonical manifest icon URL stable for Google & PWA (sw.js uses Network-First no-cache)
   const stableIconUrl = `${CANONICAL_SITE_URL}api/app-icon.png`;
   base.icons = [
@@ -816,10 +831,6 @@ for (const method of ['get', 'post', 'put', 'delete', 'patch']) {
 app.get('/healthz', (_req, res) => {
   setNoCacheHeaders(res);
   res.status(200).json({ ok: true, buildVersion: BUILD_ASSET_VERSION });
-});
-app.get('/health', (_req, res) => {
-  setNoCacheHeaders(res);
-  return res.status(200).send('OK');
 });
 app.get('/api/health', (_req, res) => {
   setNoCacheHeaders(res);
