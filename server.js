@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2026122702';
-const ADMIN_PANEL_CACHE_VERSION = '2026122702';
+const APP_SCRIPT_CACHE_VERSION = '2026122704';
+const ADMIN_PANEL_CACHE_VERSION = '2026122704';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -4308,6 +4308,73 @@ function emitNotificationToUser(_ioUnused, targetKey, notifObj) {
   emitToUserKey(targetKey, 'notification', notifObj);
 }
 
+// ==========================================
+// SILENT PROFILE-LIKE DEDUP & OWNER FIRST-ENTRY NOTIFICATIONS (RAM)
+// ==========================================
+const sentProfileLikeNotifRamSet = new Set();
+const PROFILE_LIKE_DEDUP_MAX = 5000;
+const FIRST_ENTRY_SEEN_MAX = 500;
+const FIRST_ENTRY_NOTIFS_MAX = 30;
+const firstEntrySeenSet = new Set();
+const ownerFirstEntryNotifs = [];
+
+function recordFirstEntrySeenKey(seenKey) {
+  const clean = String(seenKey || '').trim().slice(0, 180);
+  if (!clean) return false;
+  if (firstEntrySeenSet.has(clean)) return false;
+  if (firstEntrySeenSet.size >= FIRST_ENTRY_SEEN_MAX) {
+    const oldest = firstEntrySeenSet.values().next().value;
+    if (oldest !== undefined) firstEntrySeenSet.delete(oldest);
+  }
+  firstEntrySeenSet.add(clean);
+  return true;
+}
+
+function getSupremeOwnerUserKeys() {
+  const keys = new Set();
+  for (const u of db.getAllRegisteredUsers() || []) {
+    if (u && u.id && (u.role === 'site_owner' || db.isSupremeOwnerEmail(u.email))) {
+      keys.add(`user:${u.id}`);
+    }
+  }
+  return Array.from(keys);
+}
+
+function notifyOwnerFirstEntry({ seenKey, name, entryType = 'guest' } = {}) {
+  if (!recordFirstEntrySeenKey(seenKey)) return null;
+  const cleanName = db.sanitizePlainText(String(name || (entryType === 'member' ? 'عضو جديد' : 'زائر جديد')), 40) || (entryType === 'member' ? 'عضو جديد' : 'زائر جديد');
+  const nowMs = Date.now();
+  const isMember = entryType === 'member';
+  const notifId = `fe_${nowMs}_${crypto.randomBytes(2).toString('hex')}`;
+  const notifObj = {
+    id: notifId,
+    target_key: 'owner',
+    title: isMember ? '⭐ عضو جديد انضم للشات' : '👤 زائر جديد دخل الشات',
+    body: isMember ? `⭐ انضم عضو جديد للشات: ${cleanName}` : `👤 انضم زائر جديد للشات: ${cleanName}`,
+    entry_type: isMember ? 'member' : 'guest',
+    entry_name: cleanName,
+    category: 'owner_first_entry',
+    silent: true,
+    is_read: 0,
+    timestamp: nowMs,
+    created_at_ms: nowMs,
+    created_at: new Date(nowMs).toISOString()
+  };
+  ownerFirstEntryNotifs.unshift(notifObj);
+  if (ownerFirstEntryNotifs.length > FIRST_ENTRY_NOTIFS_MAX) {
+    ownerFirstEntryNotifs.length = FIRST_ENTRY_NOTIFS_MAX;
+  }
+  const ownerKeys = getSupremeOwnerUserKeys();
+  for (const ok of ownerKeys) {
+    emitToUserKey(ok, 'notification', { ...notifObj, target_key: ok });
+  }
+  return notifObj;
+}
+
+function resolveProfileLikeUnreadAdd(key) {
+  return ownerFirstEntryNotifs.filter((n) => n && Number(n.is_read) === 0).length;
+}
+
 function formatMuteDurationArabic(mins) {
   const m = Math.max(1, Math.round(Number(mins) || 1));
   if (m === 1) return 'دقيقة واحدة';
@@ -4587,6 +4654,11 @@ app.post('/api/auth/firebase', async (req, res) => {
       if (pic && row?.id) {
         db.updateUserCustomization(row.id, { avatarUrl: pic });
       }
+      notifyOwnerFirstEntry({
+        seenKey: `member:${row.id}`,
+        name: candidateName,
+        entryType: 'member'
+      });
       if (invitedBy) {
         const refRes = db.recordReferralInvite(invitedBy, row.id);
         if (refRes) {
@@ -4690,6 +4762,12 @@ app.post('/api/register', async (req, res) => {
       firebaseUid: cleanFuid
     });
     if (result.error) return res.status(409).json({ error: result.error });
+
+    notifyOwnerFirstEntry({
+      seenKey: `member:${result.user.id}`,
+      name: cleanUser,
+      entryType: 'member'
+    });
 
     if (invitedBy) {
       const refRes = db.recordReferralInvite(invitedBy, result.user.id);
@@ -4861,6 +4939,12 @@ app.post('/api/guest', async (req, res) => {
 
     const guestRow = db.upsertGuest({ key, name, ipAddress: ip, deviceId, fingerprint, userAgent, country, firebaseUid: cleanFuid });
     const user = mapGuestRow(guestRow, key, name);
+    const guestFp = String(fingerprint || deviceId || ip || key).trim().slice(0, 96);
+    notifyOwnerFirstEntry({
+      seenKey: `guest:${guestFp}:${String(user.name || name).trim().toLowerCase()}`,
+      name: user.name || name,
+      entryType: 'guest'
+    });
     recentRoomPresence.delete(key);
     const prevGuestGrace = pendingGrace.get(key);
     if (prevGuestGrace) {
@@ -6615,9 +6699,96 @@ app.post('/api/profile/interact', requireAuth, async (req, res) => {
     }
   }
 
+  if (Boolean(like) && result.liked === true) {
+    const likeDedupeKey = `${req.authUser.key}__user:${uid}`;
+    if (!sentProfileLikeNotifRamSet.has(likeDedupeKey)) {
+      if (sentProfileLikeNotifRamSet.size >= PROFILE_LIKE_DEDUP_MAX) {
+        const oldestLikeKey = sentProfileLikeNotifRamSet.values().next().value;
+        if (oldestLikeKey !== undefined) sentProfileLikeNotifRamSet.delete(oldestLikeKey);
+      }
+      sentProfileLikeNotifRamSet.add(likeDedupeKey);
+      const likerName = db.sanitizePlainText(String(req.authUser.name || 'عضو'), 40) || 'عضو';
+      const nowMs = Date.now();
+      const likeNotif = db.addNotification({
+        targetKey: `user:${uid}`,
+        title: '👍 إعجاب بالملف الشخصي',
+        body: `👍 أعجب ${likerName} بملفك الشخصي`,
+        category: 'profile_like',
+        fromKey: req.authUser.key
+      });
+      const enrichedLikeNotif = likeNotif
+        ? { ...likeNotif, silent: true, timestamp: nowMs, created_at_ms: nowMs }
+        : {
+            id: `plike_${nowMs}_${crypto.randomBytes(2).toString('hex')}`,
+            target_key: `user:${uid}`,
+            title: '👍 إعجاب بالملف الشخصي',
+            body: `👍 أعجب ${likerName} بملفك الشخصي`,
+            category: 'profile_like',
+            from_key: req.authUser.key,
+            is_read: 0,
+            silent: true,
+            timestamp: nowMs,
+            created_at_ms: nowMs,
+            created_at: new Date(nowMs).toISOString()
+          };
+      emitNotificationToUser(null, `user:${uid}`, enrichedLikeNotif);
+    }
+  }
+
+  if (Boolean(like)) {
+    emitToUserKey(`user:${uid}`, 'admin_sync', {
+      kind: 'profile_likes_updated',
+      targetKey: `user:${uid}`,
+      likesCount: Number(updated.likes_count) || 0,
+      likedBy: Array.isArray(updated.liked_by) ? updated.liked_by : []
+    });
+  }
+
   syncUserPresence(uid);
   await db.flushWrites();
   return res.json({ ok: true, liked: result.liked, user: mapUserRow(updated) });
+});
+
+app.get('/api/profile/likers', requireAuth, (req, res) => {
+  if (req.authUser.isGuest || !req.authUser.userId) {
+    return res.json({ likesCount: 0, likers: [] });
+  }
+  const uRow = db.findUserById(req.authUser.userId);
+  if (!uRow) return res.status(404).json({ error: 'الحساب غير موجود.' });
+  const rawLikedBy = Array.isArray(uRow.liked_by) ? uRow.liked_by : [];
+  const likers = rawLikedBy
+    .slice()
+    .reverse()
+    .map((actorKey) => {
+      const k = String(actorKey || '').trim();
+      if (!k) return null;
+      const uidNum = k.startsWith('user:') ? Number(k.slice(5)) : NaN;
+      const row = Number.isFinite(uidNum) && uidNum > 0 ? db.findUserById(uidNum) : null;
+      const live = onlinePresenceMap.get(k);
+      const name = live?.name || row?.username || row?.display_name || (k.startsWith('guest:') ? 'زائر' : 'عضو');
+      const role = live?.role || row?.role || 'member';
+      const rankLabel = db.getRankByKey(role)?.label || '';
+      const rawAv = live?.avatarUrl || row?.avatar_url || '';
+      const userBase = resolveUserMediaRouteBase({ key: k, userId: row?.id || null, avatarUrl: rawAv });
+      let lightAvatar = '';
+      if (rawAv && !isDataImageUrl(rawAv)) {
+        lightAvatar = rawAv;
+      } else if (isDataImageUrl(rawAv) && userBase) {
+        lightAvatar = toLightMediaUrl(rawAv, `/api/media/${userBase.type}/${encodeURIComponent(userBase.id)}/avatar`, `${userBase.type}:${userBase.id}:avatar`);
+      }
+      return {
+        key: k,
+        name: db.sanitizePlainText(String(name || 'عضو'), 40) || 'عضو',
+        role,
+        rankLabel,
+        avatarUrl: lightAvatar
+      };
+    })
+    .filter(Boolean);
+  return res.json({
+    likesCount: Math.max(Number(uRow.likes_count) || 0, likers.length),
+    likers
+  });
 });
 
 app.get('/api/profile/:key', requireAuth, async (req, res) => {
@@ -7191,11 +7362,20 @@ app.get('/api/social/state', requireAuth, (req, res) => {
   const pms = db.getPrivateMessagesForUser(key);
   const unreadPmCount = pms.filter((m) => m.to_key === key && Number(m.is_read) === 0).length;
   const rawNotifs = db.getNotificationsForUser(key) || [];
-  const notifications = isOwnerViewer
+  let notifications = isOwnerViewer
     ? rawNotifs
-    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account' && n.category !== 'security_alert');
+    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry');
+  if (isOwnerViewer && ownerFirstEntryNotifs.length) {
+    const seenIds = new Set(notifications.map((n) => String(n?.id || '')));
+    const extraFe = ownerFirstEntryNotifs.filter((n) => n && !seenIds.has(String(n.id || '')));
+    notifications = [...extraFe, ...notifications].sort((a, b) => {
+      const ta = Number(a?.timestamp || a?.created_at_ms || Date.parse(String(a?.created_at || '')) || 0);
+      const tb = Number(b?.timestamp || b?.created_at_ms || Date.parse(String(b?.created_at || '')) || 0);
+      return tb - ta;
+    });
+  }
   const unreadNotifCount = isOwnerViewer
-    ? db.getUnreadNotificationCount(key)
+    ? (db.getUnreadNotificationCount(key) + resolveProfileLikeUnreadAdd(key))
     : notifications.filter((n) => Number(n.is_read) === 0 && n.category !== 'news').length;
   return res.json({
     friends: db.getFriendsForUser(key),
@@ -7228,7 +7408,24 @@ app.post('/api/social/mark-seen', requireAuth, async (req, res) => {
 });
 
 app.post('/api/notifications/read', requireAuth, async (req, res) => {
+  const notifId = String(req.body?.notifId || '').trim();
+  const isOwnerViewer = isOwnerEntryOrEmail(req.authUser);
+  if (notifId && isOwnerViewer) {
+    const targetFe = ownerFirstEntryNotifs.find((n) => n && String(n.id) === notifId);
+    if (targetFe) {
+      targetFe.is_read = 1;
+      return res.json({
+        ok: true,
+        unreadNotifCount: db.getUnreadNotificationCount(req.authUser.key) + resolveProfileLikeUnreadAdd(req.authUser.key)
+      });
+    }
+  }
   db.markNotificationsRead(req.authUser.key);
+  if (isOwnerViewer) {
+    ownerFirstEntryNotifs.forEach((n) => {
+      if (n) n.is_read = 1;
+    });
+  }
   db.patchUserStateDoc(req.authUser.key, { unreadNotifCount: 0 });
   await db.flushWrites();
   return res.json({ ok: true, unreadNotifCount: 0 });

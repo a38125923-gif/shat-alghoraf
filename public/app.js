@@ -4426,23 +4426,27 @@
   function deliverRealtimeNotificationToUi(notif, opts = {}) {
     if (!notif || notif.category === 'news') return false;
     const isOwnerOnlySecAlert = notif.category === 'security_multi_account' || notif.category === 'security_alert';
-    if (isOwnerOnlySecAlert && !isExclusiveOwnerObj(state.user)) return false;
+    const isOwnerFirstEntry = notif.category === 'owner_first_entry';
+    if ((isOwnerOnlySecAlert || isOwnerFirstEntry) && !isExclusiveOwnerObj(state.user)) return false;
+    const isSilentNotif = Boolean(notif.silent) || notif.category === 'profile_like' || isOwnerFirstEntry;
     const idStr = notif.id != null ? String(notif.id) : '';
-    const tsMs = parseAlertTimestampMs(notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
+    const tsMs = parseAlertTimestampMs(notif.timestamp ?? notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
     const alertDedupeId = idStr
       ? `notif:${idStr}`
       : `notif_anon:${tsMs || ''}:${String(notif.category || '')}:${String(notif.body || notif.title || '').slice(0, 24)}`;
-    if (tsMs > 0 && tsMs < sessionStartTime - SESSION_ALERT_GRACE_MS) {
+    if (!isSilentNotif && tsMs > 0 && tsMs < sessionStartTime - SESSION_ALERT_GRACE_MS) {
       if (idStr) seenClientNotifIds.add(idStr);
       return false;
     }
     if (idStr && seenClientNotifIds.has(idStr)) return false;
-    if (!shouldShowLiveGlobalAlert({ id: alertDedupeId, timestampMs: tsMs })) {
+    if (!isSilentNotif && !shouldShowLiveGlobalAlert({ id: alertDedupeId, timestampMs: tsMs })) {
       if (idStr) seenClientNotifIds.add(idStr);
       return false;
     }
     if (idStr) seenClientNotifIds.add(idStr);
-    playNotificationChime(isOwnerOnlySecAlert ? 'admin_notice' : 'notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
+    if (!isSilentNotif) {
+      playNotificationChime(isOwnerOnlySecAlert ? 'admin_notice' : 'notif', { dedupKey: idStr ? `notif:${idStr}` : undefined });
+    }
     const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
     if (!idStr || !cur.some((n) => String(n?.id || '') === idStr)) {
       state.social.notifications = [notif, ...cur].slice(0, 50);
@@ -4451,7 +4455,7 @@
       lastSeenNotifCount = Math.max(0, Number(lastSeenNotifCount || 0) + 1);
       updateNotificationBadge(lastSeenNotifCount);
     }
-    if (opts.showToastAlert !== false) {
+    if (opts.showToastAlert !== false && !isSilentNotif) {
       if (notif.body) showToast(notif.body, isOwnerOnlySecAlert);
       else if (notif.title) showToast(notif.title, isOwnerOnlySecAlert);
     }
@@ -12450,9 +12454,7 @@
         }
         $('quLikeBtn')?.classList.toggle('is-liked', nowLiked);
         showToast(nowLiked ? '👍 تم تسجيل إعجابك بالملف!' : 'تم إلغاء الإعجاب بالملف.');
-        if (nowLiked) {
-          sendProfileLikeNotificationIfFirstTime(u, state.user).catch(() => {});
-        }
+        // Profile-like bell notification is now emitted silently & deduplicated server-side in POST /api/profile/interact
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -13973,14 +13975,85 @@
     if ($('custPreviewNameRow')) {
       $('custPreviewNameRow').innerHTML = `${roleBadgeHTML(u.role, true)} ${formatNameHTML(u)}`;
     }
+    const likesNum = Math.max(0, Number(u.likesCount) || 0);
+    const likesPillHtml = !u.isGuest
+      ? ` <button type="button" id="custLikesBadgeBtn" class="cust-likes-badge-btn" title="عرض المعجبين بملفك الشخصي" aria-label="الإعجابات ${likesNum}"><span class="cust-likes-hand">👍</span> <strong id="custLikesBadgeCount">${likesNum}</strong></button>`
+      : '';
     if ($('custPreviewRoleLine')) {
       $('custPreviewRoleLine').innerHTML = isOwnerGalaxy
-        ? `<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مالك الشات</span> <span class="cust-level-pill">المستوى ${lvlNum}</span>`
-        : `<span class="cust-level-pill">${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}</span>`;
+        ? `<span class="owner-galaxy-title-pill"><i class="fa-solid fa-crown"></i> مالك الشات</span> <span class="cust-level-pill">المستوى ${lvlNum}</span>${likesPillHtml}`
+        : `<span class="cust-level-pill">${escapeHtml(getRank(u.role).label)} • المستوى ${lvlNum}</span>${likesPillHtml}`;
+      $('custLikesBadgeBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openProfileLikersModal();
+      });
     }
 
     if ($('custCoinsBalance')) $('custCoinsBalance').textContent = String(u.coins || 0);
     refreshCustomizeDynamicSubtitles();
+  }
+
+  async function openProfileLikersModal() {
+    if (!state.user || state.user.isGuest) return;
+    document.getElementById('profileLikersModal')?.remove();
+    const backdrop = document.createElement('div');
+    backdrop.id = 'profileLikersModal';
+    backdrop.className = 'cc-likers-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="cc-likers-modal-card" role="dialog" aria-modal="true" aria-label="المعجبون بملفك الشخصي">
+        <div class="cc-modal-head">
+          <div class="cc-modal-title"><span style="font-size:16px;">👍</span> المعجبون بملفك الشخصي (<span id="plModalCount">${Math.max(0, Number(state.user.likesCount) || 0)}</span>)</div>
+          <button type="button" class="cc-modal-close" id="plModalCloseBtn" aria-label="إغلاق">×</button>
+        </div>
+        <div id="plModalListHost" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:#cbd5e1;">
+          <div style="text-align:center;padding:18px;">جاري تحميل قائمة المعجبين...</div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+    document.getElementById('plModalCloseBtn')?.addEventListener('click', close);
+
+    try {
+      const res = await api('/api/profile/likers');
+      const count = Math.max(0, Number(res?.likesCount) || 0);
+      const likers = Array.isArray(res?.likers) ? res.likers : [];
+      state.user.likesCount = count;
+      if ($('custLikesBadgeCount')) $('custLikesBadgeCount').textContent = String(count);
+      const cntEl = document.getElementById('plModalCount');
+      if (cntEl) cntEl.textContent = String(count);
+      const host = document.getElementById('plModalListHost');
+      if (!host) return;
+      if (!likers.length) {
+        host.innerHTML = '<div style="text-align:center;padding:20px;color:#94a3b8;">لم يعجب أحد بملفك الشخصي بعد.</div>';
+        return;
+      }
+      host.innerHTML = likers.map((lk) => {
+        const sName = escapeHtml(lk.name || 'عضو');
+        const initChar = escapeHtml((String(lk.name || 'ع').trim().charAt(0) || 'ع'));
+        const safeAv = lk.avatarUrl && !String(lk.avatarUrl).startsWith('data:') ? escapeHtml(lk.avatarUrl) : '';
+        const avHtml = safeAv
+          ? `<img src="${safeAv}" alt="${sName}" decoding="async" loading="lazy" onerror="this.remove();this.parentNode.textContent='${initChar}'" />`
+          : initChar;
+        const rLabel = lk.rankLabel ? `<div style="font-size:11px;color:#c4b5fd;">${escapeHtml(lk.rankLabel)}</div>` : '';
+        return `
+          <div class="cc-liker-row">
+            <div class="cc-liker-avatar">${avHtml}</div>
+            <div style="min-width:0;flex:1 1 auto;">
+              <div style="font-weight:800;color:#fef08a;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${sName}</div>
+              ${rLabel}
+            </div>
+            <span style="font-size:14px;">👍</span>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      const host = document.getElementById('plModalListHost');
+      if (host) host.innerHTML = `<div class="form-error">${escapeHtml(err.message || 'تعذر تحميل قائمة المعجبين.')}</div>`;
+    }
   }
 
   function normalizeCustomizeTabKey(rawTab) {
@@ -16467,24 +16540,57 @@
       (n) =>
         n &&
         n.category !== 'news' &&
-        (isOwnerViewer || (n.category !== 'security_multi_account' && n.category !== 'security_alert'))
+        (isOwnerViewer || (n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry'))
     );
     bodyEl.innerHTML = list.length
       ? list.map((n) => {
           const isSecAlert = n.category === 'security_multi_account' || n.category === 'security_alert';
+          const isFirstEntry = n.category === 'owner_first_entry';
+          const isProfLike = n.category === 'profile_like';
+          const isUnread = Number(n.is_read) === 0 || n.is_read === false;
+          const tsMs = Number(n.timestamp || n.created_at_ms || Date.parse(String(n.created_at || '')) || Date.now());
+          const localTimeStr = new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          let displayBody = String(n.body || '');
+          if (isFirstEntry) {
+            const entryPrefix = n.entry_type === 'member' ? '⭐ انضم عضو جديد للشات:' : '👤 انضم زائر جديد للشات:';
+            const cleanBodyBase = n.entry_name ? `${entryPrefix} ${String(n.entry_name)}` : displayBody;
+            displayBody = `${cleanBodyBase} — الساعة ${localTimeStr}`;
+          }
+          const cardCls = isFirstEntry
+            ? `admin-list-card notif-fe-card${isUnread ? ' is-unread' : ''}`
+            : (isProfLike ? 'admin-list-card notif-like-card' : 'admin-list-card');
           const cardStyle = isSecAlert
             ? 'flex-direction:column;align-items:flex-start;border:1px solid rgba(239,68,68,0.52);border-right:4px solid #ef4444;background:rgba(239,68,68,0.12);gap:4px;'
-            : 'flex-direction:column;align-items:flex-start;';
-          const titleStyle = isSecAlert ? 'style="color:#fca5a5;"' : '';
+            : 'flex-direction:column;align-items:flex-start;gap:4px;';
+          const titleStyle = isSecAlert ? 'style="color:#fca5a5;"' : (isFirstEntry ? 'style="color:#fde68a;"' : '');
           return `
-          <div class="admin-list-card" style="${cardStyle}">
-            <strong ${titleStyle}>${escapeHtml(n.title)}</strong>
-            <div>${escapeHtml(n.body)}</div>
-            <span class="muted">${new Date(n.created_at).toLocaleString('ar-EG')}</span>
+          <div class="${cardCls}" data-notif-id="${escapeHtml(String(n.id ?? ''))}" style="${cardStyle}">
+            <strong ${titleStyle}>${escapeHtml(n.title || '')}</strong>
+            <div>${escapeHtml(displayBody)}</div>
+            <span class="muted">${escapeHtml(localTimeStr)} • ${new Date(tsMs).toLocaleDateString('ar-EG')}</span>
           </div>
         `;
         }).join('')
       : '<div class="muted">لا توجد إشعارات جديدة.</div>';
+
+    bodyEl.querySelectorAll('.notif-fe-card').forEach((card) => {
+      card.addEventListener('click', async () => {
+        const nid = card.dataset.notifId || '';
+        card.classList.remove('is-unread');
+        if (nid) {
+          const hit = (state.social.notifications || []).find((x) => x && String(x.id) === nid);
+          if (hit) hit.is_read = 1;
+          try {
+            const res = await api('/api/notifications/read', { method: 'POST', body: { notifId: nid } });
+            const nextUnread = Math.max(0, Number(res?.unreadNotifCount) || 0);
+            lastSeenNotifCount = nextUnread;
+            updateNotificationBadge(nextUnread);
+          } catch {
+            // ignore silently
+          }
+        }
+      });
+    });
   }
 
   async function openSocialModal(mode, pmTarget = null) {
@@ -17628,7 +17734,7 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122702&t=${Date.now()}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122704&t=${Date.now()}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;
@@ -18463,6 +18569,15 @@
         onAdminSync(payload) {
           if (payload?.kind === 'gemini_error' && payload?.error && state.user?.role === 'site_owner') {
             showToast(`⚠️ خطأ Google Gemini: ${payload.error}`, true);
+          }
+          if (payload?.kind === 'profile_likes_updated' && state.user && payload.targetKey === state.user.key) {
+            const nextLikes = Math.max(0, Number(payload.likesCount) || 0);
+            state.user.likesCount = nextLikes;
+            if (Array.isArray(payload.likedBy)) state.user.likedBy = payload.likedBy;
+            if ($('custLikesBadgeCount')) $('custLikesBadgeCount').textContent = String(nextLikes);
+            if ($('plModalCount')) $('plModalCount').textContent = String(nextLikes);
+            if ($('custLikesBadgeBtn')) $('custLikesBadgeBtn').setAttribute('aria-label', `الإعجابات ${nextLikes}`);
+            return;
           }
           if (payload?.kind === 'confession_chair') {
             if (!payload.roomId || payload.roomId === state.currentRoom?.id) {
