@@ -670,6 +670,22 @@
         border-right: 4px solid #60a5fa !important;
         background: rgba(59, 130, 246, 0.1) !important;
       }
+      .notif-audit-card {
+        cursor: pointer;
+        border-right: 4px solid #f43f5e !important;
+        background: rgba(244, 63, 94, 0.1) !important;
+      }
+      .notif-audit-card.audit-rank {
+        border-right-color: #f59e0b !important;
+        background: rgba(245, 158, 11, 0.11) !important;
+      }
+      .notif-audit-card.audit-room {
+        border-right-color: #3b82f6 !important;
+        background: rgba(59, 130, 246, 0.11) !important;
+      }
+      .notif-audit-card.is-unread {
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.42);
+      }
     </style>
     <style id="mobileKeyboardViewportCss">
       /* Active chat room only — keeps login/auth page and SEO intro completely unconstrained */
@@ -1163,7 +1179,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=2026122802" defer></script>
+    <script src="/app.js?v=2026122803" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

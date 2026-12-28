@@ -4427,8 +4427,9 @@
     if (!notif || notif.category === 'news') return false;
     const isOwnerOnlySecAlert = notif.category === 'security_multi_account' || notif.category === 'security_alert';
     const isOwnerFirstEntry = notif.category === 'owner_first_entry';
-    if ((isOwnerOnlySecAlert || isOwnerFirstEntry) && !isExclusiveOwnerObj(state.user)) return false;
-    const isSilentNotif = Boolean(notif.silent) || notif.category === 'profile_like' || isOwnerFirstEntry;
+    const isOwnerAdminAudit = notif.category === 'owner_admin_audit';
+    if ((isOwnerOnlySecAlert || isOwnerFirstEntry || isOwnerAdminAudit) && !isExclusiveOwnerObj(state.user)) return false;
+    const isSilentNotif = Boolean(notif.silent) || notif.category === 'profile_like' || isOwnerFirstEntry || isOwnerAdminAudit;
     const idStr = notif.id != null ? String(notif.id) : '';
     const tsMs = parseAlertTimestampMs(notif.timestamp ?? notif.created_at_ms ?? notif.createdAt ?? notif.at ?? notif.ts ?? notif.created_at);
     const alertDedupeId = idStr
@@ -4449,7 +4450,7 @@
     }
     const cur = Array.isArray(state.social?.notifications) ? state.social.notifications : [];
     if (!idStr || !cur.some((n) => String(n?.id || '') === idStr)) {
-      state.social.notifications = [notif, ...cur].slice(0, 50);
+      state.social.notifications = [notif, ...cur].slice(0, 80);
     }
     if (Number(notif.is_read) === 0 || notif.is_read === undefined || notif.is_read === false) {
       lastSeenNotifCount = Math.max(0, Number(lastSeenNotifCount || 0) + 1);
@@ -16540,12 +16541,13 @@
       (n) =>
         n &&
         n.category !== 'news' &&
-        (isOwnerViewer || (n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry'))
+        (isOwnerViewer || (n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry' && n.category !== 'owner_admin_audit'))
     );
     bodyEl.innerHTML = list.length
       ? list.map((n) => {
           const isSecAlert = n.category === 'security_multi_account' || n.category === 'security_alert';
           const isFirstEntry = n.category === 'owner_first_entry';
+          const isAdminAudit = n.category === 'owner_admin_audit';
           const isProfLike = n.category === 'profile_like';
           const isUnread = Number(n.is_read) === 0 || n.is_read === false;
           const tsMs = Number(n.timestamp || n.created_at_ms || Date.parse(String(n.created_at || '')) || Date.now());
@@ -16556,13 +16558,22 @@
             const cleanBodyBase = n.entry_name ? `${entryPrefix} ${String(n.entry_name)}` : displayBody;
             displayBody = `${cleanBodyBase} — الساعة ${localTimeStr}`;
           }
-          const cardCls = isFirstEntry
-            ? `admin-list-card notif-fe-card${isUnread ? ' is-unread' : ''}`
-            : (isProfLike ? 'admin-list-card notif-like-card' : 'admin-list-card');
+          const auditKindCls = isAdminAudit
+            ? (n.audit_kind === 'rank' ? ' audit-rank' : (n.audit_kind === 'room' ? ' audit-room' : ' audit-penalty'))
+            : '';
+          const cardCls = isAdminAudit
+            ? `admin-list-card notif-audit-card${auditKindCls}${isUnread ? ' is-unread' : ''}`
+            : (isFirstEntry
+                ? `admin-list-card notif-fe-card${isUnread ? ' is-unread' : ''}`
+                : (isProfLike ? 'admin-list-card notif-like-card' : 'admin-list-card'));
           const cardStyle = isSecAlert
             ? 'flex-direction:column;align-items:flex-start;border:1px solid rgba(239,68,68,0.52);border-right:4px solid #ef4444;background:rgba(239,68,68,0.12);gap:4px;'
             : 'flex-direction:column;align-items:flex-start;gap:4px;';
-          const titleStyle = isSecAlert ? 'style="color:#fca5a5;"' : (isFirstEntry ? 'style="color:#fde68a;"' : '');
+          const titleStyle = isSecAlert
+            ? 'style="color:#fca5a5;"'
+            : (isAdminAudit
+                ? (n.audit_kind === 'rank' ? 'style="color:#fcd34d;"' : (n.audit_kind === 'room' ? 'style="color:#93c5fd;"' : 'style="color:#fda4af;"'))
+                : (isFirstEntry ? 'style="color:#fde68a;"' : ''));
           return `
           <div class="${cardCls}" data-notif-id="${escapeHtml(String(n.id ?? ''))}" style="${cardStyle}">
             <strong ${titleStyle}>${escapeHtml(n.title || '')}</strong>
@@ -16573,7 +16584,7 @@
         }).join('')
       : '<div class="muted">لا توجد إشعارات جديدة.</div>';
 
-    bodyEl.querySelectorAll('.notif-fe-card').forEach((card) => {
+    bodyEl.querySelectorAll('.notif-fe-card, .notif-audit-card').forEach((card) => {
       card.addEventListener('click', async () => {
         const nid = card.dataset.notifId || '';
         card.classList.remove('is-unread');

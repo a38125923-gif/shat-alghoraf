@@ -661,7 +661,7 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2026122802';
+const APP_SCRIPT_CACHE_VERSION = '2026122803';
 const ADMIN_PANEL_CACHE_VERSION = '2026122802';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
@@ -4010,6 +4010,12 @@ app.post('/api/admin/confession-chair/settings', requirePanelAccess, (req, res) 
     targetKey: 'confession_chair',
     details: `المكافأة: ${rewardRuby} روبي • الأسئلة المطلوبة: ${targetQuestions}`
   });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: 'إعدادات كرسي الاعتراف',
+    roomName: 'الكل'
+  });
   emitAdminSyncEvent('confession_chair_admin', { settingsUpdated: true });
   return res.json({ ok: true, config: confessionChairConfig });
 });
@@ -4083,6 +4089,12 @@ app.post('/api/admin/confession-chair/seat', requirePanelAccess, (req, res) => {
     targetName: session.guestName,
     details: `غرفة: ${rm.name} • مكافأة: ${session.rewardRuby} روبي • أسئلة: ${session.targetQuestions}`
   });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: `تعيين الضيف ${session.guestName} على كرسي الاعتراف`,
+    roomName: rm.name
+  });
   return res.json({
     ok: true,
     chair: toLightConfessionChairState(session),
@@ -4107,6 +4119,13 @@ app.post('/api/admin/confession-chair/end', requirePanelAccess, (req, res) => {
     targetKey: ended.guestKey,
     targetName: ended.guestName,
     details: `غرفة: ${roomId}`
+  });
+  const endRoomObj = db.getRoomById(roomId);
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: `إنهاء جلسة كرسي الاعتراف للضيف ${ended.guestName}`,
+    roomName: endRoomObj?.name || roomId
   });
   return res.json({ ok: true, activeChairs: getAllActiveConfessionChairsForAdmin() });
 });
@@ -4315,8 +4334,10 @@ const sentProfileLikeNotifRamSet = new Set();
 const PROFILE_LIKE_DEDUP_MAX = 5000;
 const FIRST_ENTRY_SEEN_MAX = 500;
 const FIRST_ENTRY_NOTIFS_MAX = 30;
+const ADMIN_AUDIT_NOTIFS_MAX = 50;
 const firstEntrySeenSet = new Set();
 const ownerFirstEntryNotifs = [];
+const ownerAdminAuditNotifs = [];
 
 function recordFirstEntrySeenKey(seenKey) {
   const clean = String(seenKey || '').trim().slice(0, 180);
@@ -4371,8 +4392,140 @@ function notifyOwnerFirstEntry({ seenKey, name, entryType = 'guest' } = {}) {
   return notifObj;
 }
 
+function describeRoomPatchAuditAction(prevRoom, updatedRoom, patch = {}) {
+  const parts = [];
+  if (patch.name !== undefined && prevRoom && String(prevRoom.name || '') !== String(updatedRoom?.name || '')) {
+    parts.push(`تغيير اسم الغرفة إلى ${String(updatedRoom?.name || '').trim()}`);
+  }
+  if (patch.imageUrl !== undefined || patch.iconUrl !== undefined || patch.image_url !== undefined || patch.icon !== undefined) {
+    parts.push('تغيير أيقونة الغرفة');
+  }
+  if (
+    patch.wallpaperUrl !== undefined ||
+    patch.wallpaper_url !== undefined ||
+    patch.bg_image_url !== undefined ||
+    patch.bgImageUrl !== undefined ||
+    patch.background !== undefined ||
+    patch.bg !== undefined ||
+    patch.bgTheme !== undefined ||
+    patch.bgCustom !== undefined
+  ) {
+    parts.push('تغيير خلفية الغرفة');
+  }
+  if (patch.roomPassword !== undefined || patch.password !== undefined || patch.isLocked !== undefined || patch.is_locked !== undefined) {
+    const lockedNow = Boolean(updatedRoom?.room_password || updatedRoom?.has_password || updatedRoom?.is_locked || patch.isLocked || patch.is_locked);
+    parts.push(lockedNow ? 'قفل الغرفة' : 'فتح الغرفة');
+  }
+  if (patch.micsEnabled !== undefined || patch.mics_enabled !== undefined) {
+    const micsOff = Number(updatedRoom?.mics_enabled ?? patch.micsEnabled ?? patch.mics_enabled) === 0;
+    parts.push(micsOff ? 'قفل المايكات' : 'فتح المايكات');
+  }
+  if (patch.welcomeMessage !== undefined || patch.welcome_message !== undefined) {
+    parts.push('تعديل رسالة الترحيب');
+  }
+  if (patch.description !== undefined) {
+    parts.push('تعديل وصف الغرفة');
+  }
+  return parts.length ? parts.join('، ') : 'تعديل إعدادات الغرفة';
+}
+
+function resolveAuditActorLabel(actor, fallbackName = '') {
+  const raw = fallbackName || actor?.name || actor?.displayName || actor?.username || 'إداري';
+  return db.sanitizePlainText(String(raw), 48) || 'إداري';
+}
+
+function resolveAuditTargetLabel(targetKey, fallbackName = '') {
+  if (fallbackName) {
+    const cleaned = db.sanitizePlainText(String(fallbackName), 48);
+    if (cleaned) return cleaned;
+  }
+  const tk = String(targetKey || '').trim();
+  if (tk.startsWith('user:')) {
+    const u = db.findUserById(Number(tk.replace('user:', '')));
+    if (u) return db.sanitizePlainText(db.getEffectiveName(u), 48) || tk;
+  } else if (tk.startsWith('guest:')) {
+    const g = onlinePresenceMap.get(tk) || db.findGuestByKey(tk);
+    if (g?.name) return db.sanitizePlainText(String(g.name), 48) || tk;
+  }
+  return db.sanitizePlainText(tk || 'عضو', 48) || 'عضو';
+}
+
+function notifyOwnerAdminAction({
+  actor,
+  actorName = '',
+  actorRole = '',
+  actorEmail = '',
+  kind = 'penalty',
+  actionLabel = 'إجراء إداري',
+  targetName = '',
+  targetKey = '',
+  roomName = '',
+  roomId = ''
+} = {}) {
+  try {
+    const resolvedRole = String(actorRole || actor?.role || '').trim();
+    const resolvedEmail = String(actorEmail || actor?.email || '').trim();
+    // Exempt ONLY the primary supreme owner account (site_owner / supreme email).
+    // All other ranks (including co_owner, super_owner, owner, manager, etc.) are audited.
+    if (resolvedRole === 'site_owner' || db.isSupremeOwnerEmail(resolvedEmail) || isOwnerEntryOrEmail(actor)) {
+      return null;
+    }
+    const cleanActorName = resolveAuditActorLabel(actor, actorName);
+    const cleanAction = db.sanitizePlainText(String(actionLabel || 'إجراء إداري'), 140) || 'إجراء إداري';
+    const cleanKind = kind === 'rank' ? 'rank' : kind === 'room' ? 'room' : 'penalty';
+    const nowMs = Date.now();
+    const notifId = `audit_${nowMs}_${crypto.randomBytes(2).toString('hex')}`;
+    let title = '🛡️ إشعار رقابي: عقوبة إدارية';
+    let body = '';
+    if (cleanKind === 'rank') {
+      const cleanTarget = resolveAuditTargetLabel(targetKey, targetName);
+      title = '🎖️ إشعار رقابي: تعديل رتبة/حساب';
+      body = `🎖️ قام الإداري ${cleanActorName} بـ (${cleanAction}) للعضو ${cleanTarget}`;
+    } else if (cleanKind === 'room') {
+      const resolvedRoomObj = roomId ? db.getRoomById(roomId) : null;
+      const cleanRoom = db.sanitizePlainText(String(roomName || resolvedRoomObj?.name || roomId || 'العامة'), 60) || 'العامة';
+      title = '⚙️ إشعار رقابي: تعديل غرفة';
+      body = `⚙️ قام الإداري ${cleanActorName} بتعديل (${cleanAction}) في غرفة ${cleanRoom}`;
+    } else {
+      const cleanTarget = resolveAuditTargetLabel(targetKey, targetName);
+      title = '🛡️ إشعار رقابي: عقوبة إدارية';
+      body = `🛡️ قام الإداري ${cleanActorName} بـ (${cleanAction}) للعضو/الزائر ${cleanTarget}`;
+    }
+    const notifObj = {
+      id: notifId,
+      target_key: 'owner',
+      title,
+      body,
+      category: 'owner_admin_audit',
+      audit_kind: cleanKind,
+      actor_name: cleanActorName,
+      actor_role: resolvedRole,
+      action_label: cleanAction,
+      silent: true,
+      is_read: 0,
+      timestamp: nowMs,
+      created_at_ms: nowMs,
+      created_at: new Date(nowMs).toISOString()
+    };
+    ownerAdminAuditNotifs.unshift(notifObj);
+    if (ownerAdminAuditNotifs.length > ADMIN_AUDIT_NOTIFS_MAX) {
+      ownerAdminAuditNotifs.length = ADMIN_AUDIT_NOTIFS_MAX;
+    }
+    const ownerKeys = getSupremeOwnerUserKeys();
+    for (const ok of ownerKeys) {
+      emitToUserKey(ok, 'notification', { ...notifObj, target_key: ok });
+    }
+    return notifObj;
+  } catch (err) {
+    console.warn('[notifyOwnerAdminAction]', err?.message || err);
+    return null;
+  }
+}
+
 function resolveProfileLikeUnreadAdd(key) {
-  return ownerFirstEntryNotifs.filter((n) => n && Number(n.is_read) === 0).length;
+  const feUnread = ownerFirstEntryNotifs.filter((n) => n && Number(n.is_read) === 0).length;
+  const auditUnread = ownerAdminAuditNotifs.filter((n) => n && Number(n.is_read) === 0).length;
+  return feUnread + auditUnread;
 }
 
 function formatMuteDurationArabic(mins) {
@@ -7364,11 +7517,12 @@ app.get('/api/social/state', requireAuth, (req, res) => {
   const rawNotifs = db.getNotificationsForUser(key) || [];
   let notifications = isOwnerViewer
     ? rawNotifs
-    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry');
-  if (isOwnerViewer && ownerFirstEntryNotifs.length) {
+    : rawNotifs.filter((n) => n && n.category !== 'security_multi_account' && n.category !== 'security_alert' && n.category !== 'owner_first_entry' && n.category !== 'owner_admin_audit');
+  if (isOwnerViewer && (ownerFirstEntryNotifs.length || ownerAdminAuditNotifs.length)) {
     const seenIds = new Set(notifications.map((n) => String(n?.id || '')));
     const extraFe = ownerFirstEntryNotifs.filter((n) => n && !seenIds.has(String(n.id || '')));
-    notifications = [...extraFe, ...notifications].sort((a, b) => {
+    const extraAudit = ownerAdminAuditNotifs.filter((n) => n && !seenIds.has(String(n.id || '')));
+    notifications = [...extraAudit, ...extraFe, ...notifications].sort((a, b) => {
       const ta = Number(a?.timestamp || a?.created_at_ms || Date.parse(String(a?.created_at || '')) || 0);
       const tb = Number(b?.timestamp || b?.created_at_ms || Date.parse(String(b?.created_at || '')) || 0);
       return tb - ta;
@@ -7412,8 +7566,10 @@ app.post('/api/notifications/read', requireAuth, async (req, res) => {
   const isOwnerViewer = isOwnerEntryOrEmail(req.authUser);
   if (notifId && isOwnerViewer) {
     const targetFe = ownerFirstEntryNotifs.find((n) => n && String(n.id) === notifId);
-    if (targetFe) {
-      targetFe.is_read = 1;
+    const targetAudit = !targetFe ? ownerAdminAuditNotifs.find((n) => n && String(n.id) === notifId) : null;
+    const hitRam = targetFe || targetAudit;
+    if (hitRam) {
+      hitRam.is_read = 1;
       return res.json({
         ok: true,
         unreadNotifCount: db.getUnreadNotificationCount(req.authUser.key) + resolveProfileLikeUnreadAdd(req.authUser.key)
@@ -7423,6 +7579,9 @@ app.post('/api/notifications/read', requireAuth, async (req, res) => {
   db.markNotificationsRead(req.authUser.key);
   if (isOwnerViewer) {
     ownerFirstEntryNotifs.forEach((n) => {
+      if (n) n.is_read = 1;
+    });
+    ownerAdminAuditNotifs.forEach((n) => {
       if (n) n.is_read = 1;
     });
   }
@@ -8597,6 +8756,12 @@ app.post('/api/admin/rooms', requirePanelAccess, async (req, res) => {
     createdBy: req.authUser.name
   });
   broadcastRoomsList();
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: 'إنشاء غرفة',
+    roomName: room?.name || cleanName
+  });
   flushWritesNonBlocking(450);
   return res.json({ room: db.sanitizeRoomForPublic(room) });
 });
@@ -8659,6 +8824,13 @@ app.put('/api/admin/rooms/:id', requireRegistered, async (req, res) => {
     targetName: updated?.name || rm.name,
     details: `${updated?.bg_theme || ''}${updated?.mics_enabled === 0 ? ' • مايكات مغلقة' : ''}`
   });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: describeRoomPatchAuditAction(rm, updated, patch),
+    roomName: updated?.name || rm.name,
+    roomId: rm.id
+  });
   emitAdminSyncEvent('room_updated', { roomId: rm.id });
   flushWritesNonBlocking(450);
   return res.json({ room: pubRoom });
@@ -8709,6 +8881,13 @@ app.put('/api/rooms/:id/style', requireRegistered, async (req, res) => {
     targetKey: rm.id,
     targetName: updated?.name || rm.name
   });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: describeRoomPatchAuditAction(rm, updated, styleBody),
+    roomName: updated?.name || rm.name,
+    roomId: rm.id
+  });
   emitAdminSyncEvent('room_updated', { roomId: rm.id });
   flushWritesNonBlocking(450);
   return res.json({ ok: true, room: pubRoom });
@@ -8732,6 +8911,12 @@ app.delete('/api/admin/rooms/:id', requirePanelAccess, async (req, res) => {
   }
   db.deleteRoom(rm.id);
   broadcastRoomsList();
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: 'حذف غرفة',
+    roomName: rm.name || rm.id
+  });
   flushWritesNonBlocking(450);
   return res.json({ ok: true });
 });
@@ -8742,6 +8927,12 @@ app.post('/api/admin/rooms/:id/staff', requirePanelAccess, async (req, res) => {
   }
   const staff = db.addRoomStaff(req.params.id, req.body?.userId, req.body?.staffRole, req.authUser.name);
   if (!staff) return res.status(400).json({ error: 'تعذر إضافة مشرف الغرفة.' });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: 'إضافة مشرف غرفة',
+    roomId: req.params.id
+  });
   flushWritesNonBlocking(450);
   return res.json({ staff });
 });
@@ -8751,6 +8942,12 @@ app.delete('/api/admin/rooms/:id/staff/:userId', requirePanelAccess, async (req,
     return res.status(403).json({ error: 'صلاحية غير كافية.' });
   }
   const staff = db.removeRoomStaff(req.params.id, req.params.userId);
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: 'إزالة مشرف غرفة',
+    roomId: req.params.id
+  });
   flushWritesNonBlocking(450);
   return res.json({ staff });
 });
@@ -8888,6 +9085,25 @@ app.put('/api/admin/users/:id', requirePanelAccess, async (req, res) => {
       category: 'rank_promotion'
     });
     if (promoNotif) emitNotificationToUser(null, targetKeyStr, promoNotif);
+    const oldPwr = db.getRankPower(prevRole);
+    const newPwr = db.getRankPower(role);
+    const dirLabel = newPwr > oldPwr ? 'رفع رتبة إلى' : (newPwr < oldPwr ? 'تنزيل رتبة إلى' : 'تعديل رتبة إلى');
+    notifyOwnerAdminAction({
+      actor: req.authUser,
+      kind: 'rank',
+      actionLabel: `${dirLabel} ${newRank.label}`,
+      targetKey: targetKeyStr,
+      targetName: db.getEffectiveName(refreshedTarget)
+    });
+  }
+  if (typeof isBanned === 'boolean' && !db.isSupremeOwnerEmail(target.email)) {
+    notifyOwnerAdminAction({
+      actor: req.authUser,
+      kind: 'penalty',
+      actionLabel: isBanned ? 'حظر حساب' : 'فك حظر',
+      targetKey: `user:${target.id}`,
+      targetName: db.getEffectiveName(refreshedTarget)
+    });
   }
   await db.flushWrites();
   emitAdminSyncEvent('user_updated', { userId: target.id });
@@ -9075,13 +9291,12 @@ app.post('/api/admin/ban', requirePanelAccess, async (req, res) => {
     targetName,
     details: effectiveReason
   });
-  notifyOwnersModerationEvent({
-    actorName: req.authUser.name,
-    actorKey: req.authUser.key,
-    targetName,
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'penalty',
+    actionLabel: actionLabel,
     targetKey,
-    actionType: normalizedBanType,
-    reason: effectiveReason
+    targetName
   });
 
   kickTargetFromPresence(targetKey, { reason: effectiveReason, banned: true });
@@ -9112,6 +9327,13 @@ app.post('/api/admin/ghost', requirePanelAccess, async (req, res) => {
     actorName: req.authUser.name,
     actorRole: req.authUser.role,
     action: enabled ? 'تفعيل شبح' : 'إلغاء شبح',
+    targetKey: `user:${targetRow.id}`,
+    targetName: db.getEffectiveName(targetRow)
+  });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'penalty',
+    actionLabel: enabled ? 'تجميد/تفعيل شبح' : 'فك تجميد/إلغاء شبح',
     targetKey: `user:${targetRow.id}`,
     targetName: db.getEffectiveName(targetRow)
   });
@@ -9166,6 +9388,12 @@ app.delete('/api/admin/ban/:key', requirePanelAccess, async (req, res) => {
     targetKey,
     targetName: targetKey
   });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'penalty',
+    actionLabel: 'فك حظر',
+    targetKey
+  });
   emitAdminSyncEvent('ban_removed', { targetKey });
   await db.flushWrites();
   return res.json({ ok: true, bans: db.getAllBans(), bannedDevices: db.getAllBannedDevices() });
@@ -9183,6 +9411,12 @@ app.delete('/api/admin/banned-device/:id', requirePanelAccess, async (req, res) 
     actorRole: req.authUser.role,
     action: 'فك حظر جهاز',
     targetKey: docId,
+    targetName: docId
+  });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'penalty',
+    actionLabel: 'فك حظر جهاز',
     targetName: docId
   });
   emitAdminSyncEvent('ban_removed', { targetKey: docId });
@@ -9212,6 +9446,12 @@ app.post('/api/admin/unmute', requirePanelAccess, async (req, res) => {
     targetKey,
     targetName: targetKey,
     details: roomId
+  });
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'penalty',
+    actionLabel: 'فك كتم',
+    targetKey
   });
   emitAdminSyncEvent('unmuted', { targetKey, roomId });
   await db.flushWrites();
@@ -12391,6 +12631,14 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   const result = await handleBotAdminAction(req.authUser, req.body || {}, { isOwner });
   if (!result) return res.status(400).json({ error: 'إجراء البوت غير صالح.' });
   if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  const botRoomId = String(result.data?.movedToRoomId || req.body?.roomId || req.body?.room_id || '').trim();
+  notifyOwnerAdminAction({
+    actor: req.authUser,
+    kind: 'room',
+    actionLabel: `إدارة البوت (${String(req.body?.action || 'تحديث إعدادات')})`,
+    roomName: result.data?.movedToRoomName || '',
+    roomId: botRoomId
+  });
   return res.json(result.data);
 });
 
@@ -12455,6 +12703,12 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       db.patchUserStateDoc(targetKey, { isShadowMuted: Boolean(enabled) });
     }
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: enabled ? 'كتم صامت' : 'إلغاء كتم صامت', targetKey, targetName: targetKey });
+    notifyOwnerAdminAction({
+      actor,
+      kind: 'penalty',
+      actionLabel: enabled ? 'كتم صامت' : 'إلغاء كتم صامت',
+      targetKey
+    });
     await db.flushWrites();
     return res.json({ ok: true });
   }
@@ -12480,6 +12734,12 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
     db.patchUserStateDoc(targetKey, { isFrozen: Boolean(enabled) });
     emitToUserKey(targetKey, 'user_state', { isFrozen: Boolean(enabled) });
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: enabled ? 'تجميد عضو' : 'فك تجميد عضو', targetKey, targetName: targetKey });
+    notifyOwnerAdminAction({
+      actor,
+      kind: 'penalty',
+      actionLabel: enabled ? 'تجميد حساب' : 'فك تجميد حساب',
+      targetKey
+    });
     await db.flushWrites();
     return res.json({ ok: true });
   }
@@ -12518,6 +12778,13 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       enabled ? `❄️ تم تجميد الغرفة (للقراءة فقط) بواسطة ${actor.name}.` : `🔥 تم فك تجميد الغرفة بواسطة ${actor.name}.`
     );
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: enabled ? 'تجميد غرفة' : 'فك تجميد غرفة', targetKey: roomId, targetName: updated.name });
+    notifyOwnerAdminAction({
+      actor,
+      kind: 'room',
+      actionLabel: enabled ? 'تجميد/قفل الغرفة' : 'فك تجميد/فتح الغرفة',
+      roomName: updated.name,
+      roomId
+    });
     await db.flushWrites();
     return res.json({ ok: true, room: pubRoom });
   }
@@ -14832,6 +15099,13 @@ app.post('/api/mod/warn', requireAuth, async (req, res) => {
   });
   emitToUserKey(targetKey, 'warning', warnPayload);
   emitRoomNoticeMessage(roomId, `⚠️ وجّه "${entry.name}" تحذيراً إدارياً إلى "${check.info.targetName}": ${cleanReason}`);
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: 'تحذير إداري',
+    targetKey,
+    targetName: check.info.targetName
+  });
   await db.flushWrites();
   emitAdminSyncEvent('warn_added', { targetKey, roomId });
   return res.json({ ok: true });
@@ -14873,6 +15147,13 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
       targetName: check.info.targetName,
       details: roomId
     });
+    notifyOwnerAdminAction({
+      actor: entry,
+      kind: 'penalty',
+      actionLabel: 'فك كتم',
+      targetKey,
+      targetName: check.info.targetName
+    });
     await db.flushWrites();
     emitAdminSyncEvent('unmuted', { targetKey, roomId: noticeRoomId });
     return res.json({ ok: true });
@@ -14901,15 +15182,12 @@ app.post('/api/mod/mute', requireAuth, async (req, res) => {
     targetName: check.info.targetName,
     details: `${mins} دقيقة • السبب: ${effectiveReason}`
   });
-  notifyOwnersModerationEvent({
-    actorName: entry.name,
-    actorKey: entry.key,
-    targetName: check.info.targetName,
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: `كتم مؤقت لمدة ${formatMuteDurationArabic(mins)}`,
     targetKey,
-    actionType: 'mute',
-    reason: effectiveReason,
-    durationMins: mins,
-    roomId: noticeRoomId
+    targetName: check.info.targetName
   });
   await db.flushWrites();
   emitAdminSyncEvent('muted', { targetKey, roomId: noticeRoomId, minutes: mins });
@@ -14946,14 +15224,12 @@ app.post('/api/mod/kick', requireAuth, async (req, res) => {
     reason: `تم طردك من الغرفة بواسطة ${entry.name}${cleanReason ? ` — السبب: ${cleanReason}` : ''}`,
     banned: false
   });
-  notifyOwnersModerationEvent({
-    actorName: entry.name,
-    actorKey: entry.key,
-    targetName: check.info.targetName,
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: 'طرد',
     targetKey,
-    actionType: 'kick',
-    reason: effectiveReason,
-    roomId
+    targetName: check.info.targetName
   });
   emitRoomNoticeMessage(
     roomId,
@@ -14991,6 +15267,12 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
       targetKey,
       details: rm.name
     });
+    notifyOwnerAdminAction({
+      actor: entry,
+      kind: 'penalty',
+      actionLabel: `فك حظر من غرفة ${rm.name}`,
+      targetKey
+    });
     await db.flushWrites();
     emitAdminSyncEvent('room_unbanned', { targetKey, roomId });
     return res.json({ ok: true, roomBans: db.getRoomBans(roomId) });
@@ -15018,6 +15300,13 @@ app.post('/api/mod/room-ban', requireAuth, async (req, res) => {
     targetKey,
     targetName: check.info.targetName,
     details: `${rm.name} • ${effectiveReason}`
+  });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: `حظر من غرفة ${rm.name}`,
+    targetKey,
+    targetName: check.info.targetName
   });
 
   const live = onlinePresenceMap.get(targetKey);
@@ -15102,13 +15391,12 @@ app.post('/api/mod/ban', requireAuth, async (req, res) => {
     targetName,
     details: effectiveReason
   });
-  notifyOwnersModerationEvent({
-    actorName: entry.name,
-    actorKey: entry.key,
-    targetName,
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: actionLabel,
     targetKey,
-    actionType: banType,
-    reason: effectiveReason
+    targetName
   });
   kickTargetFromPresence(targetKey, { reason: effectiveReason, banned: true });
   await db.flushWrites();
@@ -15142,6 +15430,13 @@ app.post('/api/mod/ghost', requireAuth, async (req, res) => {
     actorName: entry.name,
     actorRole: entry.role,
     action: enabled ? 'تفعيل شبح' : 'إلغاء شبح',
+    targetKey,
+    targetName: db.getEffectiveName(targetRow)
+  });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: enabled ? 'تجميد/تفعيل شبح' : 'فك تجميد/إلغاء شبح',
     targetKey,
     targetName: db.getEffectiveName(targetRow)
   });
@@ -15240,6 +15535,16 @@ app.post('/api/mod/set-role', requireAuth, async (req, res) => {
       category: 'rank_promotion'
     });
     if (promoNotif) emitNotificationToUser(null, `user:${userId}`, promoNotif);
+    const oldPwr = db.getRankPower(prevRole);
+    const newPwr = db.getRankPower(newRole);
+    const dirLabel = newPwr > oldPwr ? 'رفع رتبة إلى' : (newPwr < oldPwr ? 'تنزيل رتبة إلى' : 'تعديل رتبة إلى');
+    notifyOwnerAdminAction({
+      actor: entry,
+      kind: 'rank',
+      actionLabel: `${dirLabel} ${rank.label}`,
+      targetKey: `user:${userId}`,
+      targetName: db.getEffectiveName(updated)
+    });
   }
   await db.flushWrites();
   emitAdminSyncEvent('user_role_updated', { userId, newRole });
@@ -15268,6 +15573,12 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
     db.patchUserStateDoc(resolvedKey, { forcedNameAt: Date.now(), name: clean, displayName: clean });
     emitToUserKey(resolvedKey, 'session_patch', { name: clean, displayName: clean });
     db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'تغيير اسم زائر', targetKey: resolvedKey, targetName: clean });
+    notifyOwnerAdminAction({
+      actor: entry,
+      kind: 'penalty',
+      actionLabel: `تغيير اسم إلى ${clean}`,
+      targetKey: resolvedKey
+    });
     await db.flushWrites();
     emitAdminSyncEvent('user_renamed', { targetKey: resolvedKey });
     return res.json({ ok: true, name: clean, guest: updatedGuest });
@@ -15281,8 +15592,16 @@ app.post('/api/mod/force-name', requireAuth, async (req, res) => {
   if (!isOwner && db.getRankPower(target.role) >= db.getRankPower(entry.role)) {
     return res.status(403).json({ error: 'لا يمكنك تعديل اسم عضو برتبة مساوية أو أعلى منك.' });
   }
+  const oldTargetName = db.getEffectiveName(target);
   db.forceChangeUserDisplayName(uid, clean);
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'تغيير اسم عضو', targetKey: `user:${uid}`, targetName: clean });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: `تغيير اسم إلى ${clean}`,
+    targetKey: `user:${uid}`,
+    targetName: oldTargetName
+  });
   syncUserPresence(uid);
   await db.flushWrites();
   emitAdminSyncEvent('user_renamed', { userId: uid });
@@ -15308,6 +15627,12 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
     db.patchUserStateDoc(resolvedKey, { avatarClearedAt: Date.now(), avatarUrl: '' });
     emitToUserKey(resolvedKey, 'session_patch', { avatarUrl: '' });
     db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح صورة زائر', targetKey: resolvedKey });
+    notifyOwnerAdminAction({
+      actor: entry,
+      kind: 'penalty',
+      actionLabel: 'مسح صورة شخصية',
+      targetKey: resolvedKey
+    });
     await db.flushWrites();
     emitAdminSyncEvent('avatar_cleared', { targetKey: resolvedKey });
     return res.json({ ok: true });
@@ -15323,6 +15648,13 @@ app.post('/api/mod/clear-avatar', requireAuth, async (req, res) => {
   }
   db.adminClearUserAvatar(uid);
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح صورة عضو', targetKey: `user:${uid}`, targetName: db.getEffectiveName(target) });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'penalty',
+    actionLabel: 'مسح صورة شخصية',
+    targetKey: `user:${uid}`,
+    targetName: db.getEffectiveName(target)
+  });
   syncUserPresence(uid);
   await db.flushWrites();
   emitAdminSyncEvent('avatar_cleared', { userId: uid });
@@ -15351,6 +15683,13 @@ app.post('/api/mod/give-coins', requireAuth, async (req, res) => {
     targetName: db.getEffectiveName(updated),
     details: `${delta >= 0 ? `+${delta}` : delta} روبي`
   });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'rank',
+    actionLabel: delta >= 0 ? `منح نقاط/روبي +${delta}` : `خصم نقاط/روبي ${delta}`,
+    targetKey: `user:${userId}`,
+    targetName: db.getEffectiveName(updated)
+  });
   syncUserPresence(userId);
   await db.flushWrites();
   emitAdminSyncEvent('coins_updated', { userId });
@@ -15366,6 +15705,12 @@ app.post('/api/mod/clear-room', requireAuth, async (req, res) => {
   if (!isMgr) return res.status(403).json({ error: 'لا تملك صلاحية مسح رسائل الغرفة.' });
   db.clearRoomMessages(roomId);
   db.addAdminLog({ actorKey: entry.key, actorName: entry.name, actorRole: entry.role, action: 'مسح رسائل الغرفة', targetKey: roomId });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'room',
+    actionLabel: 'مسح رسائل الغرفة',
+    roomId
+  });
   emitRoomNoticeMessage(roomId, `🧹 تم مسح رسائل الغرفة بواسطة ${entry.name}`, {
     client_msg_id: `room_cleared:${Date.now()}`
   });
@@ -15402,6 +15747,7 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
     delete patch.roomPassword;
     delete patch.password;
   }
+  const prevRoomSnap = db.getRoomById(rid);
   const updated = db.updateRoom(rid, patch);
   if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة.' });
   const pubRoom = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
@@ -15414,6 +15760,13 @@ app.post('/api/mod/room-update', requireAuth, async (req, res) => {
     action: 'تعديل إعدادات غرفة',
     targetKey: rid,
     targetName: updated.name
+  });
+  notifyOwnerAdminAction({
+    actor: entry,
+    kind: 'room',
+    actionLabel: describeRoomPatchAuditAction(prevRoomSnap, updated, patch),
+    roomName: updated.name,
+    roomId: rid
   });
   flushWritesNonBlocking(450);
   emitAdminSyncEvent('room_updated', { roomId: rid });
