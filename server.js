@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2026122704';
-const ADMIN_PANEL_CACHE_VERSION = '2026122704';
+const APP_SCRIPT_CACHE_VERSION = '2026122802';
+const ADMIN_PANEL_CACHE_VERSION = '2026122802';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -12084,12 +12084,15 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
     }
   };
 
-  if (action === 'quiz_bot') {
+  if (action === 'quiz_save_and_move' || action === 'quiz_bot') {
     const targetRoomId = String(roomId || db.getSiteSettings().quiz_bot_room_id || 'competitions').trim();
-    if (!db.getRoomById(targetRoomId)) return { status: 404, error: 'الغرفة غير موجودة.' };
+    const targetRoomObj = db.getRoomById(targetRoomId);
+    if (!targetRoomObj) return { status: 404, error: 'الغرفة غير موجودة.' };
+    const isExplicitMove = action === 'quiz_save_and_move';
+    const effectiveEnabled = isExplicitMove ? true : Boolean(enabled);
     const patch = {};
     applyQuizTimingPatch(patch);
-    if (enabled) {
+    if (effectiveEnabled) {
       patch.quiz_bot_enabled = 1;
       patch.quiz_bot_room_id = targetRoomId;
     }
@@ -12098,7 +12101,7 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
       if (io) io.emit('settings', toLightSettingsCopy(db.getPublicSiteSettings()));
     }
 
-    if (!enabled) {
+    if (!effectiveEnabled) {
       const roomsToStop = new Set([...roomQuizBots.keys(), targetRoomId]);
       for (const rid of roomsToStop) {
         if (roomQuizBots.has(rid)) {
@@ -12121,17 +12124,41 @@ async function handleBotAdminAction(actor, body, { isOwner = false } = {}) {
         }
       };
     }
+
+    // Cancel and clear ALL prior timers, intervals, and rounds across every room before moving
+    for (const oldRid of [...roomQuizBots.keys()]) {
+      const oldBot = roomQuizBots.get(oldRid);
+      clearQuizBotTimers(oldBot);
+      stopQuizBotInRoom(oldRid, true, { skipGlobalToggle: true });
+    }
+    stopQuizBotWatchdog();
+    for (const rm of db.getAllRooms()) {
+      if (rm && rm.id !== targetRoomId && rm.quiz_bot_active) {
+        const updatedRm = db.updateRoom(rm.id, { quiz_bot_active: false, quiz_hint_sent: false });
+        if (io && updatedRm) io.to(rm.id).emit('room_updated', toLightRoomCopy(db.sanitizeRoomForPublic(updatedRm)));
+      }
+    }
+
     const reward = rewardCoins !== undefined
       ? Math.max(10, Math.min(5000, Number(rewardCoins) || 100))
       : (Number(db.getSiteSettings().quiz_reward_coins) || 100);
-    startQuizBotInRoom(targetRoomId, reward, { exclusive: true, forceRestart: true });
-    db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'تشغيل ونقل بوت المسابقات', targetKey: targetRoomId, details: 'نقل وتشغيل حصري بالغرفة' });
+    startQuizBotInRoom(targetRoomId, reward, { exclusive: true, forceRestart: true, skipSettingsWrite: true });
+    db.addAdminLog({
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: isExplicitMove ? 'حفظ ونقل بوت المسابقات' : 'تشغيل ونقل بوت المسابقات',
+      targetKey: targetRoomId,
+      details: `الغرفة: ${targetRoomObj.name}`
+    });
     await db.flushWrites();
     return {
       status: 200,
       data: {
         ok: true,
         active: true,
+        movedToRoomId: targetRoomId,
+        movedToRoomName: targetRoomObj.name,
         settings: db.getPublicSiteSettings(),
         activeQuizRooms: [...roomQuizBots.entries()].filter(([, b]) => b.active).map(([rid]) => rid)
       }

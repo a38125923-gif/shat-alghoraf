@@ -17734,7 +17734,7 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122704&t=${Date.now()}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122802&t=${Date.now()}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;
@@ -22476,10 +22476,62 @@
         if (state.activeSlideDrawer === 'pm') positionPmPopupViewport();
       });
     }, { passive: true });
+    let _kbVvRaf = 0;
+    const syncChatAppViewportHeight = () => {
+      const appEl = $('appView');
+      if (!appEl || appEl.classList.contains('hidden')) return;
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const winH = window.innerHeight || document.documentElement.clientHeight || 0;
+      const vvH = Math.round(vv.height || 0);
+      if (vvH > 120 && winH - vvH >= 60) {
+        appEl.style.setProperty('--vv-app-h', `${vvH}px`);
+        appEl.classList.add('kb-vv-active');
+        if (appEl.scrollTop !== 0) appEl.scrollTop = 0;
+      } else {
+        appEl.classList.remove('kb-vv-active');
+        appEl.style.removeProperty('--vv-app-h');
+      }
+    };
+    const scheduleSyncChatViewport = () => {
+      if (_kbVvRaf) return;
+      _kbVvRaf = requestAnimationFrame(() => {
+        _kbVvRaf = 0;
+        syncChatAppViewportHeight();
+        if (state.activeSlideDrawer === 'pm') positionPmPopupViewport();
+      });
+    };
+    const scrollChatFeedBottomSmooth = () => {
+      const feed = $('chatFeed');
+      if (!feed) return;
+      try {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+      } catch {
+        feed.scrollTop = feed.scrollHeight;
+      }
+    };
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', positionPmPopupViewport, { passive: true });
-      window.visualViewport.addEventListener('scroll', positionPmPopupViewport, { passive: true });
+      window.visualViewport.addEventListener('resize', scheduleSyncChatViewport, { passive: true });
+      window.visualViewport.addEventListener('scroll', scheduleSyncChatViewport, { passive: true });
     }
+    document.addEventListener('focusin', (e) => {
+      if (e.target && e.target.id === 'messageInput') {
+        scheduleSyncChatViewport();
+        setTimeout(() => {
+          syncChatAppViewportHeight();
+          scrollChatFeedBottomSmooth();
+        }, 120);
+        setTimeout(() => {
+          syncChatAppViewportHeight();
+          scrollChatFeedBottomSmooth();
+        }, 320);
+      }
+    }, { passive: true });
+    document.addEventListener('focusout', (e) => {
+      if (e.target && e.target.id === 'messageInput') {
+        setTimeout(syncChatAppViewportHeight, 140);
+      }
+    }, { passive: true });
 
     // Dismiss popovers on outside click
     document.addEventListener('click', (e) => {

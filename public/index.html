@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#0F172A" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -671,6 +671,19 @@
         background: rgba(59, 130, 246, 0.1) !important;
       }
     </style>
+    <style id="mobileKeyboardViewportCss">
+      /* Active chat room only — keeps login/auth page and SEO intro completely unconstrained */
+      #appView:not(.hidden) {
+        height: 100dvh;
+        max-height: 100dvh;
+        min-height: 0;
+        overflow: hidden;
+      }
+      #appView.kb-vv-active:not(.hidden) {
+        height: var(--vv-app-h, 100dvh);
+        max-height: var(--vv-app-h, 100dvh);
+      }
+    </style>
     <style id="plusToolsBarCss">
       /* Compact expanded message composer: only Send + wide Input (with Emoji) + single (+) visible inline */
       #appView .cody-input-bar {
@@ -1150,7 +1163,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=2026122704" defer></script>
+    <script src="/app.js?v=2026122802" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

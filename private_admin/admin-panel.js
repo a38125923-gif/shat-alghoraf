@@ -503,7 +503,7 @@
     }
   }
 
-  const ADMIN_PANEL_UI_REV = '2026122702';
+  const ADMIN_PANEL_UI_REV = '2026122802';
 
   const ADMIN_ACCORDION_GROUPS = [
     {
@@ -3478,6 +3478,14 @@
             <select id="ownerQuizRoomSel" style="flex:1">${roomOpts}</select>
             <button
               type="button"
+              id="ownerQuizSaveMoveBtn"
+              class="btn-primary btn-xs"
+              style="min-height:40px;padding:6px 12px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#111827;font-weight:900;border:1px solid #fbbf24;"
+            >
+              💾 حفظ ونقل البوت
+            </button>
+            <button
+              type="button"
               id="ownerQuizToggleBtn"
               data-active="${isBotActiveNow ? '1' : '0'}"
               class="${isBotActiveNow ? 'btn-danger' : 'btn-primary'} btn-xs"
@@ -3854,6 +3862,48 @@
         } finally {
           quizSaveInFlight = false;
           if (btn && document.body.contains(btn)) btn.disabled = false;
+        }
+      });
+
+      $('ownerQuizSaveMoveBtn')?.addEventListener('click', async () => {
+        if (quizSaveInFlight) return;
+        quizSaveInFlight = true;
+        const btn = $('ownerQuizSaveMoveBtn');
+        const prevHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري النقل...';
+        }
+        try {
+          const cfg = collectQuizSettingsFromForm();
+          const chosenRoomObj = roomsList.find((r) => r.id === cfg.roomId);
+          const chosenRoomName = chosenRoomObj?.name || cfg.roomId;
+          state.selectedQuizRoomId = cfg.roomId;
+          const res = await runBotCmdAction({
+            action: 'quiz_save_and_move',
+            roomId: cfg.roomId,
+            enabled: true,
+            intervalValue: cfg.intervalValue,
+            intervalUnit: cfg.intervalUnit,
+            intervalSec: cfg.intervalSec,
+            hintValue: cfg.hintValue,
+            hintUnit: cfg.hintUnit,
+            hintSec: cfg.hintSec,
+            rewardCoins: cfg.rewardCoins,
+            msgStyle: cfg.msgStyle,
+            cardSize: cfg.cardSize
+          }, `تم حفظ الإعدادات ونقل بوت المسابقات إلى غرفة «${chosenRoomName}» بنجاح!`, targetRefreshTab, targetRefreshSub);
+          if (res && Array.isArray(res.activeQuizRooms)) {
+            syncQuizToggleUiFromState(res.activeQuizRooms);
+          } else {
+            syncQuizToggleUiFromState([cfg.roomId]);
+          }
+        } finally {
+          quizSaveInFlight = false;
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = prevHtml || '💾 حفظ ونقل البوت';
+          }
         }
       });
 
