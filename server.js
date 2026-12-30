@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2026123003';
-const ADMIN_PANEL_CACHE_VERSION = '2026123003';
+const APP_SCRIPT_CACHE_VERSION = '20261231';
+const ADMIN_PANEL_CACHE_VERSION = '20261231';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -2351,15 +2351,40 @@ function containsBannedWord(text) {
   return res.matchedWord || null;
 }
 
-function maskBannedWords(text) {
+let _cachedBannedWordsSig = '';
+let _cachedBannedWordsCompiled = [];
+
+function getCompiledBannedWordsList() {
   const rawWords = db.getSiteSettings().banned_words || [];
   const words = Array.isArray(rawWords)
     ? rawWords
     : typeof rawWords === 'string'
       ? rawWords.split(/[\r\n,،]+/)
       : [];
+  if (!words.length) {
+    _cachedBannedWordsSig = '';
+    _cachedBannedWordsCompiled = [];
+    return _cachedBannedWordsCompiled;
+  }
+  const sig = `${words.length}:${words.join('\u0001')}`;
+  if (sig === _cachedBannedWordsSig) return _cachedBannedWordsCompiled;
+  const compiled = [];
+  for (const w of words) {
+    const rawW = String(w || '').trim();
+    if (!rawW) continue;
+    const normW = normalizeAntiBypassText(rawW);
+    if (!normW) continue;
+    compiled.push({ rawW, normW });
+  }
+  _cachedBannedWordsSig = sig;
+  _cachedBannedWordsCompiled = compiled;
+  return compiled;
+}
+
+function maskBannedWords(text) {
+  const compiledWords = getCompiledBannedWordsList();
   const raw = String(text || '');
-  if (!words.length || !raw) {
+  if (!compiledWords.length || !raw) {
     return { maskedText: raw, matchedWord: null, ruleWord: null };
   }
 
@@ -2373,12 +2398,7 @@ function maskBannedWords(text) {
   let firstWrittenMatch = null;
   let firstRuleWord = null;
 
-  for (const w of words) {
-    const rawW = String(w || '').trim();
-    if (!rawW) continue;
-    const normW = normalizeAntiBypassText(rawW);
-    if (!normW) continue;
-
+  for (const { rawW, normW } of compiledWords) {
     let searchPos = 0;
     while (searchPos <= normalized.length - normW.length) {
       const idx = normalized.indexOf(normW, searchPos);
@@ -2774,11 +2794,18 @@ function toLightMessageCopy(msg) {
   }
   const senderKeyForLvl = String(msg.sender_key || msg.from_key || '').trim();
   if (senderKeyForLvl && !senderKeyForLvl.startsWith('system:')) {
-    const resolvedChatLvl = typeof getUserChatLevelValue === 'function' ? getUserChatLevelValue(senderKeyForLvl) : 1;
+    const existingMsgLvl = Number((out || msg).level ?? (out || msg).chatLevel ?? (out || msg).chat_level);
+    if (Number.isFinite(existingMsgLvl) && existingMsgLvl >= 1 && (out || msg).level === existingMsgLvl && (out || msg).chat_level === existingMsgLvl && (out || msg).chatLevel === existingMsgLvl) {
+      return out || msg;
+    }
+    const resolvedChatLvl = Number.isFinite(existingMsgLvl) && existingMsgLvl >= 1
+      ? Math.floor(existingMsgLvl)
+      : (typeof getUserChatLevelValue === 'function' ? getUserChatLevelValue(senderKeyForLvl) : 1);
     if (resolvedChatLvl !== null) {
       const targetLvl = Math.max(1, Number(resolvedChatLvl) || 1);
-      if ((out || msg).chat_level !== targetLvl || (out || msg).chatLevel !== targetLvl) {
+      if ((out || msg).level !== targetLvl || (out || msg).chat_level !== targetLvl || (out || msg).chatLevel !== targetLvl) {
         if (!out) out = { ...msg };
+        out.level = targetLvl;
         out.chat_level = targetLvl;
         out.chatLevel = targetLvl;
       }
@@ -4686,16 +4713,28 @@ async function persistUserChatLevelToFirestore(uid, level, clicks) {
   if (!uidStr || !/^\d+$/.test(uidStr)) return false;
   const safeLevel = Math.max(1, Math.floor(Number(level) || 1));
   const safeClicks = Math.max(0, Math.floor(Number(clicks) || 0));
+  if (typeof db.updateUserChatLevel === 'function') {
+    const updRes = db.updateUserChatLevel(Number(uidStr), safeLevel, safeClicks);
+    try {
+      await Promise.resolve(updRes?.writePromise);
+      return true;
+    } catch (err) {
+      console.warn('[ChatLevel Persist db.updateUserChatLevel]', err?.message || err);
+    }
+  }
   const row = db.findUserById(Number(uidStr));
   if (row) {
     row.chat_level = safeLevel;
     row.level_clicks = safeClicks;
+    row.levelClicks = safeClicks;
   }
   const health = typeof db.getFirestoreHealth === 'function' ? db.getFirestoreHealth() : { mode: 'client' };
   if (health?.quotaExhausted) return false;
   const payload = {
     chat_level: safeLevel,
     level_clicks: safeClicks,
+    level: safeLevel,
+    levelClicks: safeClicks,
     chat_level_updated_at: Date.now()
   };
   try {
@@ -4776,14 +4815,28 @@ function processUserChatLevelOnMessage(entry, roomId) {
     if (row) {
       row.chat_level = st.level;
       row.level_clicks = st.clicks;
+      row.levelClicks = st.clicks;
     }
-    // Persist ONLY upon full level-up (not on every individual click)
+    // Persist immediately in background upon full level-up (merge: true in Firebase, non-blocking)
     persistUserChatLevelToFirestore(entry.userId, st.level, st.clicks).then((ok) => {
       if (ok) {
         st.dirtyLevel = false;
         st.dirtyClicks = false;
       }
     }).catch(() => {});
+    const levelEvtPayload = {
+      kind: 'user_level_updated',
+      at: Date.now(),
+      userKey: entry.key,
+      userId: Number(entry.userId),
+      chatLevel: st.level,
+      levelClicks: st.clicks
+    };
+    // Notify ONLY the user themselves (no full users list or Top broadcast!)
+    if (entry.role !== 'site_owner') {
+      emitToUserKey(entry.key, 'admin_sync', levelEvtPayload);
+    }
+    // Sync owner admin panel silently
     emitAdminSyncEvent('user_level_updated', {
       userKey: entry.key,
       userId: Number(entry.userId),
@@ -8507,6 +8560,18 @@ app.post('/api/admin/levels/set-user', requireOwner, async (req, res) => {
   if (live) live.chatLevel = nextLevel;
 
   await persistUserChatLevelToFirestore(targetUser.id, nextLevel, 0);
+  const manualLevelEvt = {
+    kind: 'user_level_updated',
+    at: Date.now(),
+    userKey: targetKey,
+    userId: Number(targetUser.id),
+    chatLevel: nextLevel,
+    levelClicks: 0,
+    manual: true
+  };
+  if (targetUser.role !== 'site_owner') {
+    emitToUserKey(targetKey, 'admin_sync', manualLevelEvt);
+  }
   emitAdminSyncEvent('user_level_updated', {
     userKey: targetKey,
     userId: Number(targetUser.id),
@@ -14451,7 +14516,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
         targetKey: entry.key,
         targetName: entry.name
       });
-      await db.flushWrites();
+      flushWritesNonBlocking(450);
       return {
         status: 429,
         error: `تم كتمك مؤقتاً لمدة: ${formatMuteDurationArabic(fastMuteMins)}`,
@@ -14511,7 +14576,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
         targetKey: entry.key,
         targetName: entry.name
       });
-      await db.flushWrites();
+      flushWritesNonBlocking(450);
       return {
         status: 403,
         error: `إرسال الروابط غير مسموح لرتبتك الحالية. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.`,
@@ -14573,7 +14638,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
         targetKey: entry.key,
         targetName: entry.name
       });
-      await db.flushWrites();
+      flushWritesNonBlocking(450);
       return {
         status: 403,
         error: `تم كتمك تلقائياً لمدة ${formatMuteDurationArabic(banWordMuteMins)} لاستخدام كلمة محظورة.`,
@@ -14643,7 +14708,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
           targetKey: entry.key,
           targetName: entry.name
         });
-        await db.flushWrites();
+        flushWritesNonBlocking(450);
         return { status: 429, error: `تم كتمك مؤقتاً لمدة: ${formatMuteDurationArabic(muteMins)}` };
       }
     }
@@ -14758,14 +14823,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
 
   let matchedBannedWord = null;
   let matchedBannedRuleWord = null;
-  if (msgType === 'text' && !isSenderOwner) {
-    const maskedRes = maskBannedWords(content);
-    if (maskedRes.matchedWord) {
-      matchedBannedWord = maskedRes.matchedWord;
-      matchedBannedRuleWord = maskedRes.ruleWord || maskedRes.matchedWord;
-      content = maskedRes.maskedText.trim() || '***';
-    }
-  }
+  // Note: maskBannedWords already executed once above (before publishing/leveling) and returned early on match.
   if ((msgType === 'image' || msgType === 'audio') && !mediaUrl) {
     return { status: 400, error: 'الملف غير موجود.' };
   }
@@ -14797,11 +14855,17 @@ async function processIncomingChatMessage(entry, payload = {}) {
   const useCustomStyle = Boolean(allowMsgStyle && entry.hasCustomMsgStyle);
   const useCustomSize = Boolean(allowMsgStyle && entry.hasCustomMsgSize);
 
+  const senderChatLevel = entry.isGuest
+    ? 1
+    : (entry.userId ? Math.max(1, Number(getUserChatLevelValue(entry.key)) || 1) : 1);
+
   const msg = db.addMessage({
     roomId: targetRoomId,
     senderKey: entry.key,
     senderName: entry.name,
     senderRole: entry.role,
+    level: senderChatLevel,
+    chatLevel: senderChatLevel,
     nameColor: allowNameStyle ? (entry.nameBgColor ? entry.nameColor : ensureDarkReadableColor(entry.nameColor, '#0f172a')) : '#0f172a',
     textColor: useCustomColor ? ensureDarkReadableColor(entry.textColor, '#0f172a') : defTextColor,
     msgCustomColor: useCustomColor,
@@ -14937,8 +15001,15 @@ async function processIncomingChatMessage(entry, payload = {}) {
           category: 'system'
         });
         emitNotificationToUser(null, entry.key, promoNotif);
+        syncUserPresence(entry.userId);
+      } else {
+        // Ultra-light self-only patch (never broadcasts full online list or Top list per message!)
+        emitToUserKey(entry.key, 'session_patch', {
+          key: entry.key,
+          activityPoints: entry.activityPoints,
+          coins: entry.coins
+        });
       }
-      syncUserPresence(entry.userId);
     }
   }
 
@@ -16844,6 +16915,16 @@ function runDbInitAttempt() {
       const bootIconVer = Number(db.getSiteSettings()?.iconUpdatedAt) || 0;
       if (bootIconVer > 0 && bootIconVer !== cachedIconVersion) {
         rebuildCachedIconVersionOutputs(bootIconVer);
+      }
+
+      // Sync RAM chat levels with freshly hydrated Firestore records so no user stays at pre-hydration level 1
+      for (const [uidStr, st] of userLevelStateRamMap.entries()) {
+        if (!st || st.dirtyLevel || st.dirtyClicks) continue;
+        const freshRow = /^\d+$/.test(uidStr) ? db.findUserById(Number(uidStr)) : null;
+        if (freshRow) {
+          st.level = Math.max(1, Math.floor(Number(freshRow.chat_level) || 1));
+          st.clicks = Math.max(0, Math.floor(Number(freshRow.level_clicks) || 0));
+        }
       }
 
       // Restore Quiz Bot state seamlessly from persisted Firebase settings after server boot/restart

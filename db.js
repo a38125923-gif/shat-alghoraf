@@ -2123,6 +2123,18 @@ async function migrateLegacyBundleDocsToCollections(legacyChunkDocs, legacyBundl
         const curUpd = Math.max(toMs(cur.updated_at), Number(cur.last_seen_ms) || 0, toMs(cur.last_seen_at));
         if (bunUpd > curUpd) {
           const mergedUser = { ...cur, ...u };
+          const curLvl = Math.max(1, Math.floor(Number(cur.chat_level) || 1));
+          const bunLvl = Math.max(1, Math.floor(Number(u.chat_level) || 1));
+          const mergedChatLvl = Math.max(curLvl, bunLvl);
+          const mergedClicks = bunLvl > curLvl
+            ? Math.max(0, Math.floor(Number(u.level_clicks) || 0))
+            : curLvl > bunLvl
+              ? Math.max(0, Math.floor(Number(cur.level_clicks) || 0))
+              : Math.max(Math.floor(Number(u.level_clicks) || 0), Math.floor(Number(cur.level_clicks) || 0));
+          mergedUser.chat_level = mergedChatLvl;
+          mergedUser.level_clicks = mergedClicks;
+          mergedUser.levelClicks = mergedClicks;
+          mergedUser.chat_level_updated_at = Math.max(Number(cur.chat_level_updated_at) || 0, Number(u.chat_level_updated_at) || 0);
           if (isSupremeOwnerEmail(mergedUser.email)) enforceSupremeOwnerUser(mergedUser);
           store.usersById.set(u.id, mergedUser);
           writeQueues.users.set(String(u.id), { docId: String(u.id), data: mergedUser, merge: true });
@@ -2135,6 +2147,18 @@ async function migrateLegacyBundleDocsToCollections(legacyChunkDocs, legacyBundl
           }
           if ((Number(u.activity_points) || 0) > (Number(cur.activity_points) || 0)) {
             nextUser.activity_points = Number(u.activity_points) || 0;
+            patched = true;
+          }
+          const curLvl = Math.max(1, Math.floor(Number(cur.chat_level) || 1));
+          const bunLvl = Math.max(1, Math.floor(Number(u.chat_level) || 1));
+          if (bunLvl > curLvl) {
+            nextUser.chat_level = bunLvl;
+            nextUser.level_clicks = Math.max(0, Math.floor(Number(u.level_clicks) || 0));
+            nextUser.levelClicks = nextUser.level_clicks;
+            patched = true;
+          } else if (bunLvl === curLvl && (Number(u.level_clicks) || 0) > (Number(cur.level_clicks) || 0)) {
+            nextUser.level_clicks = Math.max(0, Math.floor(Number(u.level_clicks) || 0));
+            nextUser.levelClicks = nextUser.level_clicks;
             patched = true;
           }
           if (!String(cur.avatar_url || '').trim() && String(u.avatar_url || '').trim()) {
@@ -2804,6 +2828,10 @@ function normalizeUserDoc(docId, data) {
     invites_count: Number(data.invites_count) || 0,
     activity_points: Number(data.activity_points) || 0,
     quiz_points: Number(data.quiz_points) || 0,
+    chat_level: Math.max(1, Math.floor(Number(data.chat_level ?? data.chatLevel ?? data.level) || 1)),
+    level_clicks: Math.max(0, Math.floor(Number(data.level_clicks ?? data.levelClicks) || 0)),
+    levelClicks: Math.max(0, Math.floor(Number(data.level_clicks ?? data.levelClicks) || 0)),
+    chat_level_updated_at: Math.max(0, Number(data.chat_level_updated_at) || 0),
     gifts_received: Number(data.gifts_received) || 0,
     gifts_sent: Number(data.gifts_sent) || 0,
     last_ip: String(data.last_ip || ''),
@@ -3188,7 +3216,20 @@ function attachRealtimeListeners() {
           store.usersById.delete(uid);
         } else {
           const u = normalizeUserDoc(ch.id, ch.data);
+          const prev = store.usersById.get(u.id);
+          if (prev) {
+            const hasIncomingLevel = ch.data?.chat_level !== undefined || ch.data?.chatLevel !== undefined || ch.data?.level !== undefined;
+            const incomingLvlTs = Math.max(0, Number(ch.data?.chat_level_updated_at) || 0);
+            const prevLvlTs = Math.max(0, Number(prev.chat_level_updated_at) || 0);
+            if (!hasIncomingLevel || (prevLvlTs > incomingLvlTs && prevLvlTs > 0)) {
+              u.chat_level = Math.max(1, Math.floor(Number(prev.chat_level) || 1));
+              u.level_clicks = Math.max(0, Math.floor(Number(prev.level_clicks) || 0));
+              u.levelClicks = u.level_clicks;
+              u.chat_level_updated_at = prevLvlTs;
+            }
+          }
           store.usersById.set(u.id, u);
+          if (ch.id) userFirestoreDocIdById.set(u.id, String(ch.id).trim());
           if (isSupremeOwnerEmail(u.email)) {
             enforceSupremeOwnerUser(u);
           }
@@ -4651,7 +4692,7 @@ function deleteRank(key) {
     if (u.role === key) {
       u.role = 'member';
       affectedUserIds.push(u.id);
-      enqueueSet('users', String(u.id), u);
+      enqueueSet('users', String(u.id), { role: 'member' }, true);
     }
   }
   for (const m of store.messagesById.values()) {
@@ -5674,6 +5715,10 @@ function registerUser({ username, email, passwordHash, ipAddress, deviceId, fing
     is_ghosted: 0,
     activity_points: 0,
     quiz_points: 0,
+    chat_level: 1,
+    level_clicks: 0,
+    levelClicks: 0,
+    chat_level_updated_at: 0,
     gifts_received: 0,
     gifts_sent: 0,
     last_ip: ipAddress || '',
@@ -6760,6 +6805,31 @@ function incrementQuizPoints(userId, delta = 10) {
   return { ...u };
 }
 
+function updateUserChatLevel(userId, level, clicks = 0) {
+  const numId = Number(userId);
+  if (!Number.isFinite(numId) || numId <= 0) return { ok: false, user: null, writePromise: Promise.resolve() };
+  const safeLevel = Math.max(1, Math.floor(Number(level) || 1));
+  const safeClicks = Math.max(0, Math.floor(Number(clicks) || 0));
+  const updatedAt = Date.now();
+  const patch = {
+    chat_level: safeLevel,
+    level_clicks: safeClicks,
+    level: safeLevel,
+    levelClicks: safeClicks,
+    chat_level_updated_at: updatedAt
+  };
+  const u = store.usersById.get(numId);
+  if (u) {
+    u.chat_level = safeLevel;
+    u.level_clicks = safeClicks;
+    u.levelClicks = safeClicks;
+    u.chat_level_updated_at = updatedAt;
+  }
+  const docId = userFirestoreDocIdById.get(numId) || String(numId);
+  const writePromise = enqueueSet('users', docId, patch, true);
+  return { ok: true, user: u ? { ...u } : null, writePromise };
+}
+
 function updateUserCustomization(
   userId,
   {
@@ -6890,11 +6960,15 @@ function updateUserCustomization(
     custom_fields: nextCustomFields,
     allow_calls: allowCalls !== undefined ? (allowCalls ? 1 : 0) : current.allow_calls === 0 ? 0 : 1,
     allow_pm: allowPm !== undefined ? (allowPm ? 1 : 0) : current.allow_pm === 0 ? 0 : 1,
+    chat_level: Math.max(1, Math.floor(Number(current.chat_level ?? current.chatLevel) || 1)),
+    level_clicks: Math.max(0, Math.floor(Number(current.level_clicks ?? current.levelClicks) || 0)),
+    levelClicks: Math.max(0, Math.floor(Number(current.level_clicks ?? current.levelClicks) || 0)),
+    chat_level_updated_at: Math.max(0, Number(current.chat_level_updated_at) || 0),
     updated_at: nowIso()
   };
 
   store.usersById.set(updated.id, updated);
-  enqueueSet('users', String(updated.id), updated);
+  enqueueSet('users', userFirestoreDocIdById.get(updated.id) || String(updated.id), updated, true);
   return { ...updated };
 }
 
@@ -6959,6 +7033,10 @@ function adminCreateUser({ username, displayName, email, passwordHash, role }) {
     is_ghosted: 0,
     activity_points: 0,
     quiz_points: 0,
+    chat_level: 1,
+    level_clicks: 0,
+    levelClicks: 0,
+    chat_level_updated_at: 0,
     gifts_received: 0,
     gifts_sent: 0,
     last_ip: '',
@@ -7031,11 +7109,15 @@ function adminUpdateUserAccount(userId, { displayName, username, email, password
     avatar_url: nextAvatar,
     cover_url: nextCover,
     coins: nextCoins,
-    role: nextRole
+    role: nextRole,
+    chat_level: Math.max(1, Math.floor(Number(current.chat_level ?? current.chatLevel) || 1)),
+    level_clicks: Math.max(0, Math.floor(Number(current.level_clicks ?? current.levelClicks) || 0)),
+    levelClicks: Math.max(0, Math.floor(Number(current.level_clicks ?? current.levelClicks) || 0)),
+    chat_level_updated_at: Math.max(0, Number(current.chat_level_updated_at) || 0)
   };
 
   store.usersById.set(updated.id, updated);
-  enqueueSet('users', String(updated.id), updated);
+  enqueueSet('users', userFirestoreDocIdById.get(updated.id) || String(updated.id), updated, true);
 
   const senderKey = `user:${updated.id}`;
   for (const m of store.messagesById.values()) {
@@ -8012,6 +8094,8 @@ function addMessage({
   mentionedUserId,
   mentionedUserName,
   clientMsgId,
+  level,
+  chatLevel,
   createdAt,
   createdAtMs
 }) {
@@ -8091,6 +8175,13 @@ function addMessage({
     mentioned_user_id: cleanMentionId,
     mentioned_user_name: cleanMentionName,
     client_msg_id: String(clientMsgId || ''),
+    ...((Number(chatLevel ?? level) >= 1 && !String(senderKey || '').startsWith('system:'))
+      ? {
+          level: Math.max(1, Math.floor(Number(chatLevel ?? level) || 1)),
+          chat_level: Math.max(1, Math.floor(Number(chatLevel ?? level) || 1)),
+          chatLevel: Math.max(1, Math.floor(Number(chatLevel ?? level) || 1))
+        }
+      : {}),
     created_at: iso,
     created_at_ms: tsMs
   };
@@ -10151,6 +10242,7 @@ module.exports = {
   deleteUserAccountPermanently,
   incrementActivityPoints,
   incrementQuizPoints,
+  updateUserChatLevel,
   updateUserCustomization,
   adminCreateUser,
   adminUpdateUserAccount,

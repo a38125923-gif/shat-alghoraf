@@ -5319,20 +5319,11 @@
     if (key.startsWith('guest:') || obj.isGuest || obj.sender_role === 'guest' || obj.role === 'guest') {
       return 1;
     }
-    const direct = Number(obj.chatLevel ?? obj.chat_level);
+    const direct = Number(obj.chatLevel ?? obj.chat_level ?? obj.level);
     if (Number.isFinite(direct) && direct >= 1) return Math.floor(direct);
     if (state.user && state.user.key === key) {
       const selfLv = Number(state.user.chatLevel ?? state.user.chat_level);
       if (Number.isFinite(selfLv) && selfLv >= 1) return Math.floor(selfLv);
-    }
-    const pools = [state.roomUsers, state.onlineUsers, state.persistentMembers];
-    for (const arr of pools) {
-      if (!Array.isArray(arr)) continue;
-      const hit = arr.find((u) => u && u.key === key);
-      if (hit) {
-        const hitLv = Number(hit.chatLevel ?? hit.chat_level);
-        if (Number.isFinite(hitLv) && hitLv >= 1) return Math.floor(hitLv);
-      }
     }
     return 1;
   }
@@ -5346,6 +5337,7 @@
     }
     for (const m of state.messages || []) {
       if (m && m.sender_key === k) {
+        m.level = lv;
         m.chatLevel = lv;
         m.chat_level = lv;
       }
