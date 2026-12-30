@@ -2054,6 +2054,8 @@ const pendingGrace = new Map(); // key -> { timeout, lastRoomId }
 const recentRoomPresence = new Map(); // key -> { roomId, at }
 const roomActivitySpam = new Map(); // key -> { count, resetAt }
 const floodTimestampsByKey = new Map(); // key -> [timestamps]
+const lastAcceptedMsgTimeByKey = new Map(); // key -> last accepted message timestamp ms
+const FAST_MSG_COOLDOWN_MS = 3000;
 const lastMessageRewardByUser = new Map(); // userId/key -> { text, at }
 const guestShadowMutedKeys = new Set();
 const guestFrozenKeys = new Set();
@@ -14121,6 +14123,9 @@ function startPresenceSweeper() {
       for (const [k, v] of lastMessageRewardByUser.entries()) {
         if (!v || now - Number(v.at || 0) > 600000) lastMessageRewardByUser.delete(k);
       }
+      for (const [k, ts] of lastAcceptedMsgTimeByKey.entries()) {
+        if (!ts || now - Number(ts) > 600000) lastAcceptedMsgTimeByKey.delete(k);
+      }
       for (const [k, v] of recentRoomPresence.entries()) {
         if (!v || now - Number(v.at || 0) > 600000) recentRoomPresence.delete(k);
       }
@@ -14396,13 +14401,194 @@ async function processIncomingChatMessage(entry, payload = {}) {
     };
   }
 
+  const isSenderOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
+  const isSystemOrBot = String(entry.key || '').startsWith('system:');
+  const isExemptFromAutoMod = isSenderOwner || isSystemOrBot;
+
+  const msgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(payload.msgType) ? payload.msgType : 'text';
+  let content = db.sanitizePlainText(String(payload.content || ''), msgType === 'text' ? (isSenderOwner ? 50000 : 10005) : 1000);
+
+  // 1) Strict 3-second consecutive message speed check in RAM (exempts only primary owner & bots/system).
+  // Runs before publishing or leveling, regardless of message text, and updates timestamp ONLY for accepted messages.
+  if (!isExemptFromAutoMod) {
+    const nowFast = Date.now();
+    const prevAcceptedAt = Number(lastAcceptedMsgTimeByKey.get(entry.key) || 0);
+    if (prevAcceptedAt > 0 && nowFast - prevAcceptedAt < FAST_MSG_COOLDOWN_MS) {
+      floodTimestampsByKey.set(entry.key, []);
+      roomActivitySpam.delete(entry.key);
+      const fastMuteMins = Math.max(1, Number(siteSettings.antiflood_mute_mins) || 5);
+      const fastReason = 'إرسال رسائل متتالية بسرعة كبيرة (أقل من 3 ثوانٍ)';
+      db.setMute(entry.key, targetRoomId, fastMuteMins * 60 * 1000, 'نظام الحماية التلقائي', fastReason, {
+        targetName: entry.name,
+        mutedByKey: 'system:antiflood'
+      });
+      activeMutedKeysTracker.add(entry.key);
+      releaseUserMicsInRoom(entry.key, targetRoomId);
+      emitMuteStateToUser(entry.key, targetRoomId);
+      notifyUserMutedNotification(entry.key, fastMuteMins);
+      db.addViolationLog({
+        offenderKey: entry.key,
+        offenderName: entry.name,
+        offenderRole: entry.role,
+        penaltyType: 'antiflood_mute',
+        reason: fastReason,
+        violatingDetail: `فارق زمني ${nowFast - prevAcceptedAt}ms (< ${FAST_MSG_COOLDOWN_MS}ms)`,
+        roomId: targetRoomId
+      });
+      db.addAdminLog({
+        actorKey: 'system:antiflood',
+        actorName: '🛡️ نظام الحماية Anti-Flood',
+        actorRole: 'site_owner',
+        action: 'كتم تلقائي (سرعة الإرسال)',
+        targetKey: entry.key,
+        targetName: entry.name,
+        details: `كتم ${fastMuteMins} دقيقة لإرسال رسالتين بفارق أقل من 3 ثوانٍ (${nowFast - prevAcceptedAt}ms)`
+      });
+      notifyOwnerAdminAction({
+        actor: { key: 'system:antiflood', name: 'نظام الحماية التلقائي', role: 'system', email: '' },
+        kind: 'penalty',
+        actionLabel: `كتم تلقائي (سرعة الإرسال أقل من 3 ثوانٍ — ${formatMuteDurationArabic(fastMuteMins)})`,
+        targetKey: entry.key,
+        targetName: entry.name
+      });
+      await db.flushWrites();
+      return {
+        status: 429,
+        error: `تم كتمك مؤقتاً لمدة: ${formatMuteDurationArabic(fastMuteMins)}`,
+        extra: { autoMuted: true, muteMins: fastMuteMins }
+      };
+    }
+  }
+
+  // 2) Early invocation of existing link & banned-word checks (before publishing or leveling).
+  if (msgType === 'text' && !isExemptFromAutoMod && content) {
+    if (!canDo(entry.role, 'send_links') && containsUrl(content)) {
+      const matchedLink = extractFirstUrl(content);
+      const linkMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 10);
+      const muteReason = 'محاولة إرسال رابط غير مسموح في الغرفة';
+      db.setMute(entry.key, targetRoomId, linkMuteMins * 60 * 1000, 'نظام الحماية التلقائي', muteReason, {
+        targetName: entry.name,
+        mutedByKey: 'system:linkfilter',
+        violatingWord: matchedLink
+      });
+      activeMutedKeysTracker.add(entry.key);
+      releaseUserMicsInRoom(entry.key, targetRoomId);
+      emitMuteStateToUser(entry.key, targetRoomId);
+      notifyUserMutedNotification(entry.key, linkMuteMins);
+      db.addViolationLog({
+        offenderKey: entry.key,
+        offenderName: entry.name,
+        offenderRole: entry.role,
+        penaltyType: 'blocked_link',
+        reason: muteReason,
+        violatingDetail: matchedLink,
+        roomId: targetRoomId
+      });
+      db.addAdminLog({
+        actorKey: 'system:linkfilter',
+        actorName: '🔗 فلتر الروابط المحظورة',
+        actorRole: 'site_owner',
+        action: 'منع رابط + كتم تلقائي',
+        targetKey: entry.key,
+        targetName: entry.name,
+        details: `كتم ${linkMuteMins} دقيقة • الرابط: "${matchedLink}" • الغرفة: ${targetRoomId}`
+      });
+      notifyOwnersModerationEvent({
+        actorName: '🔗 فلتر الروابط المحظورة',
+        actorKey: 'system:linkfilter',
+        targetName: entry.name,
+        targetKey: entry.key,
+        actionType: 'blocked_link_mute',
+        reason: muteReason,
+        durationMins: linkMuteMins,
+        roomId: targetRoomId,
+        violatingWord: matchedLink
+      });
+      notifyOwnerAdminAction({
+        actor: { key: 'system:linkfilter', name: 'فلتر الروابط التلقائي', role: 'system', email: '' },
+        kind: 'penalty',
+        actionLabel: `كتم تلقائي (رابط محظور — ${formatMuteDurationArabic(linkMuteMins)})`,
+        targetKey: entry.key,
+        targetName: entry.name
+      });
+      await db.flushWrites();
+      return {
+        status: 403,
+        error: `إرسال الروابط غير مسموح لرتبتك الحالية. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.`,
+        extra: { autoMuted: true, muteMins: linkMuteMins }
+      };
+    }
+
+    const maskedResEarly = maskBannedWords(content);
+    if (maskedResEarly.matchedWord) {
+      const matchedBw = maskedResEarly.matchedWord;
+      const matchedRuleBw = maskedResEarly.ruleWord || matchedBw;
+      const banWordMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 60);
+      const safeGenericReason = 'مخالفة قواعد الدردشة التلقائية';
+      db.setMute(entry.key, targetRoomId, banWordMuteMins * 60 * 1000, 'نظام الحماية التلقائي', safeGenericReason, {
+        targetName: entry.name,
+        mutedByKey: 'system:wordfilter',
+        violatingWord: matchedBw
+      });
+      activeMutedKeysTracker.add(entry.key);
+      releaseUserMicsInRoom(entry.key, targetRoomId);
+      emitMuteStateToUser(entry.key, targetRoomId);
+      notifyUserMutedNotification(entry.key, banWordMuteMins);
+      db.addViolationLog({
+        offenderKey: entry.key,
+        offenderName: entry.name,
+        offenderRole: entry.role,
+        penaltyType: 'banned_word_mute',
+        reason: 'استخدام كلمة محظورة في الغرفة',
+        violatingDetail: matchedBw,
+        roomId: targetRoomId
+      });
+      const ruleHint = matchedRuleBw && matchedRuleBw !== matchedBw
+        ? ` (المطابقة: "${matchedRuleBw}")`
+        : '';
+      db.addAdminLog({
+        actorKey: 'system:wordfilter',
+        actorName: '🛡️ فلتر الكلمات المحظورة',
+        actorRole: 'site_owner',
+        action: 'تشفير كلمة محظورة + كتم تلقائي',
+        targetKey: entry.key,
+        targetName: entry.name,
+        details: `كتم ${banWordMuteMins} دقيقة • الكلمة: "${matchedBw}"${ruleHint} • الغرفة: ${targetRoomId}`
+      });
+      notifyOwnersModerationEvent({
+        actorName: '🛡️ فلتر الكلمات المحظورة',
+        actorKey: 'system:wordfilter',
+        targetName: entry.name,
+        targetKey: entry.key,
+        actionType: 'banned_word_mute',
+        reason: 'استخدام كلمة محظورة',
+        durationMins: banWordMuteMins,
+        roomId: targetRoomId,
+        violatingWord: matchedBw
+      });
+      notifyOwnerAdminAction({
+        actor: { key: 'system:wordfilter', name: 'فلتر الكلمات التلقائي', role: 'system', email: '' },
+        kind: 'penalty',
+        actionLabel: `كتم تلقائي (كلمة محظورة — ${formatMuteDurationArabic(banWordMuteMins)})`,
+        targetKey: entry.key,
+        targetName: entry.name
+      });
+      await db.flushWrites();
+      return {
+        status: 403,
+        error: `تم كتمك تلقائياً لمدة ${formatMuteDurationArabic(banWordMuteMins)} لاستخدام كلمة محظورة.`,
+        extra: { autoMuted: true, muteMins: banWordMuteMins }
+      };
+    }
+  }
+
   // Strict per-user flood protection: maximum 2 messages per second
   const secRl = checkRateLimit(`msg_sec:${entry.key}`, 2, 1000);
   if (!secRl.allowed) {
     return { status: 429, error: 'تم تجاوز الحد المسموح: بحد أقصى رسالتان في الثانية الواحدة.' };
   }
 
-  if (entry.role !== 'site_owner') {
+  if (!isExemptFromAutoMod) {
     const now = Date.now();
     if (Number(siteSettings.antiflood_enabled ?? 1) !== 0 && !canDo(entry.role, 'immune')) {
       const maxMsgs = Math.max(2, Number(siteSettings.antiflood_max_msgs) || 6);
@@ -14450,6 +14636,13 @@ async function processIncomingChatMessage(entry, payload = {}) {
           durationMins: muteMins,
           roomId: targetRoomId
         });
+        notifyOwnerAdminAction({
+          actor: { key: 'system:antiflood', name: 'نظام الحماية Anti-Flood', role: 'system', email: '' },
+          kind: 'penalty',
+          actionLabel: `كتم تلقائي Anti-Flood (${formatMuteDurationArabic(muteMins)})`,
+          targetKey: entry.key,
+          targetName: entry.name
+        });
         await db.flushWrites();
         return { status: 429, error: `تم كتمك مؤقتاً لمدة: ${formatMuteDurationArabic(muteMins)}` };
       }
@@ -14466,9 +14659,6 @@ async function processIncomingChatMessage(entry, payload = {}) {
     }
   }
 
-  const isSenderOwner = entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email);
-  const msgType = ['text', 'image', 'audio', 'sticker', 'youtube'].includes(payload.msgType) ? payload.msgType : 'text';
-  let content = db.sanitizePlainText(String(payload.content || ''), msgType === 'text' ? (isSenderOwner ? 50000 : 10005) : 1000);
   const mediaUrlRaw = String(payload.mediaUrl || '').trim().slice(0, 500);
   let mediaUrl = mediaUrlRaw;
   if (mediaUrlRaw) {
@@ -14532,51 +14722,6 @@ async function processIncomingChatMessage(entry, payload = {}) {
     if (content.length > maxMsgLen) {
       return { status: 400, error: `الحد الأقصى لعدد أحرف الرسالة لرتبتك هو ${maxMsgLen} حرفاً.` };
     }
-  }
-  if (msgType === 'text' && entry.role !== 'site_owner' && !canDo(entry.role, 'send_links') && containsUrl(content)) {
-    const matchedLink = extractFirstUrl(content);
-    const linkMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 10);
-    const muteReason = 'محاولة إرسال رابط غير مسموح في الغرفة';
-    db.setMute(entry.key, targetRoomId, linkMuteMins * 60 * 1000, 'نظام الحماية التلقائي', muteReason, {
-      targetName: entry.name,
-      mutedByKey: 'system:linkfilter',
-      violatingWord: matchedLink
-    });
-    activeMutedKeysTracker.add(entry.key);
-    releaseUserMicsInRoom(entry.key, targetRoomId);
-    emitMuteStateToUser(entry.key, targetRoomId);
-    notifyUserMutedNotification(entry.key, linkMuteMins);
-    db.addViolationLog({
-      offenderKey: entry.key,
-      offenderName: entry.name,
-      offenderRole: entry.role,
-      penaltyType: 'blocked_link',
-      reason: muteReason,
-      violatingDetail: matchedLink,
-      roomId: targetRoomId
-    });
-    db.addAdminLog({
-      actorKey: 'system:linkfilter',
-      actorName: '🔗 فلتر الروابط المحظورة',
-      actorRole: 'site_owner',
-      action: 'منع رابط + كتم تلقائي',
-      targetKey: entry.key,
-      targetName: entry.name,
-      details: `كتم ${linkMuteMins} دقيقة • الرابط: "${matchedLink}" • الغرفة: ${targetRoomId}`
-    });
-    notifyOwnersModerationEvent({
-      actorName: '🔗 فلتر الروابط المحظورة',
-      actorKey: 'system:linkfilter',
-      targetName: entry.name,
-      targetKey: entry.key,
-      actionType: 'blocked_link_mute',
-      reason: muteReason,
-      durationMins: linkMuteMins,
-      roomId: targetRoomId,
-      violatingWord: matchedLink
-    });
-    await db.flushWrites();
-    return { status: 403, error: `إرسال الروابط غير مسموح لرتبتك الحالية. تم كتمك تلقائياً لمدة ${linkMuteMins} دقيقة.`, autoMuted: true, muteMins: linkMuteMins };
   }
 
   if (msgType !== 'text') {
@@ -14695,6 +14840,11 @@ async function processIncomingChatMessage(entry, payload = {}) {
     return { status: 200, data: { ok: true, id: msg.id, message: msg } };
   }
 
+  // Record accepted message timestamp ONLY after passing all auto-mod checks and being added.
+  if (!isExemptFromAutoMod) {
+    lastAcceptedMsgTimeByKey.set(entry.key, Date.now());
+  }
+
   if (matchedBannedWord) {
     const banWordMuteMins = Math.max(1, Number(siteSettings.banned_word_mute_mins) || 60);
     const safeGenericReason = 'مخالفة قواعد الدردشة التلقائية';
@@ -14738,6 +14888,13 @@ async function processIncomingChatMessage(entry, payload = {}) {
       durationMins: banWordMuteMins,
       roomId: targetRoomId,
       violatingWord: matchedBannedWord
+    });
+    notifyOwnerAdminAction({
+      actor: { key: 'system:wordfilter', name: 'فلتر الكلمات التلقائي', role: 'system', email: '' },
+      kind: 'penalty',
+      actionLabel: `كتم تلقائي (كلمة محظورة — ${formatMuteDurationArabic(banWordMuteMins)})`,
+      targetKey: entry.key,
+      targetName: entry.name
     });
     db.flushWrites().catch(() => {});
     return { status: 200, data: { ok: true, id: msg.id, message: msg, autoMuted: true, muteMins: banWordMuteMins } };
@@ -16422,6 +16579,9 @@ io.on('connection', (socket) => {
       if (set.size === 0) userSocketsMap.delete(userKey);
     }
     if (!userSocketsMap.has(userKey)) {
+      lastAcceptedMsgTimeByKey.delete(userKey);
+      floodTimestampsByKey.delete(userKey);
+      roomActivitySpam.delete(userKey);
       releaseAllUserMicsAndYoutube(userKey);
       if (typeof endConfessionChairIfGuestLeft === 'function') {
         endConfessionChairIfGuestLeft(userKey, null, 'disconnected');
