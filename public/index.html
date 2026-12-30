@@ -700,6 +700,33 @@
         max-height: var(--vv-app-h, 100dvh);
       }
     </style>
+    <style id="memberLevelBadgeCss">
+      .chat-feed .msg-avatar-trigger.msg-avatar-level-col {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        overflow: visible;
+      }
+      .chat-feed .msg-avatar-trigger .msg-level-badge {
+        min-width: 38px;
+        width: auto;
+        background: #0f0f0f;
+        color: #ffffff;
+        border: 1.5px solid #ffffff;
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 11px;
+        font-weight: 800;
+        line-height: 1.25;
+        text-align: center;
+        margin-top: -10px;
+        position: relative;
+        z-index: 6;
+        white-space: nowrap;
+        pointer-events: none;
+        box-sizing: border-box;
+      }
+    </style>
     <style id="plusToolsBarCss">
       /* Compact expanded message composer: only Send + wide Input (with Emoji) + single (+) visible inline */
       #appView .cody-input-bar {
@@ -1179,7 +1206,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=2026122803" defer></script>
+    <script src="/app.js?v=2026123003" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

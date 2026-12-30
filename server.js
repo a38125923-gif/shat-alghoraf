@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2026122803';
-const ADMIN_PANEL_CACHE_VERSION = '2026122802';
+const APP_SCRIPT_CACHE_VERSION = '2026123003';
+const ADMIN_PANEL_CACHE_VERSION = '2026123003';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -1446,6 +1446,8 @@ function mapUserRow(u) {
     isSupremeOwner: db.isSupremeOwnerEmail(u.email),
     rank,
     level: Number(rank?.power || 2),
+    chatLevel: typeof getUserChatLevelValue === 'function' ? (getUserChatLevelValue(`user:${u.id}`) || 1) : Math.max(1, Number(u.chat_level) || 1),
+    levelClicks: typeof getUserChatLevelState === 'function' ? (getUserChatLevelState(u.id)?.clicks || 0) : Math.max(0, Number(u.level_clicks) || 0),
     nameColor: u.name_bg_color ? u.name_color || '#0f172a' : ensureDarkReadableColor(u.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(u.text_color, '#0f172a'),
     hasCustomMsgColor: (() => {
@@ -1528,6 +1530,8 @@ function mapGuestRow(g, fallbackKey = '', fallbackName = 'زائر') {
     role: 'guest',
     rank: guestRank,
     level: Number(guestRank?.power || 1),
+    chatLevel: 1,
+    levelClicks: 0,
     nameColor: ensureDarkReadableColor(g?.name_color, '#0f172a'),
     textColor: ensureDarkReadableColor(g?.text_color, '#0f172a'),
     hasCustomMsgColor: false,
@@ -2766,6 +2770,18 @@ function toLightMessageCopy(msg) {
       if (isDataImageUrl(msg.avatarFrame)) out.avatarFrame = fUrl;
     }
   }
+  const senderKeyForLvl = String(msg.sender_key || msg.from_key || '').trim();
+  if (senderKeyForLvl && !senderKeyForLvl.startsWith('system:')) {
+    const resolvedChatLvl = typeof getUserChatLevelValue === 'function' ? getUserChatLevelValue(senderKeyForLvl) : 1;
+    if (resolvedChatLvl !== null) {
+      const targetLvl = Math.max(1, Number(resolvedChatLvl) || 1);
+      if ((out || msg).chat_level !== targetLvl || (out || msg).chatLevel !== targetLvl) {
+        if (!out) out = { ...msg };
+        out.chat_level = targetLvl;
+        out.chatLevel = targetLvl;
+      }
+    }
+  }
   return out || msg;
 }
 
@@ -3326,6 +3342,7 @@ function buildPublicPresenceDoc(entry) {
     role: entry.role || (entry.isGuest ? 'guest' : 'member'),
     rank: rankObj,
     level: Number(rankObj?.power || (entry.isGuest ? 1 : 2)),
+    chatLevel: entry.isGuest ? 1 : (typeof getUserChatLevelValue === 'function' ? (getUserChatLevelValue(entry.key) || 1) : 1),
     nameColor: entry.nameColor || '#0f172a',
     textColor: entry.textColor || '#0f172a',
     nameBgColor: entry.nameBgColor || '',
@@ -4526,6 +4543,265 @@ function resolveProfileLikeUnreadAdd(key) {
   const feUnread = ownerFirstEntryNotifs.filter((n) => n && Number(n.is_read) === 0).length;
   const auditUnread = ownerAdminAuditNotifs.filter((n) => n && Number(n.is_read) === 0).length;
   return feUnread + auditUnread;
+}
+
+// ==========================================
+// UNIFIED INFINITE PROGRESSIVE LEVELING ENGINE (RAM < 1ms)
+// ==========================================
+const LEVEL_COOLDOWN_MS = 2000;
+const userLevelStateRamMap = new Map();
+const levelBoostState = {
+  active: false,
+  multiplier: 1,
+  expiresAt: 0,
+  durationMins: 0,
+  startedBy: '',
+  timer: null
+};
+
+function getRequiredClicksForLevel(lvl) {
+  const L = Math.max(1, Math.floor(Number(lvl) || 1));
+  return L < 30 ? 1 : (Math.floor(L / 10) - 1) * 10;
+}
+
+function getUserChatLevelState(userId) {
+  const uidStr = String(userId || '').trim();
+  if (!uidStr) return null;
+  let st = userLevelStateRamMap.get(uidStr);
+  if (!st) {
+    const row = /^\d+$/.test(uidStr) ? db.findUserById(Number(uidStr)) : null;
+    st = {
+      level: Math.max(1, Math.floor(Number(row?.chat_level) || 1)),
+      clicks: Math.max(0, Math.floor(Number(row?.level_clicks) || 0)),
+      lastMsgAt: 0,
+      dirtyClicks: false,
+      dirtyLevel: false
+    };
+    userLevelStateRamMap.set(uidStr, st);
+  }
+  return st;
+}
+
+function getUserChatLevelValue(senderKey) {
+  const k = String(senderKey || '').trim();
+  if (!k || k.startsWith('system:')) return null;
+  if (k.startsWith('guest:')) return 1;
+  if (k.startsWith('user:')) {
+    const uidStr = k.slice(5);
+    const st = getUserChatLevelState(uidStr);
+    return st ? st.level : 1;
+  }
+  return 1;
+}
+
+function getActiveLevelMultiplier() {
+  if (!levelBoostState.active) return 1;
+  if (Date.now() >= levelBoostState.expiresAt) {
+    stopLevelBoostEvent({ announce: true, reason: 'expired' });
+    return 1;
+  }
+  return Math.max(1, Math.floor(Number(levelBoostState.multiplier) || 1));
+}
+
+function getLevelBoostPublicState() {
+  const active = Boolean(levelBoostState.active && Date.now() < levelBoostState.expiresAt);
+  return {
+    active,
+    multiplier: active ? Math.max(1, Math.floor(Number(levelBoostState.multiplier) || 1)) : 1,
+    expiresAt: active ? levelBoostState.expiresAt : 0,
+    remainingMs: active ? Math.max(0, levelBoostState.expiresAt - Date.now()) : 0,
+    durationMins: active ? levelBoostState.durationMins : 0,
+    startedBy: active ? levelBoostState.startedBy : ''
+  };
+}
+
+function announceLevelEventAcrossRooms(text) {
+  const rooms = db.getAllRooms() || [];
+  const activeRoomIds = new Set();
+  for (const e of onlinePresenceMap.values()) {
+    if (e && e.roomId && !e.isVirtual) activeRoomIds.add(e.roomId);
+  }
+  if (activeRoomIds.size === 0 && rooms.length > 0) {
+    activeRoomIds.add(rooms[0].id);
+  }
+  for (const rid of activeRoomIds) {
+    emitRoomNoticeMessage(rid, text, {
+      senderKey: 'system:notice',
+      senderName: '⭐ نظام المستويات',
+      clientMsgId: `lvl_evt:${rid}:${Date.now()}`
+    });
+  }
+}
+
+function stopLevelBoostEvent({ announce = false, reason = 'manual' } = {}) {
+  if (levelBoostState.timer) {
+    clearTimeout(levelBoostState.timer);
+    levelBoostState.timer = null;
+  }
+  const wasActive = Boolean(levelBoostState.active);
+  levelBoostState.active = false;
+  levelBoostState.multiplier = 1;
+  levelBoostState.expiresAt = 0;
+  levelBoostState.durationMins = 0;
+  levelBoostState.startedBy = '';
+  if (wasActive && announce) {
+    const msg = reason === 'expired'
+      ? '⏹️ انتهت فعالية مضاعفة سرعة المستويات، وعاد النظام للوضع الطبيعي (1 نقرة لكل رسالة).'
+      : '⏹️ تم إيقاف فعالية مضاعفة سرعة المستويات، وعاد النظام للوضع الطبيعي (1 نقرة لكل رسالة).';
+    announceLevelEventAcrossRooms(msg);
+  }
+  if (wasActive) {
+    emitAdminSyncEvent('levels_boost_updated', { boost: getLevelBoostPublicState() });
+  }
+}
+
+function startLevelBoostEvent(multiplier, durationMins, actorName = 'المالك') {
+  const safeMult = Math.max(2, Math.min(100, Math.floor(Number(multiplier) || 2)));
+  const safeMins = Math.max(1, Math.min(1440, Math.floor(Number(durationMins) || 10)));
+  if (levelBoostState.timer) {
+    clearTimeout(levelBoostState.timer);
+    levelBoostState.timer = null;
+  }
+  levelBoostState.active = true;
+  levelBoostState.multiplier = safeMult;
+  levelBoostState.durationMins = safeMins;
+  levelBoostState.startedBy = String(actorName || 'المالك').trim() || 'المالك';
+  levelBoostState.expiresAt = Date.now() + safeMins * 60 * 1000;
+  levelBoostState.timer = setTimeout(() => {
+    stopLevelBoostEvent({ announce: true, reason: 'expired' });
+  }, safeMins * 60 * 1000);
+  if (typeof levelBoostState.timer.unref === 'function') levelBoostState.timer.unref();
+  announceLevelEventAcrossRooms(
+    `🚀 بدأت فعالية مضاعفة سرعة المستويات ×${safeMult} لمدة ${safeMins} دقيقة بأمر ${levelBoostState.startedBy}! شاركوا الآن وارفعوا مستوياتكم!`
+  );
+  const pub = getLevelBoostPublicState();
+  emitAdminSyncEvent('levels_boost_updated', { boost: pub });
+  return pub;
+}
+
+async function persistUserChatLevelToFirestore(uid, level, clicks) {
+  const uidStr = String(uid || '').trim();
+  if (!uidStr || !/^\d+$/.test(uidStr)) return false;
+  const safeLevel = Math.max(1, Math.floor(Number(level) || 1));
+  const safeClicks = Math.max(0, Math.floor(Number(clicks) || 0));
+  const row = db.findUserById(Number(uidStr));
+  if (row) {
+    row.chat_level = safeLevel;
+    row.level_clicks = safeClicks;
+  }
+  const health = typeof db.getFirestoreHealth === 'function' ? db.getFirestoreHealth() : { mode: 'client' };
+  if (health?.quotaExhausted) return false;
+  const payload = {
+    chat_level: safeLevel,
+    level_clicks: safeClicks,
+    chat_level_updated_at: Date.now()
+  };
+  try {
+    if (String(health?.mode || 'client') === 'admin') {
+      const adminApp = require('firebase-admin/app');
+      const adminFs = require('firebase-admin/firestore');
+      if (adminApp.getApps().length === 0) return false;
+      const fsDb = adminFs.getFirestore(adminApp.getApps()[0], db.FIRESTORE_DATABASE_ID);
+      await fsDb.collection('users').doc(uidStr).set(payload, { merge: true });
+      return true;
+    } else {
+      const { getApps } = require('firebase/app');
+      const { getFirestore, doc, setDoc } = require('firebase/firestore');
+      if (getApps().length === 0) return false;
+      const fsDb = getFirestore(getApps()[0], db.FIRESTORE_DATABASE_ID);
+      await setDoc(doc(fsDb, 'users', uidStr), payload, { merge: true });
+      return true;
+    }
+  } catch (err) {
+    console.warn('[ChatLevel Persist]', err?.message || err);
+    return false;
+  }
+}
+
+async function flushDirtyChatLevelsToFirestore({ maxWaitMs = 2500 } = {}) {
+  const dirtyEntries = [];
+  for (const [uidStr, st] of userLevelStateRamMap.entries()) {
+    if (!st || (!st.dirtyClicks && !st.dirtyLevel)) continue;
+    dirtyEntries.push({ uidStr, level: st.level, clicks: st.clicks, st });
+  }
+  if (!dirtyEntries.length) return 0;
+  const work = Promise.allSettled(
+    dirtyEntries.map(async (item) => {
+      const ok = await persistUserChatLevelToFirestore(item.uidStr, item.level, item.clicks);
+      if (ok) {
+        item.st.dirtyClicks = false;
+        item.st.dirtyLevel = false;
+      }
+    })
+  );
+  await Promise.race([
+    work,
+    new Promise((resolve) => setTimeout(resolve, maxWaitMs))
+  ]);
+  return dirtyEntries.length;
+}
+
+function processUserChatLevelOnMessage(entry, roomId) {
+  if (!entry || entry.isGuest || !entry.userId) return null;
+  const keyStr = String(entry.key || '');
+  if (!keyStr.startsWith('user:') || entry.isVirtual) return null;
+  const st = getUserChatLevelState(entry.userId);
+  if (!st) return null;
+  const nowTs = Date.now();
+  if (st.lastMsgAt && nowTs - st.lastMsgAt < LEVEL_COOLDOWN_MS) {
+    return null;
+  }
+  st.lastMsgAt = nowTs;
+  const gain = getActiveLevelMultiplier();
+  st.clicks += gain;
+  st.dirtyClicks = true;
+
+  let leveledUp = false;
+  const prevLevel = st.level;
+  const reachedMilestones = [];
+  // Fast unified infinite while loop
+  while (st.clicks >= getRequiredClicksForLevel(st.level)) {
+    st.clicks -= getRequiredClicksForLevel(st.level);
+    st.level += 1;
+    leveledUp = true;
+    if (st.level % 10 === 0) reachedMilestones.push(st.level);
+  }
+
+  if (leveledUp) {
+    st.dirtyLevel = true;
+    entry.chatLevel = st.level;
+    const row = db.findUserById(Number(entry.userId));
+    if (row) {
+      row.chat_level = st.level;
+      row.level_clicks = st.clicks;
+    }
+    // Persist ONLY upon full level-up (not on every individual click)
+    persistUserChatLevelToFirestore(entry.userId, st.level, st.clicks).then((ok) => {
+      if (ok) {
+        st.dirtyLevel = false;
+        st.dirtyClicks = false;
+      }
+    }).catch(() => {});
+    emitAdminSyncEvent('user_level_updated', {
+      userKey: entry.key,
+      userId: Number(entry.userId),
+      chatLevel: st.level,
+      levelClicks: st.clicks
+    });
+    if (reachedMilestones.length > 0 && roomId) {
+      const milestone = reachedMilestones[reachedMilestones.length - 1];
+      emitRoomNoticeMessage(
+        roomId,
+        `🎉 مبروك! وصل "${entry.name}" إلى المستوى (${milestone})! استمر في التألق والتفاعل ⭐`,
+        {
+          senderKey: 'system:notice',
+          senderName: '⭐ نظام المستويات',
+          clientMsgId: `lvl_up:${entry.userId}:${milestone}:${nowTs}`
+        }
+      );
+    }
+  }
+  return { leveledUp, prevLevel, chatLevel: st.level, levelClicks: st.clicks };
 }
 
 function formatMuteDurationArabic(mins) {
@@ -7803,12 +8079,18 @@ app.get('/api/leaderboards', (_req, res) => {
     adminActionsCount: adminActionCounts.get(`user:${u.id}`) || 0,
     giftsReceived: Number(u.gifts_received) || 0,
     vipFamily: u.vip_family || '',
+    chatLevel: typeof getUserChatLevelValue === 'function' ? (getUserChatLevelValue(`user:${u.id}`) || 1) : Math.max(1, Number(u.chat_level) || 1),
+    levelClicks: typeof getUserChatLevelState === 'function' ? (getUserChatLevelState(u.id)?.clicks || 0) : Math.max(0, Number(u.level_clicks) || 0),
     online: !isUserStealth(u) && onlineKeys.has(`user:${u.id}`)
   });
 
   const rich = [...all].sort((a, b) => (b.coins || 0) - (a.coins || 0)).slice(0, 20).map(mapEntry);
   const vips = [...all]
-    .sort((a, b) => db.getRankSortWeight(b.role) - db.getRankSortWeight(a.role) || (b.activity_points || 0) - (a.activity_points || 0))
+    .sort((a, b) => {
+      const lvA = getUserChatLevelValue(`user:${a.id}`) || 1;
+      const lvB = getUserChatLevelValue(`user:${b.id}`) || 1;
+      return lvB - lvA || db.getRankSortWeight(b.role) - db.getRankSortWeight(a.role) || (b.activity_points || 0) - (a.activity_points || 0);
+    })
     .slice(0, 20)
     .map(mapEntry);
   const activeMembers = [...all]
@@ -8132,6 +8414,124 @@ function getVisibleAdminLogs(limit = 100) {
     })
     .slice(0, safeLimit);
 }
+
+// ==========================================
+// OWNER LEVELS CONTROL API (BOOST EVENT & SET MEMBER LEVEL)
+// ==========================================
+app.get('/api/admin/levels/state', requireOwner, (_req, res) => {
+  const topUsers = [...(db.getAllRegisteredUsers() || [])]
+    .map((u) => {
+      const st = getUserChatLevelState(u.id);
+      return {
+        id: u.id,
+        key: `user:${u.id}`,
+        name: db.getEffectiveName(u),
+        username: u.username || '',
+        role: u.role || 'member',
+        chatLevel: st ? st.level : Math.max(1, Number(u.chat_level) || 1),
+        levelClicks: st ? st.clicks : Math.max(0, Number(u.level_clicks) || 0)
+      };
+    })
+    .sort((a, b) => b.chatLevel - a.chatLevel || b.levelClicks - a.levelClicks)
+    .slice(0, 25);
+  return res.json({
+    ok: true,
+    boost: getLevelBoostPublicState(),
+    cooldownMs: LEVEL_COOLDOWN_MS,
+    topUsers
+  });
+});
+
+app.post('/api/admin/levels/boost', requireOwner, (req, res) => {
+  const multiplier = Math.max(2, Math.min(100, Math.floor(Number(req.body?.multiplier) || 10)));
+  const durationMins = Math.max(1, Math.min(1440, Math.floor(Number(req.body?.durationMins) || 30)));
+  const boost = startLevelBoostEvent(multiplier, durationMins, req.authUser?.name || 'المالك');
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تفعيل مضاعفة المستويات',
+    targetKey: 'levels_boost',
+    details: `×${boost.multiplier} لمدة ${boost.durationMins} دقيقة`
+  });
+  return res.json({ ok: true, boost });
+});
+
+app.post('/api/admin/levels/boost/stop', requireOwner, (req, res) => {
+  stopLevelBoostEvent({ announce: true, reason: 'manual' });
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'إيقاف مضاعفة المستويات',
+    targetKey: 'levels_boost'
+  });
+  return res.json({ ok: true, boost: getLevelBoostPublicState() });
+});
+
+app.post('/api/admin/levels/set-user', requireOwner, async (req, res) => {
+  const rawName = String(req.body?.targetName || req.body?.name || req.body?.username || '').trim();
+  const rawUid = req.body?.targetUserId ? Number(req.body.targetUserId) : 0;
+  const nextLevel = Math.max(1, Math.min(1000000, Math.floor(Number(req.body?.level) || 0)));
+  if (!nextLevel || nextLevel < 1) {
+    return res.status(400).json({ error: 'يرجى إدخال رقم مستوى صحيح (1 فأكثر).' });
+  }
+  let targetUser = rawUid > 0 ? db.findUserById(rawUid) : null;
+  if (!targetUser && rawName && typeof db.findActiveUserByNameOrId === 'function') {
+    targetUser = db.findActiveUserByNameOrId(rawName);
+  }
+  if (!targetUser && rawName) {
+    const q = normalizeArabicText(rawName).toLowerCase();
+    targetUser = (db.getAllRegisteredUsers() || []).find((u) => {
+      if (!u) return false;
+      const d = normalizeArabicText(u.display_name || '').toLowerCase();
+      const un = normalizeArabicText(u.username || '').toLowerCase();
+      return d === q || un === q || d.includes(q) || un.includes(q) || String(u.id) === rawName;
+    }) || null;
+  }
+  if (!targetUser || !targetUser.id) {
+    return res.status(404).json({ error: 'لم يتم العثور على عضو مسجل بهذا الاسم.' });
+  }
+  const st = getUserChatLevelState(targetUser.id);
+  st.level = nextLevel;
+  st.clicks = 0;
+  st.dirtyLevel = false;
+  st.dirtyClicks = false;
+  targetUser.chat_level = nextLevel;
+  targetUser.level_clicks = 0;
+
+  const targetKey = `user:${targetUser.id}`;
+  const live = onlinePresenceMap.get(targetKey);
+  if (live) live.chatLevel = nextLevel;
+
+  await persistUserChatLevelToFirestore(targetUser.id, nextLevel, 0);
+  emitAdminSyncEvent('user_level_updated', {
+    userKey: targetKey,
+    userId: Number(targetUser.id),
+    chatLevel: nextLevel,
+    levelClicks: 0,
+    manual: true
+  });
+  db.addAdminLog({
+    actorKey: req.authUser.key,
+    actorName: req.authUser.name,
+    actorRole: req.authUser.role,
+    action: 'تحديث مستوى عضو',
+    targetKey,
+    targetName: db.getEffectiveName(targetUser),
+    details: `المستوى الجديد: ${nextLevel} (تصفير عدّاد النقرات)`
+  });
+  return res.json({
+    ok: true,
+    user: {
+      id: targetUser.id,
+      key: targetKey,
+      name: db.getEffectiveName(targetUser),
+      chatLevel: nextLevel,
+      levelClicks: 0
+    }
+  });
+});
 
 async function deleteAdminLogDocsFromFirebase(logIds = [], { clearAll = false } = {}) {
   const health = typeof db.getFirestoreHealth === 'function' ? db.getFirestoreHealth() : { mode: 'client' };
@@ -14385,6 +14785,11 @@ async function processIncomingChatMessage(entry, payload = {}) {
     }
   }
 
+  let levelProgressResult = null;
+  if (!entry.isGuest && entry.userId) {
+    levelProgressResult = processUserChatLevelOnMessage(entry, targetRoomId);
+  }
+
   if (msgType === 'text') {
     checkQuizBotAnswer(entry, content);
     const incomingUserTz = String(payload?.userTimeZone || payload?.user_timezone || payload?.timezone || 'UTC').trim().slice(0, 64) || 'UTC';
@@ -14441,6 +14846,7 @@ async function processIncomingChatMessage(entry, payload = {}) {
       id: msg.id,
       message: msg,
       rubyReward: rubyRewardResult,
+      levelProgress: levelProgressResult,
       user: !entry.isGuest && entry.userId ? mapUserRow(db.findUserById(entry.userId)) : undefined
     }
   };
@@ -16363,6 +16769,9 @@ async function gracefulShutdown(signal) {
   console.log(`Received ${signal}, flushing pending Firestore writes...`);
   try {
     server.close(() => {});
+    if (typeof flushDirtyChatLevelsToFirestore === 'function') {
+      await flushDirtyChatLevelsToFirestore({ maxWaitMs: 2500 });
+    }
     if (typeof db.flushWrites === 'function') {
       await db.flushWrites({ waitJson: false, maxWaitMs: 3000 });
     }

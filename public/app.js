@@ -2943,7 +2943,8 @@
       const row = feed.querySelector(`[data-msg-id="${CSS.escape(String(m.id))}"]`);
       const avTrigger = row?.querySelector('.msg-avatar-trigger');
       if (avTrigger) {
-        avTrigger.innerHTML = formatAvatarHTML(m, '');
+        const existingBadge = avTrigger.querySelector('.msg-level-badge');
+        avTrigger.innerHTML = formatAvatarHTML(m, '') + (existingBadge ? existingBadge.outerHTML : '');
       }
     }
   }
@@ -5309,6 +5310,58 @@
       customFields: userObj.customFields || userObj.custom_fields
     });
     return `<span class="avatar-wrap ${sizeClass} frame-${escapeHtml(frame)}"><span class="avatar-core-circle"${borderInline ? ` style="${borderInline}"` : ''}>${inner}</span>${frameOrnamentHtml(frame, isOwnerGalaxy)}</span>`;
+  }
+
+  function resolveUserChatLevelBadgeValue(obj) {
+    if (!obj) return null;
+    const key = String(obj.sender_key || obj.key || '').trim();
+    if (!key || key.startsWith('system:')) return null;
+    if (key.startsWith('guest:') || obj.isGuest || obj.sender_role === 'guest' || obj.role === 'guest') {
+      return 1;
+    }
+    const direct = Number(obj.chatLevel ?? obj.chat_level);
+    if (Number.isFinite(direct) && direct >= 1) return Math.floor(direct);
+    if (state.user && state.user.key === key) {
+      const selfLv = Number(state.user.chatLevel ?? state.user.chat_level);
+      if (Number.isFinite(selfLv) && selfLv >= 1) return Math.floor(selfLv);
+    }
+    const pools = [state.roomUsers, state.onlineUsers, state.persistentMembers];
+    for (const arr of pools) {
+      if (!Array.isArray(arr)) continue;
+      const hit = arr.find((u) => u && u.key === key);
+      if (hit) {
+        const hitLv = Number(hit.chatLevel ?? hit.chat_level);
+        if (Number.isFinite(hitLv) && hitLv >= 1) return Math.floor(hitLv);
+      }
+    }
+    return 1;
+  }
+
+  function applyLiveUserLevelPatch(userKey, nextLevel) {
+    const k = String(userKey || '').trim();
+    const lv = Math.max(1, Math.floor(Number(nextLevel) || 1));
+    if (!k) return;
+    if (state.user && state.user.key === k) {
+      state.user.chatLevel = lv;
+    }
+    for (const m of state.messages || []) {
+      if (m && m.sender_key === k) {
+        m.chatLevel = lv;
+        m.chat_level = lv;
+      }
+    }
+    for (const arr of [state.roomUsers, state.onlineUsers, state.persistentMembers]) {
+      if (!Array.isArray(arr)) continue;
+      for (const u of arr) {
+        if (u && u.key === k) {
+          u.chatLevel = lv;
+          u.chat_level = lv;
+        }
+      }
+    }
+    document.querySelectorAll(`[data-level-badge-key="${CSS.escape(k)}"]`).forEach((el) => {
+      el.textContent = String(lv);
+    });
   }
 
   function formatTimeAgo(dateInput) {
@@ -10496,9 +10549,15 @@
     const secondLineHtml = !isJoinSystemMsg && inlineTextHtml
       ? `<div class="msg-second-line">${inlineTextHtml}</div>`
       : '';
+    const avatarLevelVal = (!isBotTarget && !isJoinSystemMsg && !isAdminNotice)
+      ? resolveUserChatLevelBadgeValue(msg)
+      : null;
+    const avatarLevelBadgeHtml = avatarLevelVal !== null
+      ? `<span class="msg-level-badge" data-level-badge-key="${escapeHtml(msg.sender_key || '')}">${avatarLevelVal}</span>`
+      : '';
     row.innerHTML = `
       ${useOwnerPortal ? '<span class="owner-portal-edge-dots" aria-hidden="true"></span>' : ''}
-      <div class="msg-avatar-trigger" style="cursor:pointer" title="عرض البطاقة">${formatAvatarHTML(msg, '')}</div>
+      <div class="msg-avatar-trigger msg-avatar-level-col" style="cursor:pointer" title="عرض البطاقة">${formatAvatarHTML(msg, '')}${avatarLevelBadgeHtml}</div>
       <div class="msg-body-col">
         ${replyQuoteHtml}
         <div class="msg-head-line">
@@ -16063,6 +16122,7 @@
           </div>
         </div>
         <div style="text-align:left;font-weight:800;">
+          ${tab === 'vips' ? `<div style="color:#f59e0b;">⭐ مستوى ${u.chatLevel || 1}</div>` : ''}
           <div>💎 ${u.coins} روبي</div>
           <div class="muted">🔥 ${u.activityPoints || 0} نقطة تفاعل</div>
         </div>
@@ -17745,7 +17805,7 @@
       if (existing) existing.remove();
       const s = document.createElement('script');
       s.id = 'asilAdminPanelScript';
-      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026122802&t=${Date.now()}`;
+      s.src = `/admin-panel.js?token=${encodeURIComponent(state.token)}&v=2026123003&t=${Date.now()}`;
       s.async = false;
       s.onload = () => {
         state.adminScriptLoadedToken = state.token;
@@ -18580,6 +18640,15 @@
         onAdminSync(payload) {
           if (payload?.kind === 'gemini_error' && payload?.error && state.user?.role === 'site_owner') {
             showToast(`⚠️ خطأ Google Gemini: ${payload.error}`, true);
+          }
+          if (payload?.kind === 'user_level_updated' && payload.userKey) {
+            applyLiveUserLevelPatch(payload.userKey, payload.chatLevel);
+            window.__asilAdminPanelSync?.(payload);
+            return;
+          }
+          if (payload?.kind === 'levels_boost_updated') {
+            window.__asilAdminPanelSync?.(payload);
+            return;
           }
           if (payload?.kind === 'profile_likes_updated' && state.user && payload.targetKey === state.user.key) {
             const nextLikes = Math.max(0, Number(payload.likesCount) || 0);

@@ -503,7 +503,7 @@
     }
   }
 
-  const ADMIN_PANEL_UI_REV = '2026122802';
+  const ADMIN_PANEL_UI_REV = '2026123003';
 
   const ADMIN_ACCORDION_GROUPS = [
     {
@@ -553,6 +553,7 @@
         { tab: 'quiz_bot', label: 'بوت المسابقات', icon: 'fa-solid fa-robot', keywords: 'مسابقات أسئلة بوت جوائز روبي' },
         { tab: 'welcome_bot', label: 'بوت النظام (البوت الذكي)', icon: 'fa-solid fa-wand-magic-sparkles', keywords: 'النظام ترحيب مساعد ذكي أعضاء افتراضيين gemini' },
         { tab: 'confession_chair', label: '🪑 كرسي الاعتراف', icon: 'fa-solid fa-chair', keywords: 'كرسي الاعتراف ضيف اسئلة روبي مكافأة' },
+        { tab: 'levels_mgr', label: '⭐ المستويات', icon: 'fa-solid fa-layer-group', keywords: 'مستويات مستوى مضاعفة ليفل boost level' },
         { tab: 'owner_tools', label: 'النسخ والأدوات', icon: 'fa-solid fa-database', keywords: 'نسخ احتياطي استعادة قائمة جانبية بروفايل حقول' }
       ]
     }
@@ -589,6 +590,9 @@
         </button>
         <button type="button" class="adm-tab v-owner adm-tab-chair-highlight ${activeTab === 'confession_chair' ? 'active' : ''}" data-adm-tab="confession_chair" data-keywords="كرسي الاعتراف ضيف اسئلة روبي مكافأة">
           🪑 كرسي الاعتراف
+        </button>
+        <button type="button" class="adm-tab v-owner ${activeTab === 'levels_mgr' ? 'active' : ''}" data-adm-tab="levels_mgr" data-keywords="مستويات مستوى مضاعفة ليفل boost level">
+          ⭐ المستويات
         </button>
       </div>
       <div class="adm-quick-search-wrap">
@@ -911,7 +915,7 @@
   function normalizeAdminTabTarget(rawTab, subOverride = null) {
     const t = String(rawTab || 'auto');
     if (t === 'auto') return { tab: 'auto', sub: subOverride || null };
-    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'confession_chair', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography', 'sounds_manager'].includes(t)) {
+    if (['ranks_matrix', 'protection', 'store_gifts', 'members_control', 'quiz_bot', 'confession_chair', 'levels_mgr', 'welcome_bot', 'ads_manager', 'bans_mutes', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'room_typography', 'sounds_manager'].includes(t)) {
       return { tab: t, sub: subOverride || null };
     }
     if (t === 'sounds') return { tab: 'sounds_manager', sub: subOverride || null };
@@ -934,7 +938,7 @@
       const tabsBar = document.getElementById('adminModalTabsBar');
       if (
         tabsBar &&
-        (modal.dataset.uiRev !== ADMIN_PANEL_UI_REV || !tabsBar.querySelector('.adm-tab[data-adm-tab="confession_chair"]'))
+        (modal.dataset.uiRev !== ADMIN_PANEL_UI_REV || !tabsBar.querySelector('.adm-tab[data-adm-tab="confession_chair"]') || !tabsBar.querySelector('.adm-tab[data-adm-tab="levels_mgr"]'))
       ) {
         tabsBar.innerHTML = buildAccordionNavHtml(ctx.state?.activeAdminTab || 'ranks_matrix');
         wireAccordionNav(tabsBar, (tabName) => {
@@ -1464,7 +1468,7 @@
 
     function canAccessAdminTab(tab, isOwner) {
       if (!isOwner) return false;
-      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'confession_chair', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'sounds_manager'].includes(tab);
+      return ['ranks_matrix', 'protection', 'room_typography', 'members_control', 'bans_mutes', 'store_gifts', 'quiz_bot', 'confession_chair', 'levels_mgr', 'welcome_bot', 'ads_manager', 'audit_log', 'owner_tools', 'staff_activity', 'scheduled_messages', 'sounds_manager'].includes(tab);
     }
 
     function resolveAllowedAdminTab(wantedTab, isOwner) {
@@ -1978,6 +1982,7 @@
       if (tab === 'store_gifts') return renderStoreGiftsTab(body, ov, suite, isOwner);
       if (tab === 'quiz_bot') return renderQuizBotTab(body, ov, suite, isOwner);
       if (tab === 'confession_chair') return renderConfessionChairTab(body, ov, suite, isOwner);
+      if (tab === 'levels_mgr') return renderLevelsTab(body, ov, suite, isOwner);
       if (tab === 'welcome_bot') return renderWelcomeBotTab(body, ov, suite, isOwner);
       if (tab === 'ads_manager') return renderAdsManagerTab(body, ov, suite, isOwner);
       if (tab === 'members_control') return renderMembersControlTab(body, ov, suite, isOwner);
@@ -3967,6 +3972,157 @@
           runBotCmdAction({ action: 'quiz_delete_question', questionId: b.dataset.qid }, 'تم حذف السؤال.', targetRefreshTab, targetRefreshSub);
         });
       });
+    }
+
+    function renderLevelsTab(body, ov, suite, isOwner) {
+      if (!isOwner) {
+        body.innerHTML = '<div class="form-error">إدارة نظام المستويات مخصصة لصاحب الموقع الأساسي فقط.</div>';
+        return;
+      }
+
+      body.innerHTML = `
+        <div class="adm-section-card" style="padding:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;color:#FCD34D;"><i class="fa-solid fa-layer-group"></i> نظام المستويات والتحكم الكامل</h3>
+            <button type="button" class="btn-secondary btn-xs" id="lvlAdmRefreshBtn"><i class="fa-solid fa-rotate"></i> تحديث</button>
+          </div>
+          <div id="lvlAdmContentHost" style="font-size:13px;color:#CBD5E1;">جاري تحميل بيانات المستويات...</div>
+        </div>
+      `;
+
+      const host = body.querySelector('#lvlAdmContentHost');
+      const loadAndPaint = async () => {
+        if (!host) return;
+        try {
+          const data = await api('/api/admin/levels/state');
+          const boost = data?.boost || { active: false, multiplier: 1, remainingMs: 0 };
+          const topUsers = Array.isArray(data?.topUsers) ? data.topUsers : [];
+          const remMins = boost.active ? Math.max(1, Math.ceil((Number(boost.remainingMs) || 0) / 60000)) : 0;
+
+          const statusHtml = boost.active
+            ? `<div style="padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.45);color:#6EE7B7;font-weight:800;margin-bottom:12px;">
+                 🚀 فعالية المضاعفة نشطة الآن: <strong>×${Number(boost.multiplier) || 1}</strong> لكل رسالة صالحة — المتبقي حوالي <strong>${remMins} دقيقة</strong>.
+               </div>`
+            : `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.28);color:#CBD5E1;font-weight:700;margin-bottom:12px;">
+                 الوضع الحالي طبيعي: <strong>1 نقرة</strong> لكل رسالة صالحة (فاصل حماية 2 ثانية بين الرسائل).
+               </div>`;
+
+          const memberOptsHtml = topUsers
+            .map((u) => `<option value="${escapeHtml(u.name || u.username || '')}"></option>`)
+            .join('');
+
+          const topRowsHtml = topUsers.length
+            ? topUsers.slice(0, 12).map((u, idx) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.5);border:1px solid rgba(148,163,184,0.18);margin-top:6px;">
+                  <div style="min-width:0;display:flex;align-items:center;gap:8px;">
+                    <strong style="color:#F59E0B;">${idx + 1}.</strong>
+                    <span style="color:#F8FAFC;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(u.name || u.username || '')}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                    <span style="background:#0f0f0f;color:#fff;border:1.5px solid #fff;border-radius:6px;padding:1px 8px;font-size:11px;font-weight:800;">${Number(u.chatLevel) || 1}</span>
+                    <span style="font-size:11px;color:#94A3B8;">${Number(u.levelClicks) || 0} نقرة</span>
+                  </div>
+                </div>
+              `).join('')
+            : '<div class="muted">لا توجد بيانات مستويات بعد.</div>';
+
+          host.innerHTML = `
+            ${statusHtml}
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
+              <div style="padding:12px;border-radius:12px;background:rgba(30,41,59,0.75);border:1px solid rgba(251,191,36,0.35);">
+                <h4 style="margin:0 0 8px;color:#FDE68A;"><i class="fa-solid fa-bolt"></i> فعالية مضاعفة سرعة المستويات المؤقتة</h4>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                  <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#E2E8F0;">
+                    <span>مقدار الزيادة لكل رسالة (×)</span>
+                    <input type="number" id="lvlBoostMultInput" class="adm-input" min="2" max="100" value="${boost.active ? Number(boost.multiplier) : 10}" />
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#E2E8F0;">
+                    <span>المدة بالدقائق</span>
+                    <input type="number" id="lvlBoostMinsInput" class="adm-input" min="1" max="1440" value="30" />
+                  </label>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn-primary btn-sm" id="lvlBoostStartBtn" style="min-height:42px;flex:1 1 auto;">🚀 تفعيل المضاعفة</button>
+                  <button type="button" class="btn-danger btn-sm" id="lvlBoostStopBtn" style="min-height:42px;flex:0 0 auto;">⏹️ إيقاف فوري</button>
+                </div>
+              </div>
+
+              <div style="padding:12px;border-radius:12px;background:rgba(30,41,59,0.75);border:1px solid rgba(96,165,250,0.35);">
+                <h4 style="margin:0 0 8px;color:#93C5FD;"><i class="fa-solid fa-user-pen"></i> تعيين / تعديل مستوى عضو محدد</h4>
+                <datalist id="lvlMembersDatalist">${memberOptsHtml}</datalist>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+                  <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#E2E8F0;">
+                    <span>اسم العضو المسجل</span>
+                    <input type="text" id="lvlSetUserNameInput" class="adm-input" list="lvlMembersDatalist" placeholder="اكتب اسم العضو..." />
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#E2E8F0;">
+                    <span>رقم المستوى المطلوب</span>
+                    <input type="number" id="lvlSetUserValueInput" class="adm-input" min="1" max="1000000" value="1" />
+                  </label>
+                </div>
+                <button type="button" class="btn-primary btn-sm" id="lvlSetUserSaveBtn" style="min-height:42px;width:100%;">💾 تحديث مستوى العضو</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;padding:12px;border-radius:12px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.22);">
+              <h4 style="margin:0 0 6px;color:#F8FAFC;"><i class="fa-solid fa-ranking-star" style="color:#F59E0B;"></i> أعلى الأعضاء مستوى (ترتيب قائمة الكبار)</h4>
+              <div style="font-size:11.5px;color:#94A3B8;margin-bottom:6px;">
+                المعادلة: من 1-29 نقرة واحدة، ومن 30-39 (20 نقرة)، ومن 40-49 (30 نقرة)، ومن 50-59 (40 نقرة)، وهكذا مفتوحة إلى ما لا نهاية.
+              </div>
+              ${topRowsHtml}
+            </div>
+          `;
+
+          host.querySelector('#lvlBoostStartBtn')?.addEventListener('click', async () => {
+            const mult = Math.max(2, Math.min(100, Number(host.querySelector('#lvlBoostMultInput')?.value) || 10));
+            const mins = Math.max(1, Math.min(1440, Number(host.querySelector('#lvlBoostMinsInput')?.value) || 30));
+            try {
+              const r = await api('/api/admin/levels/boost', {
+                method: 'POST',
+                body: { multiplier: mult, durationMins: mins }
+              });
+              showToast(`تم تفعيل مضاعفة المستويات ×${r?.boost?.multiplier || mult} لمدة ${r?.boost?.durationMins || mins} دقيقة بنجاح!`);
+              loadAndPaint();
+            } catch (err) {
+              showToast(err?.message || 'تعذر تفعيل المضاعفة.', true);
+            }
+          });
+
+          host.querySelector('#lvlBoostStopBtn')?.addEventListener('click', async () => {
+            try {
+              await api('/api/admin/levels/boost/stop', { method: 'POST' });
+              showToast('تم إيقاف فعالية المضاعفة والعودة للوضع الطبيعي (1 نقرة لكل رسالة).');
+              loadAndPaint();
+            } catch (err) {
+              showToast(err?.message || 'تعذر إيقاف الفعالية.', true);
+            }
+          });
+
+          host.querySelector('#lvlSetUserSaveBtn')?.addEventListener('click', async () => {
+            const targetName = String(host.querySelector('#lvlSetUserNameInput')?.value || '').trim();
+            const levelVal = Math.max(1, Math.floor(Number(host.querySelector('#lvlSetUserValueInput')?.value) || 0));
+            if (!targetName || !levelVal) {
+              showToast('يرجى إدخال اسم العضو ورقم المستوى المطلوب.', true);
+              return;
+            }
+            try {
+              const r = await api('/api/admin/levels/set-user', {
+                method: 'POST',
+                body: { targetName, level: levelVal }
+              });
+              showToast(`تم تحديث مستوى «${r?.user?.name || targetName}» إلى (${r?.user?.chatLevel || levelVal}) وتصفير عدّاد نقراته بنجاح!`);
+              loadAndPaint();
+            } catch (err) {
+              showToast(err?.message || 'تعذر تحديث مستوى العضو.', true);
+            }
+          });
+        } catch (err) {
+          host.innerHTML = `<div class="form-error">${escapeHtml(err?.message || 'تعذر تحميل بيانات المستويات.')}</div>`;
+        }
+      };
+
+      body.querySelector('#lvlAdmRefreshBtn')?.addEventListener('click', loadAndPaint);
+      loadAndPaint();
     }
 
     function renderConfessionChairTab(body, ov, suite, isOwner) {
