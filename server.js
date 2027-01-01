@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2027010106';
-const ADMIN_PANEL_CACHE_VERSION = '2027010106';
+const APP_SCRIPT_CACHE_VERSION = '2027010107';
+const ADMIN_PANEL_CACHE_VERSION = '2027010107';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -13111,6 +13111,17 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
+const GLOBAL_BROADCAST_RAM_TTL_MS = 120000;
+let latestGlobalBroadcastInRam = null;
+
+function getActiveGlobalBroadcastFromRam(nowMs = Date.now()) {
+  const bc = latestGlobalBroadcastInRam;
+  if (!bc || !bc.id || !bc.content) return null;
+  const ts = Number(bc.ts) || 0;
+  if (ts <= 0 || nowMs - ts > GLOBAL_BROADCAST_RAM_TTL_MS) return null;
+  return bc;
+}
+
 function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textColor, fontFamily } = {}) {
   const clean = String(content || '').trim().slice(0, 500);
   if (!clean) return { ok: false, status: 400, error: 'أدخل نص الإعلان العام.' };
@@ -13123,6 +13134,7 @@ function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textCo
   const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '';
   const nowTs = Date.now();
   const broadcastId = `bc_${nowTs}_${crypto.randomBytes(4).toString('hex')}`;
+  const lightActorAvatar = String(toLightUserCopy(actor)?.avatarUrl || actor?.avatarUrl || '').trim();
   // Unified payload template for owner & all admins — rendered identically in the top-right floating card only.
   const broadcastObj = {
     id: broadcastId,
@@ -13130,7 +13142,7 @@ function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textCo
     content: clean,
     byName: String(actor?.name || 'الإدارة العليا').trim() || 'الإدارة العليا',
     byKey: String(actor?.key || '').trim(),
-    avatarUrl: String(actor?.avatarUrl || '').trim(),
+    avatarUrl: isDataImageUrl(lightActorAvatar) ? '' : lightActorAvatar,
     textColor: cleanTextColor,
     fontFamily: cleanFontFamily,
     cardStyle: cleanCardStyle,
@@ -13139,11 +13151,12 @@ function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textCo
     broadcastOnly: true,
     ts: nowTs
   };
-  db.updateSiteSettings({ last_global_broadcast: broadcastObj });
+  // Store active broadcast in server RAM (db.updateSiteSettings strips unknown keys) so zero DB/Firebase overhead occurs.
+  latestGlobalBroadcastInRam = broadcastObj;
   const pubSettings = db.getPublicSiteSettings();
   if (io) {
     io.emit('global_broadcast', broadcastObj);
-    io.emit('settings', toLightSettingsCopy(pubSettings));
+    io.emit('settings', { ...toLightSettingsCopy(pubSettings), last_global_broadcast: broadcastObj });
   }
   // Global admin announcements display ONLY in the floating top-right card, never as normal chat messages.
   db.addAdminLog({
@@ -14390,15 +14403,8 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
   const needRoomUsers = clientRoomUsersSeq !== curRoomUsersSeq;
 
   const curSettings = db.getSiteSettings();
-  const recentBc = curSettings?.last_global_broadcast;
-  const recentBcTs = recentBc && typeof recentBc === 'object' ? Number(recentBc.ts) || 0 : 0;
-  const shouldIncludeBcSettings = Boolean(
-    recentBc &&
-    recentBc.id &&
-    recentBc.content &&
-    recentBcTs > 0 &&
-    nowMs - recentBcTs <= 180000
-  );
+  const recentBc = getActiveGlobalBroadcastFromRam(nowMs);
+  const shouldIncludeBcSettings = Boolean(recentBc);
 
   return res.json({
     ok: true,
@@ -14419,7 +14425,7 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     updatedMessages: toLightMessagesList(updatedMessages),
     activeMute: buildSanitizedMutePayload(activeMute, roomId),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
-    settings: shouldIncludeBcSettings ? toLightSettingsCopy(db.getPublicSiteSettings(curSettings)) : undefined,
+    settings: shouldIncludeBcSettings ? { ...toLightSettingsCopy(db.getPublicSiteSettings(curSettings)), last_global_broadcast: recentBc } : undefined,
     lastGlobalBroadcast: shouldIncludeBcSettings ? recentBc : undefined,
     quizBot: {
       active: Boolean(qBot && qBot.active),
@@ -16606,6 +16612,10 @@ io.on('connection', (socket) => {
   socket.emit('online_users', buildGlobalOnlineUsers(viewerIsOwner));
   socket.emit('rooms', buildRoomsPayload(viewerIsOwner));
   socket.emit('app_version', { version: BUILD_ASSET_VERSION });
+  const activeGlobalBroadcast = getActiveGlobalBroadcastFromRam();
+  if (activeGlobalBroadcast) {
+    socket.emit('global_broadcast', activeGlobalBroadcast);
+  }
 
   socket.on('join_room', async (payload = {}, ack) => {
     try {

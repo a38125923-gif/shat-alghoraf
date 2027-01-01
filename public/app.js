@@ -6153,16 +6153,19 @@
     const lastBcId = lastBc && lastBc.content
       ? String(lastBc.id || parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) || '')
       : '';
-    if (!state._hasInitSettingsBroadcast) {
-      state._hasInitSettingsBroadcast = true;
-      state._lastSettingsBroadcastId = lastBcId;
-      const lastBcTs = lastBc ? parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) : 0;
-      if (lastBc && lastBc.content && lastBcTs > 0 && lastBcTs >= sessionStartTime - SESSION_ALERT_GRACE_MS) {
-        showGlobalBroadcastPopup(lastBc);
+    if (state.token && state.user && lastBc && lastBc.content) {
+      const lastBcTs = parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at);
+      const isFreshWithin2Min = lastBcTs > 0 && Date.now() - lastBcTs <= 120000;
+      if (!state._hasInitSettingsBroadcast) {
+        state._hasInitSettingsBroadcast = true;
+        state._lastSettingsBroadcastId = lastBcId;
+        if (isFreshWithin2Min) {
+          showGlobalBroadcastPopup(lastBc, { isLive: true });
+        }
+      } else if (lastBcId && lastBcId !== state._lastSettingsBroadcastId) {
+        state._lastSettingsBroadcastId = lastBcId;
+        showGlobalBroadcastPopup(lastBc, { isLive: true });
       }
-    } else if (lastBc && lastBc.content && lastBcId && lastBcId !== state._lastSettingsBroadcastId) {
-      state._lastSettingsBroadcastId = lastBcId;
-      showGlobalBroadcastPopup(lastBc, { isLive: true });
     }
 
     syncChatComposerLockState();
@@ -6405,7 +6408,11 @@
 
     syncBroadcastPopupThemeClass();
     $('urgentBroadcastBar')?.classList.add('hidden');
-    playNotificationChime('admin_notice', { dedupKey: `admin_bc:${bcId}` });
+    try {
+      playNotificationChime('admin_notice', { dedupKey: `admin_bc:${bcId}` });
+    } catch {
+      // ignore audio restrictions on guest browsers
+    }
 
     const closePopup = () => {
       markBroadcastSeen(bcId);
@@ -19138,6 +19145,10 @@
 
     persistSessionState(state.user, token, state.sessionId);
     ensureChatAppShellMounted();
+    state._hasInitSettingsBroadcast = false;
+    state._lastSettingsBroadcastId = '';
+    ensureGlobalBroadcastPopupMounted();
+    syncBroadcastPopupThemeClass();
     $('authView')?.classList.add('hidden');
     $('appView')?.classList.remove('hidden');
     connectRealtime(targetInitialRoom, { isSessionRestore: !opts?.freshLogin });
@@ -19226,6 +19237,8 @@
     sentProfileLikeNotifKeys.clear();
     displayedIds.clear();
     resetSessionAlertGuard();
+    state._hasInitSettingsBroadcast = false;
+    state._lastSettingsBroadcastId = '';
     _telemetryCapturedForKey = '';
     _ownerTelemetryCache = { ts: 0, telDocs: [], suiteData: null };
     state.pmDraftByPartner = {};
