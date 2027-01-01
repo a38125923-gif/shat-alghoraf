@@ -6150,9 +6150,19 @@
     }
 
     const lastBc = s.last_global_broadcast;
-    const lastBcTs = lastBc ? parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) : 0;
-    if (lastBc && lastBc.content && lastBcTs > 0 && lastBcTs >= sessionStartTime - SESSION_ALERT_GRACE_MS) {
-      showGlobalBroadcastPopup(lastBc);
+    const lastBcId = lastBc && lastBc.content
+      ? String(lastBc.id || parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) || '')
+      : '';
+    if (!state._hasInitSettingsBroadcast) {
+      state._hasInitSettingsBroadcast = true;
+      state._lastSettingsBroadcastId = lastBcId;
+      const lastBcTs = lastBc ? parseAlertTimestampMs(lastBc.ts ?? lastBc.at ?? lastBc.created_at_ms ?? lastBc.created_at) : 0;
+      if (lastBc && lastBc.content && lastBcTs > 0 && lastBcTs >= sessionStartTime - SESSION_ALERT_GRACE_MS) {
+        showGlobalBroadcastPopup(lastBc);
+      }
+    } else if (lastBc && lastBc.content && lastBcId && lastBcId !== state._lastSettingsBroadcastId) {
+      state._lastSettingsBroadcastId = lastBcId;
+      showGlobalBroadcastPopup(lastBc, { isLive: true });
     }
 
     syncChatComposerLockState();
@@ -6360,6 +6370,8 @@
     overlay.style.cssText = 'position:fixed !important;top:64px !important;right:12px !important;left:auto !important;bottom:auto !important;width:92% !important;max-width:380px !important;z-index:9999 !important;display:block !important;transform:none !important;pointer-events:auto !important;background:transparent !important;padding:0 !important;margin:0 !important;box-sizing:border-box !important;';
     card.className = 'broadcast-popup-card classic-admin-bc-card';
     card.removeAttribute('style');
+    const bodyEl = card.querySelector('.classic-bc-body');
+    if (bodyEl) bodyEl.removeAttribute('style');
     if (titleEl) {
       titleEl.textContent = titleText;
       titleEl.removeAttribute('style');
@@ -19041,6 +19053,7 @@
         },
         onGlobalBroadcast(payload) {
           if (!payload || !payload.content) return;
+          if (payload.id) state._lastSettingsBroadcastId = String(payload.id);
           showGlobalBroadcastPopup(payload, { isLive: true });
         },
         onForcedRoomMove(rid) {

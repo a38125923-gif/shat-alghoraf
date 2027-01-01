@@ -930,22 +930,33 @@
       #globalBroadcastPopupOverlay.hidden {
         display: none !important;
       }
-      #globalBroadcastPopupCard {
+      #globalBroadcastPopupCard,
+      #globalBroadcastPopupCard.classic-admin-bc-card {
         width: 100% !important;
         max-width: 380px !important;
         margin: 0 !important;
+        padding: 0 !important;
         border-radius: 14px !important;
         overflow: hidden !important;
         position: relative !important;
         direction: rtl !important;
-        font-family: inherit;
+        font-family: inherit !important;
+        text-align: right !important;
         transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
       }
       #globalBroadcastPopupCard .classic-bc-body {
         display: flex !important;
         align-items: flex-start !important;
         gap: 10px !important;
+        background: transparent !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
         padding: 12px 12px 12px 46px !important;
+        text-align: right !important;
+      }
+      #globalBroadcastPopupCard .classic-bc-text-col {
+        background: transparent !important;
+        color: inherit !important;
       }
       #globalBroadcastPopupCard .classic-bc-avatar-box {
         width: 44px !important;
@@ -1101,6 +1112,29 @@
       body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupAvatarFallback,
       #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupAvatarFallback {
         color: #ffd54f !important;
+      }
+      /* Ensure inner body & text columns never inherit the legacy #f3f4f6 gray box */
+      #globalBroadcastPopupCard .classic-bc-body,
+      #globalBroadcastPopupCard .classic-bc-text-col,
+      #globalBroadcastPopupCard .classic-bc-sender,
+      #globalBroadcastPopupCard .classic-bc-content {
+        background: transparent !important;
+        margin: 0 !important;
+        max-height: 44vh;
+        overflow-y: auto;
+      }
+      #globalBroadcastPopupCard .classic-bc-body {
+        padding: 12px 12px 12px 46px !important;
+        overflow: visible !important;
+        max-height: none !important;
+      }
+      #globalBroadcastPopupCard .classic-bc-text-col {
+        overflow: visible !important;
+        max-height: none !important;
+      }
+      #globalBroadcastPopupCard .classic-bc-sender {
+        overflow: visible !important;
+        max-height: none !important;
       }
     </style>
     <style id="dynamicCmsCss"></style>
@@ -1424,7 +1458,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=2027010105" defer></script>
+    <script src="/app.js?v=2027010106" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

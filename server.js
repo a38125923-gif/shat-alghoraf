@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2027010105';
-const ADMIN_PANEL_CACHE_VERSION = '2027010105';
+const APP_SCRIPT_CACHE_VERSION = '2027010106';
+const ADMIN_PANEL_CACHE_VERSION = '2027010106';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -14389,6 +14389,17 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
   const needOnline = clientPresenceSeq !== presenceSeq;
   const needRoomUsers = clientRoomUsersSeq !== curRoomUsersSeq;
 
+  const curSettings = db.getSiteSettings();
+  const recentBc = curSettings?.last_global_broadcast;
+  const recentBcTs = recentBc && typeof recentBc === 'object' ? Number(recentBc.ts) || 0 : 0;
+  const shouldIncludeBcSettings = Boolean(
+    recentBc &&
+    recentBc.id &&
+    recentBc.content &&
+    recentBcTs > 0 &&
+    nowMs - recentBcTs <= 180000
+  );
+
   return res.json({
     ok: true,
     ts: nowMs,
@@ -14408,10 +14419,12 @@ app.post('/api/chat/heartbeat', requireAuth, (req, res) => {
     updatedMessages: toLightMessagesList(updatedMessages),
     activeMute: buildSanitizedMutePayload(activeMute, roomId),
     unreadNotifCount: db.getUnreadNotificationCount(entry.key),
+    settings: shouldIncludeBcSettings ? toLightSettingsCopy(db.getPublicSiteSettings(curSettings)) : undefined,
+    lastGlobalBroadcast: shouldIncludeBcSettings ? recentBc : undefined,
     quizBot: {
       active: Boolean(qBot && qBot.active),
       hintSent: Boolean(qBot && qBot.hintSent),
-      enabledSetting: Number(db.getSiteSettings().quiz_bot_enabled) !== 0
+      enabledSetting: Number(curSettings.quiz_bot_enabled) !== 0
     },
     confessionChair: getPublicConfessionChairState(roomId)
   });
