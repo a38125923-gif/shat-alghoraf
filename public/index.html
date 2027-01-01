@@ -1201,13 +1201,36 @@
 
     <div id="webrtcAudioContainer" class="webrtc-audio-host" aria-hidden="true"></div>
 
+    <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="position:fixed;top:64px;right:12px;left:auto;bottom:auto;width:92%;max-width:380px;z-index:9999;display:none;transform:none;pointer-events:auto;background:transparent;padding:0;margin:0;box-sizing:border-box;">
+      <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card" style="width:100%;max-width:380px;margin:0;border-radius:14px;background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(251,191,36,0.55);box-shadow:0 12px 32px rgba(0,0,0,0.45);overflow:hidden;position:relative;direction:rtl;">
+        <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق" style="position:absolute;top:8px;left:8px;width:28px;height:28px;min-width:28px;min-height:28px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(30,41,59,0.9);color:#f8fafc;font-size:18px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;z-index:2;">&times;</button>
+        <div class="classic-bc-body" style="display:flex;align-items:flex-start;gap:10px;padding:12px 12px 12px 44px;">
+          <div class="classic-bc-avatar-box" style="width:44px;height:44px;min-width:44px;border-radius:50%;overflow:hidden;border:2px solid rgba(251,191,36,0.75);background:#1e293b;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800;font-size:18px;color:#fbbf24;"><i class="fa-solid fa-user-shield"></i></span>
+          </div>
+          <div class="classic-bc-text-col" style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+              <span id="gbPopupTitle" style="font-size:11px;font-weight:800;color:#fbbf24;background:rgba(251,191,36,0.16);border:1px solid rgba(251,191,36,0.35);padding:1px 7px;border-radius:999px;">📢 إعلان إداري</span>
+              <span id="gbPopupSender" class="classic-bc-sender" style="font-size:12.5px;font-weight:800;color:#ffffff;">الإدارة العليا</span>
+            </div>
+            <div id="gbPopupContent" class="classic-bc-content" style="font-size:13.5px;line-height:1.5;color:#f1f5f9;word-break:break-word;white-space:pre-wrap;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="profileMediaZoomOverlay" role="dialog" aria-modal="true" aria-label="عرض الصورة بالحجم الكامل" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.88);display:none;align-items:center;justify-content:center;z-index:10000;cursor:zoom-out;padding:12px;box-sizing:border-box;">
+      <img id="profileMediaZoomImg" alt="" decoding="async" style="max-width:96%;max-height:94%;width:auto;height:auto;object-fit:contain;border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,0.65);pointer-events:auto;" />
+    </div>
+
     <div id="toastContainer" class="toast-container"></div>
     <div id="pmCompactToastContainer" class="pm-compact-toast-wrap" aria-live="polite"></div>
 
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=20261231" defer></script>
+    <script src="/app.js?v=20270101" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];

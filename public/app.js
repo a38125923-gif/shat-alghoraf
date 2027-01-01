@@ -6257,30 +6257,25 @@
   }
 
   function ensureGlobalBroadcastPopupMounted() {
-    if (!state.token || !state.user) return null;
     let overlay = $('globalBroadcastPopupOverlay');
     if (overlay) return overlay;
     const host = document.createElement('div');
     host.innerHTML = `
-      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle">
-        <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card">
-          <div class="classic-bc-header">
-            <span class="classic-bc-hdr-icon" aria-hidden="true"><i class="fa-solid fa-users"></i></span>
-            <h2 id="gbPopupTitle" class="classic-bc-hdr-title">إعلان إداري للجميع</h2>
-            <span class="classic-bc-hdr-icon" aria-hidden="true">📢</span>
-          </div>
-          <div class="classic-bc-body">
-            <div class="classic-bc-avatar-box">
-              <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" />
-              <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback"><i class="fa-solid fa-user-shield"></i></span>
+      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="position:fixed;top:64px;right:12px;left:auto;bottom:auto;width:92%;max-width:380px;z-index:9999;display:none;transform:none;pointer-events:auto;background:transparent;padding:0;margin:0;box-sizing:border-box;">
+        <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card" style="width:100%;max-width:380px;margin:0;border-radius:14px;background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(251,191,36,0.55);box-shadow:0 12px 32px rgba(0,0,0,0.45);overflow:hidden;position:relative;direction:rtl;">
+          <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق" style="position:absolute;top:8px;left:8px;width:28px;height:28px;min-width:28px;min-height:28px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(30,41,59,0.9);color:#f8fafc;font-size:18px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;z-index:2;">&times;</button>
+          <div class="classic-bc-body" style="display:flex;align-items:flex-start;gap:10px;padding:12px 12px 12px 44px;">
+            <div class="classic-bc-avatar-box" style="width:44px;height:44px;min-width:44px;border-radius:50%;overflow:hidden;border:2px solid rgba(251,191,36,0.75);background:#1e293b;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+              <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" style="width:100%;height:100%;object-fit:cover;display:block;" />
+              <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800;font-size:18px;color:#fbbf24;"><i class="fa-solid fa-user-shield"></i></span>
             </div>
-            <div class="classic-bc-text-col">
-              <div id="gbPopupSender" class="classic-bc-sender">الإدارة العليا</div>
-              <div id="gbPopupContent" class="classic-bc-content"></div>
+            <div class="classic-bc-text-col" style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+                <span id="gbPopupTitle" style="font-size:11px;font-weight:800;color:#fbbf24;background:rgba(251,191,36,0.16);border:1px solid rgba(251,191,36,0.35);padding:1px 7px;border-radius:999px;">📢 إعلان إداري</span>
+                <span id="gbPopupSender" class="classic-bc-sender" style="font-size:12.5px;font-weight:800;color:#ffffff;">الإدارة العليا</span>
+              </div>
+              <div id="gbPopupContent" class="classic-bc-content" style="font-size:13.5px;line-height:1.5;color:#f1f5f9;word-break:break-word;white-space:pre-wrap;"></div>
             </div>
-          </div>
-          <div class="classic-bc-footer">
-            <button type="button" id="gbPopupCloseBtn" class="classic-bc-close-btn">إغلاق</button>
           </div>
         </div>
       </div>
@@ -6293,7 +6288,10 @@
   }
 
   function hideGlobalBroadcastPopup() {
-    $('globalBroadcastPopupOverlay')?.remove();
+    const overlay = $('globalBroadcastPopupOverlay');
+    if (!overlay) return;
+    overlay.classList.add('hidden');
+    overlay.style.display = 'none';
   }
 
   function showGlobalBroadcastPopup(payload) {
@@ -6332,11 +6330,12 @@
 
     const content = String(payload.content || '').trim();
     const byName = String(payload.byName || 'الإدارة العليا').trim();
-    const avatarUrl = resolveBroadcastSenderAvatar(payload, byName);
+    const avatarUrl = String(payload.avatarUrl || '').trim() || resolveBroadcastSenderAvatar(payload, byName);
 
     overlay.className = 'broadcast-popup-overlay broadcast-corner-overlay';
+    overlay.style.cssText = 'position:fixed;top:64px;right:12px;left:auto;bottom:auto;width:92%;max-width:380px;z-index:9999;display:block;transform:none;pointer-events:auto;background:transparent;padding:0;margin:0;box-sizing:border-box;';
     card.className = 'broadcast-popup-card classic-admin-bc-card';
-    if (titleEl) titleEl.textContent = 'إعلان إداري للجميع';
+    if (titleEl) titleEl.textContent = '📢 إعلان إداري';
     if (senderEl) senderEl.textContent = byName;
     contentEl.textContent = content;
 
@@ -6344,16 +6343,19 @@
       if (avatarUrl) {
         avatarImg.src = avatarUrl;
         avatarImg.classList.remove('hidden');
+        avatarImg.style.display = 'block';
         avatarFallback.classList.add('hidden');
+        avatarFallback.style.display = 'none';
       } else {
         avatarImg.classList.add('hidden');
+        avatarImg.style.display = 'none';
         avatarFallback.textContent = byName.charAt(0) || 'إ';
         avatarFallback.classList.remove('hidden');
+        avatarFallback.style.display = 'inline-flex';
       }
     }
 
     $('urgentBroadcastBar')?.classList.add('hidden');
-    overlay.classList.remove('hidden');
     playNotificationChime('admin_notice', { dedupKey: `admin_bc:${bcId}` });
 
     const closePopup = () => {
@@ -8501,6 +8503,40 @@
     }
   }
 
+  function ensureYtPlayerDetachedForAudio() {
+    const ytPlayer = $('ytPlayerContainer');
+    const ytIframe = $('ytIframe');
+    if (!ytPlayer) return null;
+    if (ytIframe) {
+      ytIframe.setAttribute('playsinline', '1');
+      ytIframe.setAttribute('webkit-playsinline', '1');
+      ytIframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+    }
+    // Critical for Chrome/Safari iOS/Firefox/Samsung Internet:
+    // Never keep playing iframe inside #roomYoutubeBar (which uses display:none when closed!)
+    if (ytPlayer.parentElement !== document.body) {
+      document.body.appendChild(ytPlayer);
+    }
+    ytPlayer.style.cssText = 'position:fixed;right:0;bottom:0;width:200px;height:120px;transform:translate3d(0,100%,0);opacity:0.01;pointer-events:none;overflow:hidden;border:0;z-index:0;';
+    if (ytIframe) {
+      ytIframe.style.cssText = 'width:200px;height:120px;border:0;';
+    }
+    return ytPlayer;
+  }
+
+  function notifyYtListeningHandshake() {
+    const iframe = $('ytIframe');
+    if (!iframe?.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: 'listening', id: 'ytIframe' }),
+        '*'
+      );
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }
+
   function renderListenerAudioCtrlBar() {
     const micsBtn = $('listenerMuteMicsBtn');
     const ytBtn = $('listenerMuteYtBtn');
@@ -8579,17 +8615,19 @@
 
       $('roomYoutubeBar')?.classList.toggle('hidden', !(state.ytBarOpen && canSearchYt));
 
-      // Never hide YouTube player with display:none while playing so mobile background audio stays alive
-      if (ytPlayer) {
-        ytPlayer.classList.remove('hidden');
-        ytPlayer.classList.add('yt-audio-only-frame');
+      // Detach onto document.body and keep non-zero rendered frame so Chrome/Safari iOS/Firefox/Samsung Internet play audio reliably
+      const detachedYtPlayer = ensureYtPlayerDetachedForAudio() || ytPlayer;
+      if (detachedYtPlayer) {
+        detachedYtPlayer.classList.remove('hidden');
+        detachedYtPlayer.classList.add('yt-audio-only-frame');
       }
       if (compactCloseBtn) {
         compactCloseBtn.classList.toggle('hidden', showMiniBar);
       }
 
       const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
-      const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}${state.listenerYtMuted ? '&mute=1' : ''}`;
+      const muteParam = state.listenerYtMuted ? '&mute=1' : '&mute=0';
+      const targetSrc = `https://www.youtube.com/embed/${encodeURIComponent(r.youtube_video_id)}?autoplay=1&playsinline=1&webkit-playsinline=1&enablejsapi=1&rel=0${originParam}${muteParam}`;
       const isPendingSameVideo = Boolean(
         ytIframe &&
         ytIframe.dataset.videoId === r.youtube_video_id &&
@@ -8598,22 +8636,24 @@
       if (ytIframe && isPendingSameVideo) {
         ytIframe.dataset.streamKey = streamKey;
         delete ytIframe.dataset.pendingAt;
+        notifyYtListeningHandshake();
         if (state.listenerYtMuted) {
           sendYoutubeCommand('mute');
         } else {
-          sendYoutubeCommand('setVolume', [100]);
           sendYoutubeCommand('unMute');
           if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
         }
       } else if (ytIframe && ytIframe.dataset.streamKey !== streamKey) {
+        ytIframe.setAttribute('playsinline', '1');
+        ytIframe.setAttribute('webkit-playsinline', '1');
         ytIframe.src = targetSrc;
         ytIframe.dataset.videoId = r.youtube_video_id;
         ytIframe.dataset.streamKey = streamKey;
       } else if (ytIframe) {
+        notifyYtListeningHandshake();
         if (state.listenerYtMuted) {
           sendYoutubeCommand('mute');
         } else {
-          sendYoutubeCommand('setVolume', [100]);
           sendYoutubeCommand('unMute');
           if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
         }
@@ -8624,6 +8664,7 @@
       if (ytPlayer) {
         ytPlayer.classList.add('hidden');
         ytPlayer.classList.remove('yt-audio-only-frame');
+        ytPlayer.style.display = 'none';
       }
       if (ytIframe && ytIframe.getAttribute('src') && ytIframe.getAttribute('src') !== 'about:blank') {
         ytIframe.src = 'about:blank';
@@ -8691,19 +8732,21 @@
           state.ytMicPaused = false;
           unlockMobileAudioPlayback();
 
-          const ytPlayerEl = $('ytPlayerContainer');
+          const ytPlayerEl = ensureYtPlayerDetachedForAudio() || $('ytPlayerContainer');
           const ytIframeEl = $('ytIframe');
           if (ytPlayerEl) {
             ytPlayerEl.classList.remove('hidden');
             ytPlayerEl.classList.add('yt-audio-only-frame');
           }
           if (ytIframeEl && videoId) {
+            ytIframeEl.setAttribute('playsinline', '1');
+            ytIframeEl.setAttribute('webkit-playsinline', '1');
             const originParam = `&origin=${encodeURIComponent(window.location.origin)}`;
-            ytIframeEl.src = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&enablejsapi=1&rel=0${originParam}`;
+            ytIframeEl.src = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&webkit-playsinline=1&enablejsapi=1&rel=0&mute=0${originParam}`;
             ytIframeEl.dataset.videoId = videoId;
             ytIframeEl.dataset.streamKey = `pending:${videoId}`;
             ytIframeEl.dataset.pendingAt = String(Date.now());
-            sendYoutubeCommand('setVolume', [100]);
+            notifyYtListeningHandshake();
             sendYoutubeCommand('unMute');
             sendYoutubeCommand('playVideo');
           }
@@ -9178,10 +9221,11 @@
     }
     const r = state.currentRoom;
     if (r?.youtube_video_id && r?.youtube_is_playing) {
+      ensureYtPlayerDetachedForAudio();
+      notifyYtListeningHandshake();
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
-        sendYoutubeCommand('setVolume', [100]);
         sendYoutubeCommand('unMute');
         if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
       }
@@ -12129,9 +12173,9 @@
             <button type="button" id="quBackToCustomizeBtn" class="btn-secondary btn-xs">العودة للتعديل</button>
           </div>
         ` : ''}
-        <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}');background-size:cover;background-position:center;width:100%;` : ''}">
+        <div class="profile-cover-hero${u.coverUrl ? ' has-cover-img' : ''}" id="quCoverHero" style="${u.coverUrl ? `background-image:url('${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}');background-size:cover;background-position:center;width:100%;cursor:pointer;` : ''}">
           ${isTargetOwnerGalaxy ? '<div class="owner-cosmic-cover-vortex" aria-hidden="true"></div>' : ''}
-          ${u.coverUrl ? `<img src="${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}" class="profile-cover-img" loading="lazy" decoding="async" alt="" />` : ''}
+          ${u.coverUrl ? `<img src="${escapeHtml(withSafeExternalCacheBust(u.coverUrl, getUserMediaBustToken(u)))}" class="profile-cover-img" loading="lazy" decoding="async" alt="" style="cursor:pointer;" />` : ''}
           <div class="profile-cover-overlay"></div>
           <div class="profile-cover-top-actions cover-actions-left">
             <button type="button" class="hero-circle-glass-btn cover-close-x-btn" id="quHeroCloseBtn" title="إغلاق">✕</button>
@@ -12153,7 +12197,7 @@
         <div class="profile-centered-identity">
           <div class="profile-avatar-85-stage${isTargetOwnerGalaxy ? ' owner-cosmic-avatar-stage' : ''}">
             ${isTargetOwnerGalaxy ? '<span class="owner-avatar-cosmic-halo" aria-hidden="true"></span>' : ''}
-            <span id="quAvatarRenderSlot">${formatAvatarHTML(u, 'profile-avatar-85')}</span>
+            <span id="quAvatarRenderSlot" style="cursor:pointer;">${formatAvatarHTML(u, 'profile-avatar-85')}</span>
             ${canSupremeManageMedia ? `
               <div class="avatar-inner-actions">
                 <label for="quOwnerAvatarFile" id="quOwnerUploadAvatarBtn" class="avatar-cam-pill-btn" role="button" tabindex="0" title="تغيير صورة العضو">
@@ -20151,7 +20195,7 @@
             </div>
             <div id="ytPlayerContainer" class="yt-player-wrap hidden">
               <button type="button" id="ytCompactCloseBtn" class="yt-compact-close-btn" title="إغلاق المشغل"><i class="fa-solid fa-xmark"></i></button>
-              <iframe id="ytIframe" src="about:blank" title="YouTube Player" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+              <iframe id="ytIframe" src="about:blank" title="YouTube Player" playsinline="1" webkit-playsinline="1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
             </div>
           </div>
         </section>
@@ -21453,7 +21497,8 @@
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
-        sendYoutubeCommand('setVolume', [100]);
+        unlockMobileAudioPlayback();
+        notifyYtListeningHandshake();
         sendYoutubeCommand('unMute');
         if (!state.ytMicPaused && state.currentRoom?.youtube_is_playing) {
           sendYoutubeCommand('playVideo');
@@ -21470,16 +21515,17 @@
       const hasPendingYt = Boolean(iframeEl?.dataset?.videoId && String(iframeEl?.dataset?.streamKey || '').startsWith('pending:'));
       if (hasRoomYt || hasPendingYt) {
         const syncYtAudioState = () => {
+          notifyYtListeningHandshake();
           if (state.listenerYtMuted) {
             sendYoutubeCommand('mute');
           } else {
-            sendYoutubeCommand('setVolume', [100]);
             sendYoutubeCommand('unMute');
             if (!state.ytMicPaused) sendYoutubeCommand('playVideo');
           }
         };
         setTimeout(syncYtAudioState, 250);
         setTimeout(syncYtAudioState, 900);
+        setTimeout(syncYtAudioState, 1800);
       }
     });
 
@@ -21590,7 +21636,8 @@
       if (state.listenerYtMuted) {
         sendYoutubeCommand('mute');
       } else {
-        sendYoutubeCommand('setVolume', [100]);
+        unlockMobileAudioPlayback();
+        notifyYtListeningHandshake();
         sendYoutubeCommand('unMute');
         if (!state.ytMicPaused && state.currentRoom?.youtube_is_playing) {
           sendYoutubeCommand('playVideo');
@@ -22508,6 +22555,92 @@
     // Global mobile audio autoplay unlock on user interaction
     ['pointerdown', 'touchstart', 'click'].forEach((evt) => {
       document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
+    });
+
+    // Full-screen tap-to-zoom for profile avatar and cover photo (both own & other users)
+    const getZoomOverlay = () => {
+      let ov = $('profileMediaZoomOverlay');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'profileMediaZoomOverlay';
+        ov.setAttribute('role', 'dialog');
+        ov.setAttribute('aria-modal', 'true');
+        ov.setAttribute('aria-label', 'عرض الصورة بالحجم الكامل');
+        ov.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.88);display:none;align-items:center;justify-content:center;z-index:10000;cursor:zoom-out;padding:12px;box-sizing:border-box;';
+        const zi = document.createElement('img');
+        zi.id = 'profileMediaZoomImg';
+        zi.decoding = 'async';
+        zi.style.cssText = 'max-width:96%;max-height:94%;width:auto;height:auto;object-fit:contain;border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,0.65);pointer-events:auto;';
+        ov.appendChild(zi);
+        document.body.appendChild(ov);
+      }
+      return ov;
+    };
+    const isUsableZoomSrc = (s) => {
+      const clean = String(s || '').trim();
+      if (!clean) return false;
+      if (clean.startsWith('data:image/gif;base64,R0lGODlhAQABAI')) return false;
+      if (typeof DEFAULT_ROOM_SVG === 'string' && clean === DEFAULT_ROOM_SVG) return false;
+      return true;
+    };
+    const openProfileMediaZoom = (src, alt = '') => {
+      if (!isUsableZoomSrc(src)) return;
+      const ov = getZoomOverlay();
+      const zi = $('profileMediaZoomImg');
+      if (zi) {
+        zi.src = String(src).trim();
+        zi.alt = String(alt || '');
+      }
+      ov.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;z-index:10000;cursor:zoom-out;padding:12px;box-sizing:border-box;';
+    };
+    const closeProfileMediaZoom = () => {
+      const ov = $('profileMediaZoomOverlay');
+      if (!ov) return;
+      ov.style.display = 'none';
+      const zi = $('profileMediaZoomImg');
+      if (zi) zi.removeAttribute('src');
+    };
+    document.addEventListener('click', (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('#profileMediaZoomOverlay')) {
+        closeProfileMediaZoom();
+        return;
+      }
+      if (target.closest('button, label, input, a, .hero-circle-glass-btn, .avatar-inner-actions, .profile-cover-top-actions, .profile-cover-top-right')) {
+        return;
+      }
+      // Avatar click on other user's profile or own profile
+      const avSlot = target.closest('#quAvatarRenderSlot, #custPreviewAvatarWrap');
+      if (avSlot) {
+        const avImg = avSlot.querySelector('img');
+        if (avImg && !avImg.classList.contains('hidden')) {
+          const src = avImg.currentSrc || avImg.getAttribute('src') || '';
+          if (isUsableZoomSrc(src)) {
+            e.stopPropagation();
+            openProfileMediaZoom(src, avImg.alt || 'الصورة الشخصية');
+          }
+        }
+        return;
+      }
+      // Cover photo click on other user's profile or own profile
+      const coverEl = target.closest('#quCoverHero, #custCoverHero');
+      if (coverEl) {
+        const covImg = coverEl.querySelector('img.profile-cover-img');
+        let src = covImg && !covImg.classList.contains('hidden') ? (covImg.currentSrc || covImg.getAttribute('src') || '') : '';
+        if (!isUsableZoomSrc(src)) {
+          const bg = String(coverEl.style?.backgroundImage || '');
+          const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+          if (m && m[1]) src = m[1];
+        }
+        if (isUsableZoomSrc(src)) {
+          e.stopPropagation();
+          openProfileMediaZoom(src, 'صورة الغلاف');
+        }
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeProfileMediaZoom();
     });
 
     // Global broken-image SVG fallback protection (retry transient /api/media/ errors once first)

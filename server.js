@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '20261231';
-const ADMIN_PANEL_CACHE_VERSION = '20261231';
+const APP_SCRIPT_CACHE_VERSION = '20270101';
+const ADMIN_PANEL_CACHE_VERSION = '20270101';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -2056,6 +2056,8 @@ const roomActivitySpam = new Map(); // key -> { count, resetAt }
 const floodTimestampsByKey = new Map(); // key -> [timestamps]
 const lastAcceptedMsgTimeByKey = new Map(); // key -> last accepted message timestamp ms
 const FAST_MSG_COOLDOWN_MS = 3000;
+const lastDisconnectTimeByKey = new Map(); // registered user key -> last disconnect timestamp ms
+const WELCOME_BACK_MIN_ABSENCE_MS = 3600000; // 1 hour (3,600,000 ms)
 const lastMessageRewardByUser = new Map(); // userId/key -> { text, at }
 const guestShadowMutedKeys = new Set();
 const guestFrozenKeys = new Set();
@@ -13393,6 +13395,8 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       title: cleanTitle,
       content: clean,
       byName: actor.name,
+      byKey: actor.key,
+      avatarUrl: actor.avatarUrl || '',
       textColor: cleanTextColor,
       fontFamily: cleanFontFamily,
       cardStyle: cleanCardStyle,
@@ -13404,25 +13408,7 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
       io.emit('settings', toLightSettingsCopy(pubSettings));
       io.emit('global_broadcast', broadcastObj);
     }
-    for (const r of db.getAllRooms()) {
-      db.addMessage({
-        roomId: r.id,
-        senderKey: actor.key,
-        senderName: actor.name,
-        senderRole: 'site_owner',
-        nameColor: '#fbbf24',
-        textColor: cleanTextColor,
-        fontFamily: cleanFontFamily,
-        nameBgColor: '#18181b',
-        avatarUrl: actor.avatarUrl,
-        avatarFrame: actor.avatarFrame,
-        isAdminNotice: true,
-        broadcastStyle: cleanCardStyle,
-        broadcastTitle: cleanTitle,
-        msgType: 'text',
-        content: `📢 ${cleanTitle}: ${clean}`
-      });
-    }
+    // Global admin announcements display ONLY in the floating top-right card, never as normal chat messages.
     db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إعلان عام لكل الغرف', details: `${cleanTitle}: ${clean.slice(0, 60)}` });
     await db.flushWrites();
     return res.json({ ok: true, broadcast: broadcastObj });
@@ -14073,18 +14059,20 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
 
   let royalEntrance = null;
   let joinNotice = null;
-  if (!isSilentReconnect && !rejoiningSameRoom && !recentlyInSameRoom && oldRoomId !== targetRoomId && !isStealthEntry(entry)) {
+  const isRegisteredUserForWelcome = String(entry.key || '').startsWith('user:');
+  const recordedDisconnectAt = isRegisteredUserForWelcome ? Number(lastDisconnectTimeByKey.get(entry.key) || 0) : 0;
+  const absentOverOneHour = recordedDisconnectAt > 0 && (Date.now() - recordedDisconnectAt >= WELCOME_BACK_MIN_ABSENCE_MS);
+  if (isRegisteredUserForWelcome && absentOverOneHour && !isStealthEntry(entry)) {
+    // Clear immediately so switching rooms does not repeat the welcome-back message
+    lastDisconnectTimeByKey.delete(entry.key);
     const rank = db.getRankByKey(entry.role);
     const isOwnerJoin = entry.role === 'site_owner';
-    const customJoinTpl = String(db.getSiteSettings().owner_join_message || '').trim();
-    const ownerJoinText = customJoinTpl
-      ? customJoinTpl.includes('[الاسم]')
-        ? customJoinTpl.replace(/\[الاسم\]/g, entry.name)
-        : customJoinTpl.includes('{name}')
-          ? customJoinTpl.replace(/\{name\}/g, entry.name)
-          : `${customJoinTpl} • ${entry.name}`
-      : `انضم إلى الغرفه مؤسس ومالك الشات ${entry.name} • أهلاً بك`;
-
+    const noticeText = `انضم ${entry.name} للغرفة برتبة ${rank.label}`;
+    joinNotice = {
+      kind: isOwnerJoin ? 'royal_join' : 'join',
+      text: noticeText,
+      joinMessage: noticeText
+    };
     if (isOwnerJoin) {
       royalEntrance = toLightUserCopy({
         roomId: targetRoomId,
@@ -14095,7 +14083,7 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
         role: entry.role,
         avatarUrl: entry.avatarUrl || '',
         rankLabel: rank.label,
-        joinMessage: ownerJoinText,
+        joinMessage: noticeText,
         fireGlow: true,
         ts: Date.now()
       });
@@ -14103,12 +14091,6 @@ function movePresenceToRoom(entry, targetRoomId, telemetry = {}, isSilentReconne
         io.to(targetRoomId).emit('royal_entrance', royalEntrance);
       }
     }
-    const noticeText = isOwnerJoin ? ownerJoinText : `✓ انضم "${entry.name}" إلى الغرفة`;
-    joinNotice = {
-      kind: isOwnerJoin ? 'royal_join' : 'join',
-      text: noticeText,
-      joinMessage: ownerJoinText
-    };
     emitRoomNoticeMessage(
       targetRoomId,
       noticeText,
@@ -14190,6 +14172,9 @@ function startPresenceSweeper() {
       }
       for (const [k, ts] of lastAcceptedMsgTimeByKey.entries()) {
         if (!ts || now - Number(ts) > 600000) lastAcceptedMsgTimeByKey.delete(k);
+      }
+      for (const [k, ts] of lastDisconnectTimeByKey.entries()) {
+        if (!ts || now - Number(ts) > 7 * 86400000) lastDisconnectTimeByKey.delete(k);
       }
       for (const [k, v] of recentRoomPresence.entries()) {
         if (!v || now - Number(v.at || 0) > 600000) recentRoomPresence.delete(k);
@@ -15447,7 +15432,18 @@ app.post('/api/chat/youtube', requireAuth, async (req, res) => {
   });
   if (!updated) return res.status(500).json({ error: 'تعذر تحديث يوتيوب.' });
   const pub = toLightRoomCopy(db.sanitizeRoomForPublic(updated));
-  if (io && pub) io.to(targetRoomId).emit('room_updated', pub);
+  if (io && pub) {
+    io.to(targetRoomId).emit('room_updated', pub);
+    io.to(targetRoomId).emit('youtube_state', {
+      roomId: targetRoomId,
+      videoId: pub.youtube_video_id || '',
+      title: pub.youtube_title || '',
+      isPlaying: Boolean(pub.youtube_is_playing),
+      startedByKey: pub.youtube_by_key || '',
+      startedByName: pub.youtube_by_name || '',
+      updatedAt: pub.youtube_updated_at || Date.now()
+    });
+  }
   broadcastRoomsList();
   await db.flushWrites();
   return res.json({ ok: true, room: pub });
@@ -16650,6 +16646,9 @@ io.on('connection', (socket) => {
       if (set.size === 0) userSocketsMap.delete(userKey);
     }
     if (!userSocketsMap.has(userKey)) {
+      if (String(userKey).startsWith('user:')) {
+        lastDisconnectTimeByKey.set(userKey, Date.now());
+      }
       lastAcceptedMsgTimeByKey.delete(userKey);
       floodTimestampsByKey.delete(userKey);
       roomActivitySpam.delete(userKey);
