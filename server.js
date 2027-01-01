@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '2027010103';
-const ADMIN_PANEL_CACHE_VERSION = '2027010103';
+const APP_SCRIPT_CACHE_VERSION = '2027010105';
+const ADMIN_PANEL_CACHE_VERSION = '2027010105';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -13114,33 +13114,36 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
 function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textColor, fontFamily } = {}) {
   const clean = String(content || '').trim().slice(0, 500);
   if (!clean) return { ok: false, status: 400, error: 'أدخل نص الإعلان العام.' };
-  const cleanTitle = String(title || '📢 إعلان إداري عاجل').trim().slice(0, 80) || '📢 إعلان إداري عاجل';
-  const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
-  const rawStyle = String(cardStyle || 'breaking_glow').trim();
-  const cleanCardStyle = allowedStyles.has(rawStyle) ? rawStyle : 'breaking_glow';
+  const cleanTitle = String(title || '📢 إعلان إداري').trim().slice(0, 80) || '📢 إعلان إداري';
+  const rawStyle = String(cardStyle || 'classic_corner').trim();
+  const cleanCardStyle = 'classic_corner';
+  const rawFont = String(fontFamily || '').trim().slice(0, 60);
+  const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'inherit';
   const rawColor = String(textColor || '').trim();
-  const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#ffffff';
-  const rawFont = String(fontFamily || 'Cairo, sans-serif').trim().slice(0, 60);
-  const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'Cairo, sans-serif';
+  const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '';
   const nowTs = Date.now();
   const broadcastId = `bc_${nowTs}_${crypto.randomBytes(4).toString('hex')}`;
+  // Unified payload template for owner & all admins — rendered identically in the top-right floating card only.
   const broadcastObj = {
     id: broadcastId,
     title: cleanTitle,
     content: clean,
-    byName: actor?.name || 'الإدارة العليا',
-    byKey: actor?.key || '',
-    avatarUrl: actor?.avatarUrl || '',
+    byName: String(actor?.name || 'الإدارة العليا').trim() || 'الإدارة العليا',
+    byKey: String(actor?.key || '').trim(),
+    avatarUrl: String(actor?.avatarUrl || '').trim(),
     textColor: cleanTextColor,
     fontFamily: cleanFontFamily,
     cardStyle: cleanCardStyle,
+    sourceStyle: rawStyle,
+    unifiedCard: true,
+    broadcastOnly: true,
     ts: nowTs
   };
   db.updateSiteSettings({ last_global_broadcast: broadcastObj });
   const pubSettings = db.getPublicSiteSettings();
   if (io) {
-    io.emit('settings', toLightSettingsCopy(pubSettings));
     io.emit('global_broadcast', broadcastObj);
+    io.emit('settings', toLightSettingsCopy(pubSettings));
   }
   // Global admin announcements display ONLY in the floating top-right card, never as normal chat messages.
   db.addAdminLog({

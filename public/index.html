@@ -909,6 +909,200 @@
         z-index: 70;
       }
     </style>
+    <style id="globalBroadcastThemeCss">
+      /* Scoped strictly to the floating top-right admin broadcast card — inherits chat base font without touching global or owner custom CSS */
+      #globalBroadcastPopupOverlay {
+        position: fixed !important;
+        top: 64px !important;
+        right: 12px !important;
+        left: auto !important;
+        bottom: auto !important;
+        width: 92% !important;
+        max-width: 380px !important;
+        z-index: 9999 !important;
+        transform: none !important;
+        pointer-events: auto !important;
+        background: transparent !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        box-sizing: border-box !important;
+      }
+      #globalBroadcastPopupOverlay.hidden {
+        display: none !important;
+      }
+      #globalBroadcastPopupCard {
+        width: 100% !important;
+        max-width: 380px !important;
+        margin: 0 !important;
+        border-radius: 14px !important;
+        overflow: hidden !important;
+        position: relative !important;
+        direction: rtl !important;
+        font-family: inherit;
+        transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+      }
+      #globalBroadcastPopupCard .classic-bc-body {
+        display: flex !important;
+        align-items: flex-start !important;
+        gap: 10px !important;
+        padding: 12px 12px 12px 46px !important;
+      }
+      #globalBroadcastPopupCard .classic-bc-avatar-box {
+        width: 44px !important;
+        height: 44px !important;
+        min-width: 44px !important;
+        border-radius: 50% !important;
+        overflow: hidden !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        flex-shrink: 0 !important;
+        border: 2px solid #ffd54f !important;
+        background: #1e293b !important;
+      }
+      #globalBroadcastPopupCard #gbPopupCloseBtn {
+        position: absolute !important;
+        top: 8px !important;
+        left: 8px !important;
+        width: 30px !important;
+        height: 30px !important;
+        min-width: 30px !important;
+        min-height: 30px !important;
+        border-radius: 999px !important;
+        font-size: 19px !important;
+        line-height: 1 !important;
+        font-weight: 700 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        cursor: pointer !important;
+        padding: 0 !important;
+        z-index: 2 !important;
+      }
+      #globalBroadcastPopupCard #gbPopupTitle {
+        font-size: 11.5px !important;
+        font-weight: 800 !important;
+        padding: 2px 8px !important;
+        border-radius: 999px !important;
+        line-height: 1.3 !important;
+      }
+      #globalBroadcastPopupCard #gbPopupSender {
+        font-size: 13px !important;
+        font-weight: 800 !important;
+      }
+      #globalBroadcastPopupCard #gbPopupContent {
+        font-size: 13.5px !important;
+        line-height: 1.55 !important;
+        word-break: break-word !important;
+        white-space: pre-wrap !important;
+      }
+
+      /* Light mode / light themes: crisp white card & #111111 text/sender/close */
+      body.broadcast-theme-light #globalBroadcastPopupCard,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard {
+        background: #ffffff !important;
+        border: 1.5px solid #e2e8f0 !important;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14) !important;
+        color: #111111 !important;
+      }
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupSender,
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupContent,
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupSender,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupContent,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupSender,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupContent,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupSender,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupContent,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupCloseBtn {
+        color: #111111 !important;
+      }
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupCloseBtn {
+        background: rgba(15, 23, 42, 0.06) !important;
+        border: 1px solid rgba(15, 23, 42, 0.18) !important;
+      }
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupTitle,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupTitle,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupTitle,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupTitle {
+        color: #92400e !important;
+        background: rgba(245, 158, 11, 0.15) !important;
+        border: 1px solid rgba(217, 119, 6, 0.35) !important;
+      }
+      body.broadcast-theme-light #globalBroadcastPopupCard .classic-bc-avatar-box,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard .classic-bc-avatar-box,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard .classic-bc-avatar-box,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard .classic-bc-avatar-box {
+        border-color: #cbd5e1 !important;
+        background: #f1f5f9 !important;
+      }
+      body.broadcast-theme-light #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      body:has(#appView.app-light-mode:not(.user-theme-is-dark)) #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      body:has(#appView.user-custom-theme-active.user-theme-is-light) #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      #globalBroadcastPopupOverlay.gb-theme-light #globalBroadcastPopupCard #gbPopupAvatarFallback {
+        color: #111111 !important;
+      }
+
+      /* Dark mode / dark or colored themes: dark card, gold border & #ffffff text/sender/close */
+      body.broadcast-theme-dark #globalBroadcastPopupCard,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard {
+        background: rgba(18, 20, 32, 0.97) !important;
+        border: 1.5px solid #ffd54f !important;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+        color: #ffffff !important;
+      }
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupSender,
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupContent,
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupSender,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupContent,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupSender,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupContent,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupSender,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupContent,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupCloseBtn {
+        color: #ffffff !important;
+      }
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupCloseBtn,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupCloseBtn {
+        background: rgba(255, 255, 255, 0.10) !important;
+        border: 1px solid rgba(255, 255, 255, 0.28) !important;
+      }
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupTitle,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupTitle,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupTitle,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupTitle {
+        color: #ffd54f !important;
+        background: rgba(255, 213, 79, 0.14) !important;
+        border: 1px solid rgba(255, 213, 79, 0.45) !important;
+      }
+      body.broadcast-theme-dark #globalBroadcastPopupCard .classic-bc-avatar-box,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard .classic-bc-avatar-box,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard .classic-bc-avatar-box,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard .classic-bc-avatar-box {
+        border-color: #ffd54f !important;
+        background: #1e293b !important;
+      }
+      body.broadcast-theme-dark #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      body:has(#appView.app-dark-mode:not(.user-theme-is-light)) #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      body:has(#appView.user-custom-theme-active.user-theme-is-dark) #globalBroadcastPopupCard #gbPopupAvatarFallback,
+      #globalBroadcastPopupOverlay.gb-theme-dark #globalBroadcastPopupCard #gbPopupAvatarFallback {
+        color: #ffd54f !important;
+      }
+    </style>
     <style id="dynamicCmsCss"></style>
   </head>
   <body>
@@ -1201,20 +1395,20 @@
 
     <div id="webrtcAudioContainer" class="webrtc-audio-host" aria-hidden="true"></div>
 
-    <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="position:fixed !important;top:64px !important;right:12px !important;left:auto !important;bottom:auto !important;width:92% !important;max-width:380px !important;z-index:9999 !important;display:none !important;transform:none !important;pointer-events:auto !important;background:transparent !important;padding:0 !important;margin:0 !important;box-sizing:border-box !important;">
-      <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card" style="width:100% !important;max-width:380px !important;margin:0 !important;border-radius:14px !important;background:rgba(18, 20, 32, 0.97) !important;color:#ffffff !important;border:1.5px solid #ffd54f !important;box-shadow:0 8px 24px rgba(0,0,0,0.45) !important;overflow:hidden !important;position:relative !important;direction:rtl !important;">
-        <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق" style="position:absolute !important;top:8px !important;left:8px !important;width:30px !important;height:30px !important;min-width:30px !important;min-height:30px !important;border-radius:999px !important;border:1px solid rgba(255,255,255,0.28) !important;background:rgba(255,255,255,0.10) !important;color:#ffffff !important;font-size:19px !important;line-height:1 !important;font-weight:700 !important;display:flex !important;align-items:center !important;justify-content:center !important;cursor:pointer !important;padding:0 !important;z-index:2 !important;">&times;</button>
-        <div class="classic-bc-body" style="display:flex !important;align-items:flex-start !important;gap:10px !important;padding:12px 12px 12px 46px !important;">
-          <div class="classic-bc-avatar-box" style="width:44px !important;height:44px !important;min-width:44px !important;border-radius:50% !important;overflow:hidden !important;border:2px solid #ffd54f !important;background:#1e293b !important;display:flex !important;align-items:center !important;justify-content:center !important;flex-shrink:0 !important;">
+    <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="display:none !important;">
+      <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card">
+        <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق">&times;</button>
+        <div class="classic-bc-body">
+          <div class="classic-bc-avatar-box">
             <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" style="width:100% !important;height:100% !important;object-fit:cover !important;display:block;" />
-            <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800 !important;font-size:18px !important;color:#ffd54f !important;"><i class="fa-solid fa-user-shield"></i></span>
+            <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800 !important;font-size:18px !important;"><i class="fa-solid fa-user-shield"></i></span>
           </div>
           <div class="classic-bc-text-col" style="flex:1 !important;min-width:0 !important;">
             <div style="display:flex !important;align-items:center !important;gap:6px !important;margin-bottom:4px !important;flex-wrap:wrap !important;">
-              <span id="gbPopupTitle" style="font-size:11.5px !important;font-weight:800 !important;color:#ffd54f !important;background:rgba(255,213,79,0.14) !important;border:1px solid rgba(255,213,79,0.45) !important;padding:2px 8px !important;border-radius:999px !important;line-height:1.3 !important;">📢 إعلان إداري</span>
-              <span id="gbPopupSender" class="classic-bc-sender" style="font-size:13px !important;font-weight:800 !important;color:#ffffff !important;">الإدارة العليا</span>
+              <span id="gbPopupTitle">📢 إعلان إداري</span>
+              <span id="gbPopupSender" class="classic-bc-sender">الإدارة العليا</span>
             </div>
-            <div id="gbPopupContent" class="classic-bc-content" style="font-size:13.5px !important;line-height:1.55 !important;color:#ffffff !important;word-break:break-word !important;white-space:pre-wrap !important;"></div>
+            <div id="gbPopupContent" class="classic-bc-content"></div>
           </div>
         </div>
       </div>
@@ -1230,7 +1424,7 @@
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="/media-resizer.js" defer></script>
     <script src="/firebase-client.js?v=20261226" defer></script>
-    <script src="/app.js?v=2027010103" defer></script>
+    <script src="/app.js?v=2027010105" defer></script>
     <script id="plusToolsTrayScript">
       (function () {
         var TOOL_IDS = ['quickImageUploadBtn', 'voiceRecordBtn', 'quickDailyLuckyBoxBtn', 'quickTextStyleBtn'];
