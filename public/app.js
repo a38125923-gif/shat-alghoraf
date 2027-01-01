@@ -6261,20 +6261,20 @@
     if (overlay) return overlay;
     const host = document.createElement('div');
     host.innerHTML = `
-      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="position:fixed;top:64px;right:12px;left:auto;bottom:auto;width:92%;max-width:380px;z-index:9999;display:none;transform:none;pointer-events:auto;background:transparent;padding:0;margin:0;box-sizing:border-box;">
-        <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card" style="width:100%;max-width:380px;margin:0;border-radius:14px;background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(251,191,36,0.55);box-shadow:0 12px 32px rgba(0,0,0,0.45);overflow:hidden;position:relative;direction:rtl;">
-          <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق" style="position:absolute;top:8px;left:8px;width:28px;height:28px;min-width:28px;min-height:28px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(30,41,59,0.9);color:#f8fafc;font-size:18px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;z-index:2;">&times;</button>
-          <div class="classic-bc-body" style="display:flex;align-items:flex-start;gap:10px;padding:12px 12px 12px 44px;">
-            <div class="classic-bc-avatar-box" style="width:44px;height:44px;min-width:44px;border-radius:50%;overflow:hidden;border:2px solid rgba(251,191,36,0.75);background:#1e293b;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-              <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" style="width:100%;height:100%;object-fit:cover;display:block;" />
-              <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800;font-size:18px;color:#fbbf24;"><i class="fa-solid fa-user-shield"></i></span>
+      <div id="globalBroadcastPopupOverlay" class="broadcast-popup-overlay broadcast-corner-overlay hidden" role="dialog" aria-labelledby="gbPopupTitle" style="position:fixed !important;top:64px !important;right:12px !important;left:auto !important;bottom:auto !important;width:92% !important;max-width:380px !important;z-index:9999 !important;display:none !important;transform:none !important;pointer-events:auto !important;background:transparent !important;padding:0 !important;margin:0 !important;box-sizing:border-box !important;">
+        <div id="globalBroadcastPopupCard" class="broadcast-popup-card classic-admin-bc-card" style="width:100% !important;max-width:380px !important;margin:0 !important;border-radius:14px !important;background:rgba(18, 20, 32, 0.97) !important;color:#ffffff !important;border:1.5px solid #ffd54f !important;box-shadow:0 8px 24px rgba(0,0,0,0.45) !important;overflow:hidden !important;position:relative !important;direction:rtl !important;">
+          <button type="button" id="gbPopupCloseBtn" aria-label="إغلاق الإعلان" title="إغلاق" style="position:absolute !important;top:8px !important;left:8px !important;width:30px !important;height:30px !important;min-width:30px !important;min-height:30px !important;border-radius:999px !important;border:1px solid rgba(255,255,255,0.28) !important;background:rgba(255,255,255,0.10) !important;color:#ffffff !important;font-size:19px !important;line-height:1 !important;font-weight:700 !important;display:flex !important;align-items:center !important;justify-content:center !important;cursor:pointer !important;padding:0 !important;z-index:2 !important;">&times;</button>
+          <div class="classic-bc-body" style="display:flex !important;align-items:flex-start !important;gap:10px !important;padding:12px 12px 12px 46px !important;">
+            <div class="classic-bc-avatar-box" style="width:44px !important;height:44px !important;min-width:44px !important;border-radius:50% !important;overflow:hidden !important;border:2px solid #ffd54f !important;background:#1e293b !important;display:flex !important;align-items:center !important;justify-content:center !important;flex-shrink:0 !important;">
+              <img id="gbPopupAvatarImg" class="hidden" loading="lazy" decoding="async" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="صورة المعلن" style="width:100% !important;height:100% !important;object-fit:cover !important;display:block;" />
+              <span id="gbPopupAvatarFallback" class="classic-bc-avatar-fallback" style="font-weight:800 !important;font-size:18px !important;color:#ffd54f !important;"><i class="fa-solid fa-user-shield"></i></span>
             </div>
-            <div class="classic-bc-text-col" style="flex:1;min-width:0;">
-              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
-                <span id="gbPopupTitle" style="font-size:11px;font-weight:800;color:#fbbf24;background:rgba(251,191,36,0.16);border:1px solid rgba(251,191,36,0.35);padding:1px 7px;border-radius:999px;">📢 إعلان إداري</span>
-                <span id="gbPopupSender" class="classic-bc-sender" style="font-size:12.5px;font-weight:800;color:#ffffff;">الإدارة العليا</span>
+            <div class="classic-bc-text-col" style="flex:1 !important;min-width:0 !important;">
+              <div style="display:flex !important;align-items:center !important;gap:6px !important;margin-bottom:4px !important;flex-wrap:wrap !important;">
+                <span id="gbPopupTitle" style="font-size:11.5px !important;font-weight:800 !important;color:#ffd54f !important;background:rgba(255,213,79,0.14) !important;border:1px solid rgba(255,213,79,0.45) !important;padding:2px 8px !important;border-radius:999px !important;line-height:1.3 !important;">📢 إعلان إداري</span>
+                <span id="gbPopupSender" class="classic-bc-sender" style="font-size:13px !important;font-weight:800 !important;color:#ffffff !important;">الإدارة العليا</span>
               </div>
-              <div id="gbPopupContent" class="classic-bc-content" style="font-size:13.5px;line-height:1.5;color:#f1f5f9;word-break:break-word;white-space:pre-wrap;"></div>
+              <div id="gbPopupContent" class="classic-bc-content" style="font-size:13.5px !important;line-height:1.55 !important;color:#ffffff !important;word-break:break-word !important;white-space:pre-wrap !important;"></div>
             </div>
           </div>
         </div>
@@ -6291,7 +6291,7 @@
     const overlay = $('globalBroadcastPopupOverlay');
     if (!overlay) return;
     overlay.classList.add('hidden');
-    overlay.style.display = 'none';
+    overlay.style.setProperty('display', 'none', 'important');
   }
 
   function showGlobalBroadcastPopup(payload) {
@@ -6322,6 +6322,7 @@
     const titleEl = $('gbPopupTitle');
     const contentEl = $('gbPopupContent');
     const senderEl = $('gbPopupSender');
+    const closeBtn = $('gbPopupCloseBtn');
     const avatarImg = $('gbPopupAvatarImg');
     const avatarFallback = $('gbPopupAvatarFallback');
     if (!overlay || !card || !contentEl) {
@@ -6329,29 +6330,43 @@
     }
 
     const content = String(payload.content || '').trim();
+    const titleText = String(payload.title || '📢 إعلان إداري').trim() || '📢 إعلان إداري';
     const byName = String(payload.byName || 'الإدارة العليا').trim();
     const avatarUrl = String(payload.avatarUrl || '').trim() || resolveBroadcastSenderAvatar(payload, byName);
 
+    // Reuse and update the SAME top-right card in place (never stack) with locked !important contrast.
     overlay.className = 'broadcast-popup-overlay broadcast-corner-overlay';
-    overlay.style.cssText = 'position:fixed;top:64px;right:12px;left:auto;bottom:auto;width:92%;max-width:380px;z-index:9999;display:block;transform:none;pointer-events:auto;background:transparent;padding:0;margin:0;box-sizing:border-box;';
+    overlay.style.cssText = 'position:fixed !important;top:64px !important;right:12px !important;left:auto !important;bottom:auto !important;width:92% !important;max-width:380px !important;z-index:9999 !important;display:block !important;transform:none !important;pointer-events:auto !important;background:transparent !important;padding:0 !important;margin:0 !important;box-sizing:border-box !important;';
     card.className = 'broadcast-popup-card classic-admin-bc-card';
-    if (titleEl) titleEl.textContent = '📢 إعلان إداري';
-    if (senderEl) senderEl.textContent = byName;
+    card.style.cssText = 'width:100% !important;max-width:380px !important;margin:0 !important;border-radius:14px !important;background:rgba(18, 20, 32, 0.97) !important;color:#ffffff !important;border:1.5px solid #ffd54f !important;box-shadow:0 8px 24px rgba(0,0,0,0.45) !important;overflow:hidden !important;position:relative !important;direction:rtl !important;';
+    if (titleEl) {
+      titleEl.textContent = titleText;
+      titleEl.style.cssText = 'font-size:11.5px !important;font-weight:800 !important;color:#ffd54f !important;background:rgba(255,213,79,0.14) !important;border:1px solid rgba(255,213,79,0.45) !important;padding:2px 8px !important;border-radius:999px !important;line-height:1.3 !important;';
+    }
+    if (senderEl) {
+      senderEl.textContent = byName;
+      senderEl.style.cssText = 'font-size:13px !important;font-weight:800 !important;color:#ffffff !important;';
+    }
     contentEl.textContent = content;
+    contentEl.style.cssText = 'font-size:13.5px !important;line-height:1.55 !important;color:#ffffff !important;word-break:break-word !important;white-space:pre-wrap !important;';
+    if (closeBtn) {
+      closeBtn.style.cssText = 'position:absolute !important;top:8px !important;left:8px !important;width:30px !important;height:30px !important;min-width:30px !important;min-height:30px !important;border-radius:999px !important;border:1px solid rgba(255,255,255,0.28) !important;background:rgba(255,255,255,0.10) !important;color:#ffffff !important;font-size:19px !important;line-height:1 !important;font-weight:700 !important;display:flex !important;align-items:center !important;justify-content:center !important;cursor:pointer !important;padding:0 !important;z-index:2 !important;';
+    }
 
     if (avatarImg && avatarFallback) {
       if (avatarUrl) {
         avatarImg.src = avatarUrl;
         avatarImg.classList.remove('hidden');
-        avatarImg.style.display = 'block';
+        avatarImg.style.setProperty('display', 'block', 'important');
         avatarFallback.classList.add('hidden');
-        avatarFallback.style.display = 'none';
+        avatarFallback.style.setProperty('display', 'none', 'important');
       } else {
         avatarImg.classList.add('hidden');
-        avatarImg.style.display = 'none';
+        avatarImg.style.setProperty('display', 'none', 'important');
         avatarFallback.textContent = byName.charAt(0) || 'إ';
         avatarFallback.classList.remove('hidden');
-        avatarFallback.style.display = 'inline-flex';
+        avatarFallback.style.setProperty('display', 'inline-flex', 'important');
+        avatarFallback.style.setProperty('color', '#ffd54f', 'important');
       }
     }
 
@@ -6363,7 +6378,7 @@
       state.dismissedBroadcastTs = bcTs || Date.now();
       hideGlobalBroadcastPopup();
     };
-    if ($('gbPopupCloseBtn')) $('gbPopupCloseBtn').onclick = closePopup;
+    if (closeBtn) closeBtn.onclick = closePopup;
   }
 
   function renderUrgentBroadcastBanner(payload) {
@@ -11813,7 +11828,39 @@
     const input = $('messageInput');
     const u = state.user;
     const clientMsgId = `cm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const isAdminNotice = Boolean(fromComposer && state.adminNoticeMode && (u.role === 'site_owner' || hasPerm('access_panel')));
+    const isAdminNotice = Boolean(
+      fromComposer &&
+      state.adminNoticeMode &&
+      (isExclusiveOwnerObj(u) || u.role === 'site_owner' || hasPerm('access_panel'))
+    );
+
+    if (isAdminNotice) {
+      if (input) {
+        input.value = '';
+        syncMessageCharLimitAndCounter();
+      }
+      clearTimeout(state.typingTimeout);
+      state.typingTimeout = null;
+      state._lastTypingEmitAt = 0;
+      window.AsilRealtime?.setTyping(false);
+      state.adminNoticeMode = false;
+      $('adminNoticeModePill')?.classList.add('hidden');
+      try {
+        const res = await api('/api/admin/broadcast', {
+          method: 'POST',
+          body: {
+            title: '📢 إعلان إداري',
+            content: text
+          }
+        });
+        if (res?.broadcast) showGlobalBroadcastPopup(res.broadcast);
+        showToast('تم إرسال الإعلان الإداري في البطاقة العلوية فقط!');
+        return true;
+      } catch (err) {
+        showToast(err?.message || 'تعذر إرسال الإعلان الإداري.', true);
+        return false;
+      }
+    }
 
     const hasValidMention = Boolean(
       fromComposer &&
@@ -22153,38 +22200,21 @@
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جاري البث...';
       }
       try {
-        if (isExclusiveOwnerObj(u)) {
-          await api('/api/owner/action', {
-            method: 'POST',
-            body: {
-              action: 'global_broadcast',
-              title: title || '📢 إعلان إداري عاجل',
-              content,
-              textColor: '#fef3c7',
-              fontFamily: 'Cairo, sans-serif',
-              cardStyle: 'breaking_glow'
-            }
-          });
-          showToast('تم إرسال الإعلان الإداري العام لكل الغرف!');
-        } else {
-          if (!hasPerm('access_panel')) {
-            throw new Error('ليست لديك صلاحية إرسال إعلان إداري.');
-          }
-          const targetRoomId = state.currentRoom?.id || 'general';
-          const formatted = title ? `${title}: ${content}` : content;
-          const res = await api('/api/chat/messages', {
-            method: 'POST',
-            body: {
-              roomId: targetRoomId,
-              msgType: 'text',
-              isAdminNotice: true,
-              content: formatted
-            }
-          });
-          const savedMsg = res?.message || res?.msg;
-          if (savedMsg) appendOrReconcileMessage(savedMsg);
-          showToast('تم إرسال الإعلان الإداري في الغرفة!');
+        if (!isExclusiveOwnerObj(u) && u.role !== 'site_owner' && !hasPerm('access_panel')) {
+          throw new Error('ليست لديك صلاحية إرسال إعلان إداري.');
         }
+        const res = await api('/api/admin/broadcast', {
+          method: 'POST',
+          body: {
+            title: title || '📢 إعلان إداري عاجل',
+            content,
+            textColor: '#ffffff',
+            fontFamily: 'Cairo, sans-serif',
+            cardStyle: 'breaking_glow'
+          }
+        });
+        if (res?.broadcast) showGlobalBroadcastPopup(res.broadcast);
+        showToast('تم إرسال الإعلان الإداري العام لكل الغرف!');
         closeModal('quickAdminBroadcastModal');
       } catch (err) {
         setErr(err?.message || 'تعذر إرسال الإعلان.');
@@ -22552,9 +22582,19 @@
       }
     });
 
-    // Global mobile audio autoplay unlock on user interaction
-    ['pointerdown', 'touchstart', 'click'].forEach((evt) => {
-      document.addEventListener(evt, () => unlockMobileAudioPlayback(), { passive: true });
+    // One-time mobile audio autoplay unlock (runs once only to avoid scroll/tap lag)
+    let didRunGlobalAudioUnlock = false;
+    const unlockEvts = ['pointerdown', 'touchstart', 'click'];
+    const onFirstUserAudioUnlock = () => {
+      if (didRunGlobalAudioUnlock) return;
+      didRunGlobalAudioUnlock = true;
+      unlockEvts.forEach((evt) => {
+        document.removeEventListener(evt, onFirstUserAudioUnlock);
+      });
+      unlockMobileAudioPlayback();
+    };
+    unlockEvts.forEach((evt) => {
+      document.addEventListener(evt, onFirstUserAudioUnlock, { once: true, passive: true });
     });
 
     // Full-screen tap-to-zoom for profile avatar and cover photo (both own & other users)

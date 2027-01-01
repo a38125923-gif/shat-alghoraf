@@ -661,8 +661,8 @@ function computeFileShortHash(absPath) {
 const ASSET_HASHES = Object.fromEntries(
   ASSET_HASH_TARGETS.map((item) => [item.url, computeFileShortHash(item.file)])
 );
-const APP_SCRIPT_CACHE_VERSION = '20270101';
-const ADMIN_PANEL_CACHE_VERSION = '20270101';
+const APP_SCRIPT_CACHE_VERSION = '2027010103';
+const ADMIN_PANEL_CACHE_VERSION = '2027010103';
 const ADMIN_PANEL_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin-panel.js'));
 const INDEX_HTML_HASH = computeFileShortHash(path.join(__dirname, 'public', 'index.html'));
 const ADMIN_HTML_HASH = computeFileShortHash(path.join(__dirname, 'private_admin', 'admin.html'));
@@ -13111,6 +13111,72 @@ app.post('/api/admin/bot/action', requireBotAccess, async (req, res) => {
   return res.json(result.data);
 });
 
+function dispatchGlobalAdminBroadcast(actor, { title, content, cardStyle, textColor, fontFamily } = {}) {
+  const clean = String(content || '').trim().slice(0, 500);
+  if (!clean) return { ok: false, status: 400, error: 'أدخل نص الإعلان العام.' };
+  const cleanTitle = String(title || '📢 إعلان إداري عاجل').trim().slice(0, 80) || '📢 إعلان إداري عاجل';
+  const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
+  const rawStyle = String(cardStyle || 'breaking_glow').trim();
+  const cleanCardStyle = allowedStyles.has(rawStyle) ? rawStyle : 'breaking_glow';
+  const rawColor = String(textColor || '').trim();
+  const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#ffffff';
+  const rawFont = String(fontFamily || 'Cairo, sans-serif').trim().slice(0, 60);
+  const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'Cairo, sans-serif';
+  const nowTs = Date.now();
+  const broadcastId = `bc_${nowTs}_${crypto.randomBytes(4).toString('hex')}`;
+  const broadcastObj = {
+    id: broadcastId,
+    title: cleanTitle,
+    content: clean,
+    byName: actor?.name || 'الإدارة العليا',
+    byKey: actor?.key || '',
+    avatarUrl: actor?.avatarUrl || '',
+    textColor: cleanTextColor,
+    fontFamily: cleanFontFamily,
+    cardStyle: cleanCardStyle,
+    ts: nowTs
+  };
+  db.updateSiteSettings({ last_global_broadcast: broadcastObj });
+  const pubSettings = db.getPublicSiteSettings();
+  if (io) {
+    io.emit('settings', toLightSettingsCopy(pubSettings));
+    io.emit('global_broadcast', broadcastObj);
+  }
+  // Global admin announcements display ONLY in the floating top-right card, never as normal chat messages.
+  db.addAdminLog({
+    actorKey: actor?.key || '',
+    actorName: actor?.name || 'الإدارة العليا',
+    actorRole: actor?.role || '',
+    action: 'إعلان عام لكل الغرف',
+    details: `${cleanTitle}: ${clean.slice(0, 60)}`
+  });
+  notifyOwnerAdminAction({
+    actor,
+    kind: 'room',
+    actionLabel: `إعلان إداري عام: ${clean.slice(0, 60)}`,
+    roomName: 'جميع الغرف',
+    roomId: 'all'
+  });
+  return { ok: true, broadcast: broadcastObj };
+}
+
+app.post('/api/admin/broadcast', requireAuth, async (req, res) => {
+  const actor = req.authUser;
+  const isAuthorized =
+    actor &&
+    !actor.isGuest &&
+    (actor.role === 'site_owner' || db.isSupremeOwnerEmail(actor.email) || isOwnerEntryOrEmail(actor) || canDo(actor.role, 'access_panel'));
+  if (!isAuthorized) {
+    return res.status(403).json({ error: 'ليست لديك صلاحية إرسال إعلان إداري.' });
+  }
+  const result = dispatchGlobalAdminBroadcast(actor, req.body || {});
+  if (!result.ok) {
+    return res.status(result.status || 400).json({ error: result.error });
+  }
+  await db.flushWrites();
+  return res.json({ ok: true, broadcastOnly: true, broadcast: result.broadcast });
+});
+
 app.post('/api/owner/action', requireOwner, async (req, res) => {
   const { action, targetKey, targetUserId, rubyDelta, activityDelta, roomId, toRoomId, enabled, message, content, title, asMode, targetUserKey, amountPerUser, ipAddress, deviceId, reason, protections, rolePermissions, roleCeilings } = req.body || {};
   const actor = req.authUser;
@@ -13378,40 +13444,16 @@ app.post('/api/owner/action', requireOwner, async (req, res) => {
   }
 
   if (action === 'global_broadcast') {
-    const clean = String(content || '').trim().slice(0, 500);
-    if (!clean) return res.status(400).json({ error: 'أدخل نص الإعلان العام.' });
-    const cleanTitle = String(title || '📢 إعلان إداري عاجل').trim().slice(0, 80);
-    const allowedStyles = new Set(['gold_3d', 'breaking_glow', 'laser_lightning']);
-    const rawStyle = String(req.body?.cardStyle || 'breaking_glow').trim();
-    const cleanCardStyle = allowedStyles.has(rawStyle) ? rawStyle : 'breaking_glow';
-    const rawColor = String(req.body?.textColor || '').trim();
-    const cleanTextColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#fef3c7';
-    const rawFont = String(req.body?.fontFamily || 'Cairo, sans-serif').trim().slice(0, 60);
-    const cleanFontFamily = /^[a-zA-Z0-9\s,'_-]+$/.test(rawFont) ? rawFont : 'Cairo, sans-serif';
-    const nowTs = Date.now();
-    const broadcastId = `bc_${nowTs}_${crypto.randomBytes(4).toString('hex')}`;
-    const broadcastObj = {
-      id: broadcastId,
-      title: cleanTitle,
-      content: clean,
-      byName: actor.name,
-      byKey: actor.key,
-      avatarUrl: actor.avatarUrl || '',
-      textColor: cleanTextColor,
-      fontFamily: cleanFontFamily,
-      cardStyle: cleanCardStyle,
-      ts: nowTs
-    };
-    db.updateSiteSettings({ last_global_broadcast: broadcastObj });
-    const pubSettings = db.getPublicSiteSettings();
-    if (io) {
-      io.emit('settings', toLightSettingsCopy(pubSettings));
-      io.emit('global_broadcast', broadcastObj);
-    }
-    // Global admin announcements display ONLY in the floating top-right card, never as normal chat messages.
-    db.addAdminLog({ actorKey: actor.key, actorName: actor.name, actorRole: actor.role, action: 'إعلان عام لكل الغرف', details: `${cleanTitle}: ${clean.slice(0, 60)}` });
+    const result = dispatchGlobalAdminBroadcast(actor, {
+      title,
+      content,
+      cardStyle: req.body?.cardStyle,
+      textColor: req.body?.textColor,
+      fontFamily: req.body?.fontFamily
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     await db.flushWrites();
-    return res.json({ ok: true, broadcast: broadcastObj });
+    return res.json({ ok: true, broadcastOnly: true, broadcast: result.broadcast });
   }
 
   if (action === 'golden_rain') {
@@ -14720,7 +14762,20 @@ async function processIncomingChatMessage(entry, payload = {}) {
   let mentionedUserId = payload.mentionedUserId ? String(payload.mentionedUserId).trim().slice(0, 80) : null;
   let mentionedUserName = db.sanitizePlainText(String(payload.mentionedUserName || '').replace(/^@+/, ''), 60);
   const isAdminNotice =
-    Boolean(payload.isAdminNotice) && (entry.role === 'site_owner' || canDo(entry.role, 'access_panel'));
+    Boolean(payload.isAdminNotice) &&
+    !entry.isGuest &&
+    (entry.role === 'site_owner' || db.isSupremeOwnerEmail(entry.email) || isOwnerEntryOrEmail(entry) || canDo(entry.role, 'access_panel'));
+
+  // Route ALL admin announcements exclusively to the top-right floating card (never into room chat history).
+  if (isAdminNotice && msgType === 'text') {
+    const bcResult = dispatchGlobalAdminBroadcast(entry, {
+      title: payload.title || '📢 إعلان إداري',
+      content
+    });
+    if (!bcResult.ok) return { status: bcResult.status || 400, error: bcResult.error };
+    flushWritesNonBlocking(450);
+    return { status: 200, data: { ok: true, broadcastOnly: true, broadcast: bcResult.broadcast } };
+  }
 
   if (entry.isGuest && Number(siteSettings.guest_can_chat) === 0) {
     return { status: 403, error: 'الكتابة في الغرف العامة مقيّدة حالياً للأعضاء المسجلين فقط.' };
